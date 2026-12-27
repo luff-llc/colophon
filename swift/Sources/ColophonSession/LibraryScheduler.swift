@@ -84,7 +84,14 @@ public actor LibraryScheduler {
     private var spent: [(at: ContinuousClock.Instant, cpu: Duration)] = []
     private var recheck: Task<Void, Never>?
 
-    public init() {}
+    /// The CPU time a rolling minute allows in any mode, instead of the mode's own (`LibraryMode.budget`).
+    private var allowance: Duration?
+
+    public init() { allowance = nil }
+    /// For a test of what jobs do, not of what they may use: a run is charged with what the whole process used while it ran,
+    /// and other tests run beside it.
+    package init(allowance: Duration) { self.allowance = allowance }
+    package func allow(_ new: Duration) { allowance = new }
 
     // MARK: Jobs
 
@@ -190,20 +197,22 @@ public actor LibraryScheduler {
 
     // MARK: Running
 
-    private func start(_ key: UUID, _ trigger: JobTrigger, explicit: Bool = false) {
-        guard var job = jobs[key], !job.paused, explicit || job.triggers.contains(trigger) else { return }
+    /// Whether the job runs now, or will after the run in progress. A deferred one doesn't.
+    @discardableResult
+    private func start(_ key: UUID, _ trigger: JobTrigger, explicit: Bool = false) -> Bool {
+        guard var job = jobs[key], !job.paused, explicit || job.triggers.contains(trigger) else { return false }
         if job.running != nil {
-            // One more run after this one, for the most urgent reason asked.
+            // One more run after this one, for the most urgent reason asked, in whatever order they came.
             if job.again == nil || trigger.waitedOn { job.again = trigger }
             jobs[key] = job
-            return
+            return true
         }
         if !trigger.waitedOn, overBudget {
             job.deferred = trigger
             jobs[key] = job
             Self.log.notice("scheduler deferred job.\(job.id.name, privacy: .public) (\(trigger.rawValue, privacy: .public)): over the \(self.mode.rawValue, privacy: .public) budget")
             scheduleRecheck()
-            return
+            return false
         }
         job.deferred = nil
         job.timer?.cancel(); job.timer = nil
@@ -217,6 +226,7 @@ public actor LibraryScheduler {
             await self?.finished(key, cpu: used, next: next)
         }
         jobs[key] = job
+        return true
     }
 
     private func finished(_ key: UUID, cpu: Duration, next: JobNext) {
@@ -231,15 +241,17 @@ public actor LibraryScheduler {
         let again = job.again
         job.again = nil
         jobs[key] = job
-        if let again { start(key, again); return }
-        guard !job.paused, case .after(let delay, let inBackground) = next, mode == .foreground || inBackground else { return }
-        job.timerInBackground = inBackground
-        job.timer = Task { [weak self] in
+        // It was asked for while the job ran, so it runs whether or not the job listens to it, as it would have after the run.
+        // Where it has to wait for the budget, the time this run named still holds.
+        if let again, start(key, again, explicit: true) { return }
+        guard var waiting = jobs[key], !waiting.paused, case .after(let delay, let inBackground) = next, mode == .foreground || inBackground else { return }
+        waiting.timerInBackground = inBackground
+        waiting.timer = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             await self?.timeCame(key)
         }
-        jobs[key] = job
+        jobs[key] = waiting
     }
 
     private func timeCame(_ key: UUID) {
@@ -251,7 +263,7 @@ public actor LibraryScheduler {
 
     private var overBudget: Bool {
         trimSpent()
-        return spent.reduce(Duration.zero) { $0 + $1.cpu } > mode.budget
+        return spent.reduce(Duration.zero) { $0 + $1.cpu } > (allowance ?? mode.budget)
     }
 
     private func trimSpent() {
@@ -273,7 +285,7 @@ public actor LibraryScheduler {
         for (key, job) in jobs {
             if let trigger = job.deferred {
                 jobs[key]?.deferred = nil
-                start(key, trigger)
+                start(key, trigger, explicit: true)
             }
         }
     }

@@ -2,6 +2,15 @@
   "version": 1,
   "checks": [
     {
+      "name": "readme",
+      "command": "python3 scripts/check-readme.py --self-test",
+      "timeoutMs": 60000,
+      "definedBy": [
+        "checks.json",
+        "scripts/check-readme.py"
+      ]
+    },
+    {
       "name": "cli-journeys",
       "command": "bash scripts/test-cli.sh",
       "timeoutMs": 1200000,

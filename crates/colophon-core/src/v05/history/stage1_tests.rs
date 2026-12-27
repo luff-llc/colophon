@@ -321,7 +321,7 @@ fn revoking_the_last_grant_in_a_combining_library_snapshots_its_readers() {
 
     let closed = parity(&before, &entry, ISSUED).unwrap();
     assert!(closed.combined_frozen() && closed.closing());
-    assert!(closed.combined_history_reader(&member, ISSUED).is_some());
+    assert!(closed.combined_history_reader(&member, ISSUED).is_ok());
     let after = sign(&f, &closed, &f.d, &Kind::EndSessions { member });
     assert!(matches!(
         parity(&closed, &after, ISSUED),
@@ -329,4 +329,36 @@ fn revoking_the_last_grant_in_a_combining_library_snapshots_its_readers() {
             crate::v05::Reason::NotGranted
         )))
     ));
+}
+
+/// `State::only_takes` of one grant: the same acts said otherwise take nothing, and the author's `since` counts for nothing.
+#[test]
+fn a_grant_that_only_reads_otherwise_takes_nothing() {
+    support::before_v1();
+    let (_, member, before) = admit_fixture();
+    let mut law = before.law_in_force().clone();
+    law.grants.push(colophon_law::Grant {
+        id: "app:notes".into(),
+        holder: Validator::Key(member),
+        acts: ["notes.read", "notes.propose", "notes.write"].map(String::from).to_vec(),
+        pass_on: false,
+        expires: None,
+        reach: colophon_law::Level::Use,
+        since: law.revision,
+        cap: None,
+        budget: None,
+    });
+    let state = adopted(&before, &law);
+    let changed = |change: &dyn Fn(&mut colophon_law::Grant)| {
+        let mut law = state.law_in_force().clone();
+        change(law.grants.last_mut().unwrap());
+        (state.only_takes(&law, &super::law::Carried::default()), state.law_in_force().install(&law).grants.pop().unwrap().since)
+    };
+    let since = state.law_in_force().grants.last().unwrap().since;
+    assert_eq!(changed(&|_| ()), (false, since));
+    assert!(!changed(&|g| g.acts.reverse()).0, "another order");
+    assert!(!changed(&|g| g.acts.push("notes.read".into())).0, "said twice");
+    assert!(changed(&|g| g.acts = vec!["notes.write".into(), "notes.read".into()]).0);
+    assert!(changed(&|g| g.expires = Some(9)).0);
+    assert_eq!(changed(&|g| g.since += 7), (false, since), "it doesn't begin again");
 }

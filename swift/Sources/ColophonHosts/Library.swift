@@ -60,21 +60,26 @@ public final class Library: Sendable {
     /// way to reach it uses this.
     public static var shared: Library? { current.withLock { $0 } }
 
+    /// `outboxRules`: how the app's kinds follow earlier waiting changes (`PlaybackCompletionRule` for a podcast player).
+    /// Given here, so they hold for what an earlier run of the app left waiting.
     @MainActor
-    public convenience init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
-        self.init(app: app, settings: settings, ceremonies: ceremonies, showing: { try await WaitingChangesTold.notify($0, $1) { await Host.front.now } })
+    public convenience init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                            outboxRules: [any OutboxRule] = []) {
+        self.init(app: app, settings: settings, ceremonies: ceremonies, outboxRules: outboxRules,
+                  showing: { try await WaitingChangesTold.notify($0, $1) { await Host.front.now } })
     }
 
     /// `showing`: how a waiting change is shown, for a test.
     @MainActor
     package init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                 outboxRules: [any OutboxRule] = [],
                  showing show: @escaping @Sendable (_ identifier: String, WaitingNotification) async throws -> Bool) {
         let scheduler = LibraryScheduler()
         var app = app
         app.scheduler = scheduler
         self.app = app
         self.scheduler = scheduler
-        outbox = LibraryOutbox(folder: app.privateContainer, secrets: app.keychain.secrets)
+        outbox = LibraryOutbox(folder: app.privateContainer, secrets: app.keychain.secrets, rules: outboxRules)
         flow = DeviceLibraryFlow(app: app, settings: settings, ceremonies: ceremonies)
         host = Host(flow: flow, scheduler: scheduler, outbox: outbox,
                     told: WaitingChangesTold(file: app.privateContainer.appendingPathComponent("waiting-changes-told.json"),
@@ -169,6 +174,35 @@ public final class Library: Sendable {
         }
     }
 
+    // MARK: Live sessions
+
+    /// Calls `handler` now and each time the open library or the live stream to its main home is another one: what a
+    /// session cell joins over (`NowPlayingPublisher`). Both are nil while no library is open or it has no stream. The
+    /// Library starts and stops the stream; the last handler given is the one called.
+    ///
+    /// This stream isn't behind the person's follow-along switch: what an app says in a cell of its own over it
+    /// (`NowPlayingSession`, to hand playback over between the person's devices) is heard by every member that may read
+    /// that part, agents included. An app that shows the switch joins such a cell only while `LibraryFlow.followAlong` is
+    /// true; one that only says what plays uses `NowPlayingPublisher`, which keeps to it.
+    @MainActor public func onHomeStream(_ handler: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
+        host.onHomeStream = handler
+    }
+
+    /// The same as `onHomeStream`, only while the person lets agents follow along (`LibraryFlow.followAlong`); both are nil
+    /// otherwise. Any number of publishers may follow, each called when what it was told changes. It makes the library's
+    /// screens show the switch.
+    @MainActor package func onFollowAlong(_ follower: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
+        host.addFollower(follower)
+    }
+
+    /// Whether the person still lets agents follow along, as the device has it now: another app here can have turned it
+    /// off without this one hearing of it. A publisher asks before it says anything and as long as it repeats it. When it
+    /// is off, every follower was told so (`onFollowAlong`) by the time this returns.
+    @MainActor package func stillFollowsAlong() -> Bool { host.stillFollowsAlong() }
+
+    /// The session the app has open now, a moment before a follower hears of it (`onFollowAlong`).
+    @MainActor package var openSession: ColophonSession? { host.flow.session }
+
     // MARK: The app's mode
 
     /// The app plays (or runs something the person started) in the background, or stopped. Background work keeps to the
@@ -247,8 +281,21 @@ private actor Opener {
     let flow: DeviceLibraryFlow
     let scheduler: LibraryScheduler
     let outbox: LibraryOutbox
-    private var streams: SessionStreams?
+    private var streams: SessionStreams? {
+        didSet {
+            guard streams !== oldValue else { return }
+            oldValue?.onMain = nil
+            streams?.onMain = { [weak self] in self?.reportHomeStream() }
+            reportHomeStream()
+        }
+    }
     private var streamsFor: ObjectIdentifier?
+    var onHomeStream: (@MainActor (ColophonSession?, HomeStreamHost?) -> Void)? {
+        didSet { reportHomeStream() }
+    }
+    private var followers: [@MainActor (ColophonSession?, HomeStreamHost?) -> Void] = []
+    /// What the followers were last told.
+    private var followed: (session: ColophonSession, stream: HomeStreamHost)?
     private var approvalStreams: SessionStreams?
     private weak var approvalReader: ColophonSession?
     /// What the app asked of push at this launch, and the session that has it.
@@ -280,7 +327,10 @@ private actor Opener {
         }
         on(UIApplication.didBecomeActiveNotification) { $0.foreground() }
         on(UIApplication.didEnterBackgroundNotification) { $0.background() }
-        on(UIApplication.protectedDataDidBecomeAvailableNotification) { host in Task { await host.drainOutbox() } }
+        on(UIApplication.protectedDataDidBecomeAvailableNotification) { host in
+            host.flow.readFollowAlong()
+            Task { await host.drainOutbox() }
+        }
         // `UIApplication.shared` is not for extensions; a Library made in one is never in an app's background.
         let application = UIApplication.value(forKey: "sharedApplication") as? UIApplication
         inForeground = application.map { $0.applicationState != .background } ?? true
@@ -308,6 +358,7 @@ private actor Opener {
     private func foreground() {
         inForeground = true
         Self.timesInFront += 1
+        flow.readFollowAlong()
         streams?.foreground()
         approvalStreams?.foreground()
         Task { [scheduler] in await scheduler.setMode(.foreground) }
@@ -341,6 +392,55 @@ private actor Opener {
         Task { [scheduler] in await scheduler.fire(.networkChange) }
     }
 
+    private func reportHomeStream() {
+        let stream = streams?.main
+        onHomeStream?(stream == nil ? nil : streams?.session, stream)
+        reportFollowed()
+    }
+
+    // MARK: Following along
+
+    func addFollower(_ follower: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
+        if followers.isEmpty {
+            flow.offerFollowAlong()
+            observeFollowAlong()
+        }
+        reportFollowed()
+        followers.append(follower)
+        follower(followed?.session, followed?.stream)
+    }
+
+    func stillFollowsAlong() -> Bool {
+        flow.readFollowAlong()
+        reportFollowed()
+        return followAlongHolds
+    }
+
+    /// On, and for the library whose stream this is: the switch is read for the one the flow has open, and the streams
+    /// move to another library a moment after it does.
+    private var followAlongHolds: Bool {
+        guard flow.followAlong == true else { return false }
+        return streams == nil || streams?.session.libraryID == flow.session?.libraryID
+    }
+
+    private func observeFollowAlong() {
+        withObservationTracking { _ = flow.followAlong } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.observeFollowAlong()
+                self?.reportFollowed()
+            }
+        }
+    }
+
+    private func reportFollowed() {
+        let on = followAlongHolds
+        var now: (session: ColophonSession, stream: HomeStreamHost)?
+        if on, let streams, let stream = streams.main { now = (streams.session, stream) }
+        guard now?.session !== followed?.session || now?.stream !== followed?.stream else { return }
+        followed = now
+        for follower in followers { follower(now?.session, now?.stream) }
+    }
+
     // MARK: Following the open library
 
     private func observeApproval() {
@@ -367,6 +467,7 @@ private actor Opener {
             _ = flow.session
             _ = flow.session?.lastSynced
             _ = flow.session?.hasUsableContent
+            _ = flow.session?.holdsWrites
         } onChange: { [weak self] in
             Task { @MainActor in self?.flowChanged() }
         }
@@ -453,7 +554,7 @@ private actor Opener {
 
     func drainOutbox() async {
         guard case .open = flow.state, let session = flow.session, session.hasUsableContent else { return }
-        await outbox.drain(into: session)
+        await outbox.drain(into: session, continuing: flow.continuedLibrary)
     }
 
     // MARK: Opening
@@ -485,7 +586,8 @@ private actor Opener {
                 }
                 started = true
                 await flow.start()
-            case .unreachable, .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull), .cannotOpen(.updateRequired):
+            case .unreachable, .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull), .cannotOpen(.updateRequired),
+                 .cannotOpen(.choiceUnread):
                 if !started, !flow.isWorking {
                     started = true
                     await flow.start()
@@ -528,6 +630,7 @@ private actor Opener {
         case .cannotOpen(.updateRequired): .updateRequired
         case .cannotOpen(.homeGone): .homeGone
         case .cannotOpen(.testLibraryEnded(let ended)): .testLibraryEnded(ended ?? .distantPast)
+        case .cannotOpen(.choiceUnread): .storageUnavailable
         case .cannotOpen(.other): .unexpected(typeName: "LibraryProblem.other")
         case .removed(let removed): .removed(since: removed.since, canStillRead: removed.canStillRead)
         case .foundRecords, .otherLibrary, .waiting, .signingIn, .starting, .open: .libraryChanged

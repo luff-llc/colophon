@@ -424,8 +424,8 @@ impl DomainModule for Notes {
         Box::new(NotesState::default())
     }
 
-    fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_value::<NotesState>(checkpoint)?))
+    fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_str::<NotesState>(checkpoint)?))
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {
@@ -1059,6 +1059,6 @@ mod policy_tests {
 
     #[test]
     fn operation_specs_and_role_rules_are_consistent() {
-        module_contract::check(&Notes, |kind| kind == "reviewProposal");
+        module_contract::check(&Notes, &[], |kind| kind == "reviewProposal");
     }
 }

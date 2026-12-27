@@ -116,6 +116,130 @@ import ColophonSavedKit
         #expect(try await SavedStore(session: session).load(ItemsQuery(limit: 10)).get().total == 1)
     }
 
+    /// A sync that brought something names a time for one more, which brings nothing and names none. Past the CPU a minute
+    /// allows, that one waits too.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aSyncThatBringsSomethingIsFollowedByOneMoreAtMost(pastTheBudget: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = SimHome(), medium = CountingMedium(hints: false)
+        let member = SoftwareKeys(), owner = SoftwareKeys()
+        var configuration = SessionConfiguration(memberLabel: "Device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: root.appendingPathComponent("a"), keys: member, ownerController: owner, homes: [try appointing(home)],
+            createWithoutHome: false, deviceSecrets: MemoryDeviceSecrets())
+        configuration.scheduler = LibraryScheduler(allowance: .seconds(pastTheBudget ? -1 : 3_600))
+        let session = ColophonSession(configuration: configuration)
+        session.followingSync = .seconds(3_600)
+        var passes = 0
+        session.onPass = { passes += 1 }
+        defer { session.onPass = nil; session.stopSync() }
+        // What a sync asked for during its run reaches the scheduler by the next drain.
+        func quiet() async {
+            var before: Int
+            repeat { before = passes; await session.drainSync() } while passes != before
+        }
+        await session.create()
+        try #require(session.phase == .ready, "\(session.phase) \(session.lastError ?? "")")
+        // The same member in another process writes to the folder, which sends no hint: only a sync brings it.
+        let other = ColophonSession(configuration: .init(memberLabel: "Device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: root.appendingPathComponent("b"), keys: member, ownerController: owner, createWithoutHome: true,
+            deviceSecrets: MemoryDeviceSecrets()))
+        defer { other.stopSync() }
+        await other.restore()
+        try #require(other.phase == .ready, "\(other.phase) \(other.lastError ?? "")")
+        await quiet()
+        try await other.perform(try .saveLink(id: "elsewhere", url: URL(string: "https://example.org/e")!, title: "E"), observed: other.observedRevision)
+
+        let before = passes, revision = session.revision
+        session.requestSync()
+        await quiet()
+        #expect(session.revision != revision, "the sync brought the record")
+        #expect(passes - before == 1, "the next one waits for its time")
+        #expect(session.syncsThatBrought > 0)
+
+        // The same again with a time that comes at once.
+        session.followingSync = .milliseconds(1)
+        try await other.perform(try .saveLink(id: "again", url: URL(string: "https://example.org/again")!, title: "Again"), observed: other.observedRevision)
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        session.onPass = { passes += 1; end.yield(()) }
+        var ends = ended.makeAsyncIterator()
+        session.requestSync()
+        try #require(await ends.next() != nil)
+        if pastTheBudget {
+            await quiet()
+            #expect(passes - before == 2 && session.syncsThatBrought > 0)
+        } else {
+            try #require(await ends.next() != nil)
+            await quiet()
+            #expect(passes - before == 3 && session.syncsThatBrought == 0, "the second brought nothing")
+        }
+    }
+
+    /// Syncs that keep bringing something come further and further apart, whatever they cost.
+    @Test func syncsThatFollowOneAnotherSlowDown() {
+        let waits = [1, 2, 3, 6, 7, 8, 1_000].map { ColophonSession.nextSync(after: $0, shortest: .seconds(1)) }
+        #expect(waits == [1, 2, 4, 32, 64, 64, 64].map { Duration.seconds($0) })
+    }
+
+    /// The person's own change never waits for the CPU a minute allows, also when it is made while a sync runs, and one
+    /// change asks for one sync.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aWriteDuringASyncGoesOut(pastTheBudget: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = SimHome(), medium = CountingMedium(hints: false)
+        let transport = PausingTransport(home: home)
+        var configuration = SessionConfiguration(memberLabel: "Device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: root, keys: SoftwareKeys(), ownerController: SoftwareKeys(), homes: [try appointing(home, transport: transport)],
+            createWithoutHome: false, deviceSecrets: MemoryDeviceSecrets())
+        configuration.scheduler = LibraryScheduler(allowance: .seconds(pastTheBudget ? -1 : 3_600))
+        let session = ColophonSession(configuration: configuration)
+        // A sync that follows what one brought is not counted here.
+        session.followingSync = .seconds(3_600)
+        var passes = 0
+        session.onPass = { passes += 1 }
+        defer { transport.release.finish(); session.onPass = nil; session.stopSync() }
+        func quiet() async {
+            var before: Int
+            repeat { before = passes; await session.drainSync() } while passes != before
+        }
+        func atHome() -> Bool {
+            let held = Set(home.holds(prefix: "ops/"))
+            return medium.inner.snapshot().keys.filter { $0.hasPrefix("ops/") }.allSatisfy { held.contains($0) }
+        }
+        await session.create()
+        try #require(session.phase == .ready, "\(session.phase) \(session.lastError ?? "")")
+        await quiet()
+
+        var before = passes
+        try await session.perform(try .saveLink(id: "a", url: URL(string: "https://example.org/a")!, title: "A"), observed: session.observedRevision)
+        await quiet()
+        #expect(passes - before == 1)
+        #expect(atHome())
+
+        before = passes
+        await transport.arm()
+        session.requestSync()
+        var held = transport.started.makeAsyncIterator()
+        try #require(await held.next() != nil)
+        try await session.perform(try .saveLink(id: "b", url: URL(string: "https://example.org/b")!, title: "B"), observed: session.observedRevision)
+        transport.release.finish()
+        await quiet()
+        #expect(passes - before == 2, "the sync that ran and the one for the write")
+        #expect(atHome())
+
+        // A sync can show a change of this device before the change's own call returns. It asks all the same, once.
+        before = passes
+        let shown = try await session.worker.currentSnapshot()
+        try #require(shown.revision == session.revision && shown.phase == session.phase)
+        session.apply(shown)
+        await quiet()
+        #expect(passes == before, "nothing new was shown")
+        session.apply(shown, own: true)
+        await quiet()
+        #expect(passes - before == 1)
+    }
+
     /// A record the engine could not read when it was listed is not covered by the folder mark: the next hint, with the
     /// folder unchanged, reconciles and reads it.
     @Test(.timeLimit(.minutes(1)))

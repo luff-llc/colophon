@@ -1,17 +1,19 @@
 import { BatchInterruption, ChangeRefused, KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { LibraryCatalog, type CatalogNamespace } from './library-catalog.js';
 import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
-import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
+import type { AccountDenial, AccountMember, Controller, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type RelayedRequest, type ScannedRequest, type SessionConfiguration, type SessionNotices,
-  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type Suggestion, type WriteReceipt, type ServiceGrant,
+  type AccessRequest, type AddedRecord, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LibraryRenewal, type LinkedPerson, type ObservedRevision, type RelayedRequest, type ScannedRequest, type SessionConfiguration, type SessionNotices,
+  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type Suggestion, type WriteReceipt, type ServiceGrant, type ChangeOptions, type LeavingBehind, type LibraryReader,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
+import type { InboxCall } from './home-inbox.js';
 import { Modules } from './modules.js';
-import { homeRefusalOf, reasonFor, type LibraryReason } from './reasons.js';
+import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
+import { fellShort } from './sync-status.js';
 import { cannotReadHistory, canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -29,7 +31,8 @@ const FIRST_ROWS_MS = 50;
 export type ExchangeObserver = () => (why?: LibraryReason) => void;
 
 /** What kept a home from taking everything this device holds, or undefined when nothing did. */
-function exchangeReason(result: ExchangeResult): LibraryReason | undefined {
+function exchangeReason(result: ExchangeResult, homes: Home[]): LibraryReason | undefined {
+  if (removedAtHome({ homes, homeIssues: result.issues, homeFaults: result.faults })) return { code: 'removed', sinceMs: null, canStillRead: true };
   for (const { problem } of result.issues) {
     switch (problem.kind) {
       case 'authorityDeferred': continue;
@@ -113,8 +116,8 @@ export class ColophonSession {
     this.resealJob = this.scheduler.register('reseal', [], async () => { try { await this.worker.saveCheckpoint(true); } catch { /* the checkpoint job reports it */ } return undefined; });
     this.loadJob = this.scheduler.register('load', ['foreground'], async () => { await this.finishLoad(); return undefined; });
     this.current = Object.freeze<SessionState>({
-      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
-      homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, homeFaults: [], homeIssues: [], setupPending: false,
+      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
+      homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, settledSyncState: { kind: 'idle' }, homeFaults: [], homeIssues: [], setupPending: false,
     });
   }
 
@@ -130,11 +133,15 @@ export class ColophonSession {
   get libraryId(): string | undefined { return this.current.libraryId; }
   get memberId(): string | undefined { return this.current.memberId; }
   get members(): AccountMember[] { return this.current.members; }
+  /** The keys that may change this library (`addController`, `removeFollowUp`), as this device knows them. Empty while it is not open. */
+  get libraryKeys(): Controller[] { return this.current.libraryKeys; }
   get requests(): AccessRequest[] { return this.current.requests; }
   get notices(): SessionNotices { return this.current.notices; }
   get homes(): Home[] { return this.current.homes; }
   /** When this test library ends (ms since the epoch), or undefined for a lasting library. */
   get testLibraryEndsMs(): number | undefined { return this.current.testLibraryEndsMs; }
+  /** Since when this app has got no further though a home has more: say so only after `CANNOT_FOLLOW_MS`. */
+  get cannotFollowSinceMs(): number | undefined { return this.current.cannotFollowSinceMs; }
   get duties(): HostDuties { return this.current.duties; }
   get homeFaults(): HomeFault[] { return this.current.homeFaults; }
   get homeIssues(): HomeIssue[] { return this.current.homeIssues; }
@@ -145,7 +152,8 @@ export class ColophonSession {
   get context(): string { return this.current.context; }
 
   private set(change: Partial<SessionState>): void {
-    this.current = Object.freeze({ ...this.current, ...change });
+    const settled = change.syncState && change.syncState.kind !== 'syncing' ? { settledSyncState: change.syncState } : {};
+    this.current = Object.freeze({ ...this.current, ...settled, ...change });
     for (const listener of [...this.listeners]) { try { listener(this.current); } catch { /* a listener's failure is its own */ } }
   }
 
@@ -284,20 +292,23 @@ export class ColophonSession {
     if (this.current.setupPending || (this.retryCreate && this.phase.kind === 'noLibrary')) await this.create();
   }
 
-  /** One write, bound to the revision observed when the person began the action. */
-  perform(command: DomainCommand, observed: ObservedRevision): Promise<WriteReceipt>;
+  /**
+   * One write, bound to the revision observed when the person began the action. The first one about which apps open a library
+   * marks this device as its owner's, which can throw `LeavesBehindError` before anything changes.
+   */
+  perform(command: DomainCommand, observed: ObservedRevision, options?: LeavingBehind): Promise<WriteReceipt>;
   /** Several writes in order, at most `maximumBatchCount`. One that fails after the first is a `BatchInterruption` with the receipts of those saved. */
-  perform(commands: readonly DomainCommand[], observed: ObservedRevision): Promise<WriteReceipt[]>;
-  perform(input: DomainCommand | readonly DomainCommand[], observed: ObservedRevision): Promise<WriteReceipt | WriteReceipt[]> { return this.performAll(input, observed); }
+  perform(commands: readonly DomainCommand[], observed: ObservedRevision, options?: LeavingBehind): Promise<WriteReceipt[]>;
+  perform(input: DomainCommand | readonly DomainCommand[], observed: ObservedRevision, options: LeavingBehind = {}): Promise<WriteReceipt | WriteReceipt[]> { return this.performAll(input, observed, undefined, options); }
   /** `perform`, with `keeping` told the signed operation before the record store takes it (the outbox). @internal */
   async performKeeping(command: DomainCommand, observed: ObservedRevision, keeping: (operation: { id: string; path: string }) => Promise<void>): Promise<WriteReceipt> {
     return await this.performAll(command, observed, keeping) as WriteReceipt;
   }
   private async performAll(input: DomainCommand | readonly DomainCommand[], observed: ObservedRevision,
-    keeping?: (operation: { id: string; path: string }) => Promise<void>): Promise<WriteReceipt | WriteReceipt[]> {
+    keeping?: (operation: { id: string; path: string }) => Promise<void>, options: LeavingBehind = {}): Promise<WriteReceipt | WriteReceipt[]> {
     const commands = 'namespace' in input ? [input] : input;
     if (commands.length > ColophonSession.maximumBatchCount) throw new SessionError('invalidCommand');
-    const receipts = await this.writing(observed, async signal => commands.length === 0 ? undefined : this.worker.write(commands, observed.revision, signal, keeping));
+    const receipts = await this.writing(observed, async signal => commands.length === 0 ? undefined : this.worker.write(commands, observed.revision, signal, keeping, options.leaveBehind));
     return 'namespace' in input ? receipts[0]! : receipts;
   }
   /**
@@ -309,11 +320,11 @@ export class ColophonSession {
   }
   /** What is suggested in `namespace` and waits for a person. */
   async suggestions(namespace: string): Promise<Suggestion[]> { await this.restore(); return this.worker.suggestions(namespace); }
-  /** Accepts or declines suggestions, all in one namespace, with this device's write access. An accepted one then counts as its writer's own change. */
-  async resolve(suggestions: readonly Suggestion[], accept: boolean, observed: ObservedRevision): Promise<void> {
+  /** Accepts or declines suggestions, all in one namespace, with this device's write access. An accepted one then counts as its writer's own change. Throws `LeavesBehindError` as `perform` does, and for the first yes to several records in a section. */
+  async resolve(suggestions: readonly Suggestion[], accept: boolean, observed: ObservedRevision, options: LeavingBehind = {}): Promise<void> {
     const namespace = suggestions[0]?.namespace;
     if (namespace === undefined || suggestions.some(s => s.namespace !== namespace)) throw new SessionError('invalidCommand');
-    await this.writing(observed, signal => this.worker.resolve(namespace, suggestions.map(s => s.id), accept, observed.revision, signal));
+    await this.writing(observed, signal => this.worker.resolve(namespace, suggestions.map(s => s.id), accept, observed.revision, signal, options.leaveBehind));
   }
   private async writing(observed: ObservedRevision, write: (signal: AbortSignal) => Promise<{ receipts: WriteReceipt[]; snapshot: SessionSnapshot } | undefined>): Promise<WriteReceipt[]> {
     await this.restore();
@@ -349,10 +360,10 @@ export class ColophonSession {
    * spends it. The default omits services. Explicit `terms` overrides the requested terms: their JSON as given, or a `ServiceGrant` that narrows the
    * request (the services and records it names, an expiry, conditions; `narrowedTerms`), refused as `invalidCommand` if it would widen it.
    */
-  async approve(request: AccessRequest, pairing: glue.AccountPairing, terms?: string | ServiceGrant): Promise<void> {
+  async approve(request: AccessRequest, pairing: glue.AccountPairing, terms?: string | ServiceGrant, options: ChangeOptions = {}): Promise<void> {
     this.worker.requireOwnerController();
     const termsJson = typeof terms === 'object' ? narrowedTerms(request.termsJson, terms) : terms;
-    return this.owner(signal => this.worker.approve(request, pairing, termsJson, signal));
+    return this.owner(signal => this.worker.approve(request, pairing, termsJson, signal, options));
   }
 
   // Calls for services (§12)
@@ -368,6 +379,13 @@ export class ColophonSession {
     await this.restore();
     const argsJson = typeof args === 'string' ? args : canonicalJson(args);
     return base64url(await this.worker.signCall(audience, purpose, argsJson, this.life.signal));
+  }
+
+  /** A signed call for this library's inbox at its first home (`listRequests`, `declineRequest`). @internal */
+  async inboxCall(method: 'GET' | 'POST', path: string): Promise<InboxCall> {
+    await this.restore();
+    const { call, home } = await this.worker.inboxCall(method, path, this.life.signal);
+    return { home: home.endpoint, transport: home.transport, authorization: `Colophon ${base64url(call)}` };
   }
 
   /**
@@ -410,6 +428,8 @@ export class ColophonSession {
   rejectPairing(pairing: glue.AccountPairing): Promise<void> { return this.worker.rejectPairing(pairing); }
   /** Ends a ceremony this device started (the person cancelled, the other device went away). It stays counted. */
   async abandonApproval(pairing: glue.AccountPairing): Promise<void> { this.worker.requireOwnerController(); return this.worker.abandonApproval(pairing); }
+  /** What a device about to be let in has to read (`account_reads_of` what it says of itself). 0: any version opens the library. */
+  async libraryNeeds(): Promise<number> { await this.restore(); return this.worker.libraryNeeds(); }
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
   /**
@@ -422,34 +442,34 @@ export class ColophonSession {
   async confirmPairing(pairing: glue.AccountPairing): Promise<void> { return this.worker.confirmPairing(pairing); }
   /** What one named act of the library's law would change, before anyone signs. `args` is the act's one object. */
   async previewAct(act: string, args: unknown): Promise<string> { await this.restore(); return this.worker.previewAct(act, args); }
-  /** Does one named act of the library's law, signed by the owner key on this device. `keeping`: as for `enactChange`. */
-  performAct(act: string, args: unknown, keeping: readonly AsyncKeyProvider[] = []): Promise<void> { return this.act(act, args, keeping); }
-  private act(act: string, args: unknown, keeping: readonly AsyncKeyProvider[], approved: readonly unknown[] = []): Promise<void> {
-    return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal, false, keeping, approved)));
+  /** Does one named act of the library's law, signed by the owner key on this device. `options.keeping`: as for `enactChange`. */
+  performAct(act: string, args: unknown, options: ChangeOptions = {}): Promise<void> { return this.act(act, args, options); }
+  private act(act: string, args: unknown, options: ChangeOptions, approved: readonly unknown[] = []): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal, options, false, approved)));
   }
   /** The modules this library installs: read a document, preview, install, upgrade, remove, list. */
   readonly modules = new Modules({
     read: async document => { await this.restore(); return this.worker.readModule(document); },
     list: async () => { await this.restore(); return this.worker.listModules(); },
     preview: async (act, args) => { await this.restore(); return this.worker.previewModule(act, args); },
-    addKinds: args => this.owner(signal => this.queueSync(() => this.worker.addModuleKinds(args, signal))),
-    readyToTranslate: async () => {
+    addKinds: (args, options) => this.owner(signal => this.queueSync(() => this.worker.addModuleKinds(args, signal, options))),
+    readyToTranslate: async options => {
       const { translations } = LibraryCatalog, { namespace } = translations;
       if (!this.worker.lists(namespace)) throw new SessionError('invalidCommand', { message: `This app doesn't open ${namespace}, where a module's translations are kept.` });
       if (!this.worker.writes(namespace)) await this.ensureCatalog([translations]);
       if (!this.worker.writes(namespace)) throw new SessionError('invalidCommand', { message: `This device may not write ${namespace}, where a module's translations are kept.` });
-      await this.owner(signal => this.queueSync(() => this.worker.beOwners(namespace, signal)));
+      await this.owner(signal => this.queueSync(() => this.worker.beOwners(namespace, signal, options)));
     },
-    translate: async (act, args) => {
+    translate: async (act, args, options) => {
       const commands = this.worker.moduleTranslations(act, args);
-      if (commands.length > 0) await this.perform(commands, this.observedRevision);
+      if (commands.length > 0) await this.perform(commands, this.observedRevision, options);
     },
-    perform: (act, args, approved) => this.act(act, args, [], approved),
+    perform: (act, args, approved, options) => this.act(act, args, options, approved),
   });
-  revoke(memberId: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.revoke(memberId, signal))); }
+  revoke(memberId: string, options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.revoke(memberId, signal, options))); }
   /** Declares namespaces with kind documents. Open one to an existing member afterwards with `performAct('member.access', …)`. */
-  addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
-    return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal));
+  addNamespaces(declarations: { namespace: string; kinds: unknown[] }[], options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal, options));
   }
   /**
    * Declares Colophon's shared catalog (`LibraryCatalog`) in a library that lacks part of it, and gives this device write
@@ -465,8 +485,8 @@ export class ColophonSession {
     if (snapshot && lease === this.context) this.apply(snapshot);
   }
   /** Replaces one kind document with an additive higher version. */
-  updateKind(namespace: string, document: unknown): Promise<void> {
-    return this.owner(signal => this.worker.updateKind(namespace, JSON.stringify(document), signal));
+  updateKind(namespace: string, document: unknown, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.worker.updateKind(namespace, JSON.stringify(document), signal, options));
   }
   /** Signs an attestation from this person's account for a member key in a project account. */
   async memberLinkProof(project: string, member: string, home: string): Promise<Uint8Array> {
@@ -475,8 +495,8 @@ export class ColophonSession {
     return this.worker.memberLinkProof(project, member, home, this.life.signal);
   }
   /** Verifies a member-link attestation at the person's home and stores it in this project. */
-  linkMember(proof: Uint8Array, transport?: HomeTransport): Promise<void> {
-    return this.owner(signal => this.worker.linkMember(proof, transport, signal));
+  linkMember(proof: Uint8Array, transport?: HomeTransport, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.worker.linkMember(proof, transport, signal, options));
   }
   /** Resolves a project member's stored link at the person's home. */
   async linkedPerson(member: string, transport?: HomeTransport): Promise<LinkedPerson | undefined> {
@@ -484,7 +504,7 @@ export class ColophonSession {
     return this.worker.linkedPerson(member, transport, this.life.signal);
   }
   /** Admits this device's member key with the owner controller it also holds, for this session's namespaces. */
-  admitThisDevice(): Promise<void> { return this.owner(signal => this.worker.admitOwnDevice(signal)); }
+  admitThisDevice(options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.worker.admitOwnDevice(signal, options)); }
   /** Every declared namespace: `{namespace, epoch, kinds}` from the verified history. */
   async declaredNamespaces(): Promise<{ namespace: string; epoch: number; kinds: unknown[] }[]> {
     await this.restore();
@@ -517,6 +537,15 @@ export class ColophonSession {
     const snapshot = await this.worker.join(account, signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal);
     this.apply(snapshot);
     return snapshot.libraryId === account && snapshot.phase.kind !== 'waitingForApproval';
+  }
+
+  /**
+   * Whether that library let this member in. Only asks its first home: nothing of the library is kept or opened here, for a
+   * library whose address the person hasn't confirmed yet. `requestJoin` comes first, as for `join`.
+   */
+  async wasLetIn(account: string, signal?: AbortSignal): Promise<boolean> {
+    await this.restore();
+    return this.worker.wasLetIn(account, signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal);
   }
 
   /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
@@ -569,44 +598,74 @@ export class ColophonSession {
     if (!this.hasUsableContent) throw new SessionError('notReady');
     return this.worker.view(namespace);
   }
+  /** Who follows the library and how far, as its homes last heard, newest call first. Empty until a home has said. */
+  async readers(): Promise<LibraryReader[]> { await this.restore(); return this.worker.readers(); }
   /** The verified history as the engine reports it (JSON). */
   async ledger(): Promise<string> { await this.restore(); return this.worker.ledger(); }
 
   // Adding a device, pending changes
 
   /** Adds one of the library's own keys: a second device's owner key, or a passkey. With `Control` it may change the rules; without, only let others in. */
-  async addController(key: AsyncKeyProvider, label: string, roles: glue.ControllerRole[] = [glue.ControllerRole.Approve]): Promise<void> {
+  async addController(key: AsyncKeyProvider, label: string, roles: glue.ControllerRole[] = [glue.ControllerRole.Approve], options: ChangeOptions = {}): Promise<void> {
     this.worker.requireOwnerController();
     const descriptor = await keyDescriptorOf(key);
-    return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
+    return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal, options)));
+  }
+  /**
+   * Adds a passkey that opens and changes this library by itself, asked for once. Not `done` while the library's rules hold
+   * the change (`notices.waiting`): keep `change`, and call this again with the same key and `made: change` once that is due;
+   * it asks for the passkey once more. A change that isn't `made` is never finished here: `enactChange` does, once a person
+   * read it.
+   */
+  async appointKey(key: AsyncKeyProvider, label: string, made?: string, options: LeavingBehind = {}): Promise<{ done: boolean; change?: string }> {
+    this.worker.requireOwnerController();
+    const descriptor = await keyDescriptorOf(key);
+    let done = false, change: string | undefined;
+    await this.owner(signal => this.queueSync(async () => {
+      const appointed = await this.worker.appointKey(descriptor, label, key, made, signal, options);
+      ({ done, change } = appointed);
+      return appointed.snapshot;
+    }));
+    return { done, ...(change === undefined ? {} : { change }) };
+  }
+  /** Gives a member already in more parts, a later end, or both, while its grant is exactly the `reviewed` one (`worker.renewalReview`). @internal */
+  changeAccess(reviewed: LibraryRenewal, change: { records?: readonly AddedRecord[]; expiresMs?: number }, options: LeavingBehind = {}): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.changeAccess(reviewed, change, signal, options)));
+  }
+  /**
+   * Removes one of the library's own keys (`libraryKeys`), never the last that can open and change it. `options.keeping`: as for
+   * `enactChange`. A removal the library's rules hold shows in `notices.waiting`; once it is due, removing it again finishes it.
+   */
+  removeLibraryKey(id: string, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.removeLibraryKey(id, signal, options)));
   }
   /**
    * Puts a waiting change of law in force once it is due (`notices.waiting`). Where it removes a key, the lock that key
-   * opened is replaced, so every passkey that stays has to be asked: `keeping` names those the configuration doesn't.
+   * opened is replaced, so every passkey that stays has to be asked: `options.keeping` names those the configuration doesn't.
    * It syncs with every home first, and is refused if it would take back what someone wrote while it waited.
-   * Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
+   * Call it off and make it again to keep that, or pass `options.asSigned` to leave it out, or when a home is gone for good.
    */
-  enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], asSigned = false): Promise<void> {
-    return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, keeping, signal, asSigned)));
+  enactChange(id: string, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, signal, options)));
   }
-  /** Calls off every waiting change of law. */
-  cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
+  /** Calls off every waiting change of law. With `options.only` (IDs from `notices.waiting`), nothing is signed when others wait too: `staleRevision`. */
+  cancelChanges(options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal, options))); }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */
   async transferSeed(pairing: glue.AccountPairing): Promise<SealedSeed> { this.worker.requireOwnerController(); await this.restore(); return this.worker.transferSeed(pairing, this.life.signal); }
   /** The new device's half: takes the sealed seed and builds this controller's own slot. */
-  acceptSeedTransfer(key: glue.PairingTransferKey, pairing: glue.AccountPairing, sealed: SealedSeed, label: string): Promise<void> {
-    return this.owner(signal => this.worker.acceptSeedTransfer(key, pairing, sealed, label, signal));
+  acceptSeedTransfer(key: glue.PairingTransferKey, pairing: glue.AccountPairing, sealed: SealedSeed, label: string, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.worker.acceptSeedTransfer(key, pairing, sealed, label, signal, options));
   }
   /** The removal follow-up (§17.5, `duties.removals`): revokes and removes in one action what a removed key admitted. */
-  removeFollowUp(seq: bigint): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.removeFollowUp(seq, signal))); }
+  removeFollowUp(seq: bigint, options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.removeFollowUp(seq, signal, options))); }
   /** The person keeps what a removed key admitted; the card is not shown again. */
   keepFollowUp(seq: bigint): Promise<void> { return this.owner(() => this.worker.keepFollowUp(seq)); }
   /** One call to veto a pending transition (§17.5): signs, stores, and submits to every home until each receipted it or 300 s passed. */
-  async veto(transition: string): Promise<void> {
+  async veto(transition: string, options: ChangeOptions = {}): Promise<void> {
     // What is submitted and waited for is the veto object itself, by its own digest.
     // It is done when every home receipted it, or when the transition is no longer pending (a home recorded the veto,
     // after which the other homes have nothing left to receipt).
-    await this.submitted('veto', signal => this.worker.veto(transition, signal), () => !this.worker.isPending(transition));
+    await this.submitted('veto', signal => this.worker.veto(transition, signal, options), () => !this.worker.isPending(transition));
   }
   private async submitted(kind: Submission['kind'], body: (signal: AbortSignal) => Promise<{ digest: string; snapshot: SessionSnapshot }>, settled?: () => boolean): Promise<string> {
     this.worker.requireOwnerController();
@@ -753,11 +812,11 @@ export class ColophonSession {
     const ended = (why?: LibraryReason): void => { for (const tell of finished) tell(why); finished = []; };
     try {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
-      ended(exchangeReason(result) ?? (more ? { code: 'notSyncing' } : undefined));
+      ended(exchangeReason(result, this.current.homes) ?? (more ? { code: 'notSyncing' } : undefined));
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
-      // Keep records received from a reachable home, but only date a successful exchange.
+      // Keep records received from a reachable home, but only date a successful exchange: a refused write is no sync.
       const ok = !result.unauthorized && !result.failed && !result.homeUnavailable;
-      this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok ? { lastSyncedMs: Date.now() } : {}),
+      this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok && !fellShort({ homeFaults: result.faults, homeIssues: result.issues }) ? { lastSyncedMs: Date.now() } : {}),
         syncState: result.unauthorized ? { kind: 'unauthorized' }
           : result.failed ? { kind: 'error', reason: result.faults.some(f => cannotReadHistory(f.fault)) ? HomeWords.cannotRead : 'A home exchange could not finish.' }
           : result.homeUnavailable ? { kind: 'offline', reason: HomeWords.unavailable } : { kind: 'idle' } });
@@ -768,8 +827,8 @@ export class ColophonSession {
       return { ok, more };
     } catch (error) {
       ended(reasonFor(error));
-      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
-      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return { ok: false, more }; }
+      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' }, settledSyncState: this.current.settledSyncState }); return { ok: false, more }; }
+      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message }, homeFaults: [], homeIssues: [] }); return { ok: false, more }; }
       this.set({ syncState: { kind: 'error', reason: describe(error) } });
       if (isAccountFault(error) && (error.kind === 'NewerFormat' || error.kind === 'Locked')) this.fail(error);
       return { ok: false, more };
@@ -852,8 +911,8 @@ export class ColophonSession {
     this.usable = !lost;
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
-      memberId: s.memberId ?? this.current.memberId, members: s.members, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
-      testLibraryEndsMs: s.testLibraryEndsMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
+      memberId: s.memberId ?? this.current.memberId, members: s.members, libraryKeys: s.libraryKeys, libraryOwnerSlots: s.libraryOwnerSlots, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
+      testLibraryEndsMs: s.testLibraryEndsMs, cannotFollowSinceMs: s.cannotFollowSinceMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
     });
     if (!lost) this.scheduleCheckpoint();
     if (this.worker.hasDeferredLoad) this.scheduler.run(this.loadJob, 'foreground');
@@ -862,7 +921,7 @@ export class ColophonSession {
   private showRefusal(refusal: SessionRefusal): void { this.apply(refusal.snapshot); this.set({ lastError: refusal.error.message }); }
   private invalidateContext(): void {
     this.usable = false;
-    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
+    this.set({ context: crypto.randomUUID(), members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined, cannotFollowSinceMs: undefined });
   }
   private handleCommandError(error: unknown): void {
     if (isAccountFault(error) && error.kind === 'Denied') {
@@ -899,7 +958,8 @@ export class ColophonSession {
       if (error.outcome === 'cancelled') return;
       phase = { kind: 'failed', failure: { kind: 'keysUnavailable', detail: error.message } };
     } else if (error instanceof StorageError) {
-      this.set({ phase: error.reason === 'unavailable' && error.message.includes('download pending') ? { kind: 'waitingForDownload' } : { kind: 'retry' } }); return;
+      this.set({ phase: error.reason === 'unavailable' && error.message.includes('download pending') ? { kind: 'waitingForDownload' }
+        : { kind: 'retry', ...(error.reason === 'limitExceeded' ? { full: true as const } : {}) } }); return;
     } else if (error instanceof SessionError && error.code === 'cancelled') {
       return;
     } else phase = { kind: 'failed', failure: { kind: 'other', detail: describe(error) } };

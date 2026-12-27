@@ -259,6 +259,11 @@ impl Carried {
     }
 }
 
+/// `v` with `gone` taken out as every act that removes a key does it: a count of voices stays.
+fn without_keys(v: &Validator, gone: &BTreeSet<String>) -> Validator {
+    gone.iter().fold(v.clone(), |v, k| colophon_law::modules::without(&v, &Validator::Key(k.clone())))
+}
+
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
 /// library owns (`accounts`, by id): its apps and machines. `members` are the keys the change
 /// admits: each its signed request, the terms it is given and the epoch shares sealed to it.
@@ -578,6 +583,22 @@ pub(super) struct Constitution {
     /// Every rule the history carried, for good: what was judged by one is judged again.
     #[serde(default)]
     rules: Rules,
+}
+
+/// What stood before an entry that keeps only what the law then allowed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Before {
+    /// The laws, where they might refuse something.
+    laws: Option<LawsBefore>,
+    /// Whether the entry is no change of law, so they are asked about the members it ends too.
+    of_ended: bool,
+}
+/// The laws in force, with the grants that had ended.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct LawsBefore {
+    law: LawFile,
+    owned: BTreeMap<String, LawFile>,
+    left: Vec<EndedGrant>,
 }
 
 /// Whether an act is one an `act` entry may take: the others have an operation of their own.
@@ -1086,6 +1107,32 @@ impl State {
             && self.member_has_law_grant_at(id, delegate, at_ms)
     }
 
+    /// When the law ends a member's membership (`member.limit` with an end), ms; none when
+    /// only its terms end it.
+    pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
+        colophon_law::modules::grants::member_grant(&self.standing_law(), id)
+            .and_then(|g| g.expires)
+            .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
+    }
+
+    /// Whether time alone keeps a member from being current at `at_ms`: its terms' end or one that the law sets
+    /// passed, and nobody removed it. The law ends it with its own grant or with the one it came in through.
+    pub fn member_ran_out(&self, id: &str, at_ms: i64) -> bool {
+        let record = self.members.iter().rev().find(|m| m.request.member_id() == id);
+        let Some(m) = record.filter(|m| m.revoked_seq.is_none() && m.provisional.is_none()) else {
+            return false;
+        };
+        if m.expires_ms.is_none_or(|end| at_ms <= end) && self.member_granted_at(id, false, at_ms) {
+            return false;
+        }
+        // Grants only ever run out: one that let it in at any time did so when the first of them ended.
+        let law = self.standing_law();
+        let via = m.via.as_ref().map(|via| via.grant.as_str());
+        let ends = law.grants.iter().filter(|g| g.id == id || Some(g.id.as_str()) == via).filter_map(|g| g.expires);
+        let first = ends.filter_map(|s| i64::try_from(s.saturating_mul(1000)).ok()).min();
+        self.member_granted_at(id, false, first.map_or(at_ms, |end| end.min(at_ms)))
+    }
+
     /// The namespaces key `id` writes as an everyday act of an app or machine the library
     /// granted them to: the write is at the use level of the library's law, and the key runs
     /// the account at its use level. Nothing asks for a person there, so a host need not lock
@@ -1161,6 +1208,153 @@ impl State {
             Access::Read => Answer::No,
             _ => self.answer_at(keys, act, at_ms),
         })
+    }
+
+    /// The members and homes whose grant `law` no longer carries.
+    pub(crate) fn grants_dropped(&self, law: &Law) -> BTreeSet<String> {
+        let kept: BTreeSet<&str> = law.grants.iter().map(|g| g.id.as_str()).collect();
+        let had = self.law_in_force().grants.iter().map(|g| g.id.as_str());
+        had.filter(|id| !kept.contains(id)).map(|id| id.strip_prefix("home:").unwrap_or(id).to_owned()).collect()
+    }
+
+    /// Whether a change of law takes access or a key away and gives nobody anything: no one is
+    /// let in or given more, every grant and account is as it was or says less, and no key is new.
+    /// Such a change is never put off for the sake of who can't read it, so whatever isn't plainly
+    /// less is not one: a rule may only lose the keys that go, and still ask for as many voices.
+    pub(crate) fn only_takes(&self, law: &Law, carried: &Carried) -> bool {
+        // What is kept of whom it ends (`removed`, `retained`) gives nothing. `access` always gives:
+        // the reader refuses a row that is no wider and no longer (`check_widen`, `check_later_end`).
+        let Carried { accounts, founded, members, access, links, removed: _, retained: _, proofs: _, rules } = carried;
+        if !(founded.is_empty() && members.is_empty() && access.is_empty() && links.is_empty() && rules.is_empty()) {
+            return false;
+        }
+        let Some(mut less) = self.says_less(self.account().as_str(), self.law_in_force(), law) else {
+            return false;
+        };
+        for (id, law) in accounts {
+            match self.constitution.owned.get(id).and_then(|old| self.says_less(id, &old.0, law)) {
+                Some(l) => less |= l,
+                None => return false,
+            }
+        }
+        less
+    }
+
+    /// None when the law `new` of `account` may give anyone more than `old`; otherwise whether it
+    /// gives anyone less.
+    fn says_less(&self, account: &str, old: &Law, new: &Law) -> Option<bool> {
+        let Law {
+            use_,
+            sensitive,
+            amend,
+            default_level,
+            levels,
+            grants,
+            revision: _,
+            amend_delay,
+            veto,
+            recovery,
+            recovery_delay,
+            prove_new_keys,
+        } = new;
+        let has: BTreeSet<String> = colophon_law::law_keys(new).into_iter().collect();
+        let gone: BTreeSet<String> = colophon_law::law_keys(old).into_iter().filter(|k| !has.contains(k)).collect();
+        let doors = [
+            (&old.use_, use_),
+            (&old.sensitive, sensitive),
+            (&old.amend, amend),
+            (&old.veto, veto),
+            (&old.recovery, recovery),
+        ];
+        if doors.into_iter().any(|(was, is)| *is != without_keys(was, &gone))
+            || (default_level, levels) != (&old.default_level, &old.levels)
+            || (amend_delay, recovery_delay) != (&old.amend_delay, &old.recovery_delay)
+            || *prove_new_keys != old.prove_new_keys
+        {
+            return None;
+        }
+        let mut less = !gone.is_empty() || grants.len() < old.grants.len();
+        for g in grants {
+            let was = old.grants.iter().find(|o| o.id == g.id)?;
+            less |= self.grant_says_less(account, was, g)?;
+        }
+        Some(less)
+    }
+
+    /// [`Self::says_less`] of one grant that stays.
+    fn grant_says_less(&self, account: &str, was: &Grant, is: &Grant) -> Option<bool> {
+        use colophon_law::modules::grants::{limited, MEMBER};
+        // `since` is never the author's: `Law::install` keeps the old one for a grant that is otherwise
+        // exactly as it was, so none begins again by it, and gives any other the new revision.
+        let Grant { id, holder, acts, pass_on, expires, reach, since: _, cap, budget } = is;
+        if (holder, acts, expires, pass_on, reach, cap, budget)
+            == (&was.holder, &was.acts, &was.expires, &was.pass_on, &was.reach, &was.cap, &was.budget)
+        {
+            return Some(false);
+        }
+        let held: BTreeSet<String> = holder.keys().into_iter().collect();
+        let lost: BTreeSet<String> = was.holder.keys().into_iter().filter(|k| !held.contains(k)).collect();
+        let ends_later = match (was.expires, *expires) {
+            (Some(was), Some(is)) => is > was,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        // A grant that is written anew begins its budget again, and holds again if it had ended: also
+        // one that only lists the same acts in another order.
+        if (pass_on, reach, cap) != (&was.pass_on, &was.reach, &was.cap)
+            || (budget, &was.budget) != (&None, &None)
+            || *holder != without_keys(&was.holder, &lost)
+            || ends_later
+            || self.has_ended(account, was)
+        {
+            return None;
+        }
+        // A member's grant that lists no records leaves it all its terms give: to list some is
+        // less if it had as much, and to list none any more is not.
+        let member = |g: &Grant| account == self.account().as_str() && g.acts.iter().any(|a| a == MEMBER);
+        let had = match (member(was), member(is)) {
+            (false, false) => Default::default(),
+            (true, true) if limited(was) && !limited(is) => return None,
+            (true, true) if limited(was) => Default::default(),
+            (true, true) => self.key_scope_at(id, self.law_in_force(), u64::MAX),
+            _ => return None,
+        };
+        let in_terms = |act: &str| {
+            parse_record_act(act).and_then(|(ns, _)| had.get(ns).map(|level| level.acts(ns)))
+        };
+        let had_act = |act: &String| was.acts.contains(act) || in_terms(act).is_some_and(|had| had.contains(act));
+        let set = |acts: &'_ [String]| acts.iter().cloned().collect::<BTreeSet<_>>();
+        acts.iter()
+            .all(had_act)
+            .then(|| !lost.is_empty() || *expires != was.expires || set(acts) != set(&was.acts))
+    }
+
+    /// What key `id` was given of each part once entry `seq` was in, `law` being the law then in
+    /// force: its terms, held to its own grant where that says less. What the apps it runs may do
+    /// is not asked.
+    pub(crate) fn key_scope_at(&self, id: &str, law: &Law, seq: u64) -> colophon_law::modules::grants::Scope {
+        use colophon_law::modules::grants::{limited, member_grant, scope_of, Access as Level};
+        // The record it had then: a key let in again has a later one.
+        let then = self.members.iter().rev().find(|m| m.request.member_id() == id && m.granted_seq <= seq);
+        let Some(m) = then else { return Default::default() };
+        let most = member_grant(law, id).filter(|g| limited(g)).map(scope_of);
+        m.terms
+            .records()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|e| {
+                let level = match m.record_entry_at(&e.namespace, seq)?.access {
+                    Access::Read => Level::Read,
+                    Access::Propose => Level::Propose,
+                    Access::Write => Level::Write,
+                };
+                let level = match &most {
+                    Some(most) => level.min(*most.get(&e.namespace)?),
+                    None => level,
+                };
+                Some((e.namespace.clone(), level))
+            })
+            .collect()
     }
 
     /// Whether member `id` may write there at `at_ms`: it is in, and the law lets it.
@@ -2481,6 +2675,7 @@ impl State {
         for (index, change) in
             self.check_writing(&next, given, proposal.issued, entry.seq, proposal.seq, retained)?
         {
+            next.note_what_stood(self, index, &change);
             next.members[index].writing.push(change);
         }
         // A key the change admits is a member from here on: the law's grant says it belongs,
@@ -2605,11 +2800,13 @@ impl State {
     }
 }
 
-/// The signed request a member's item (`members[]`) carries.
+/// The signed request a member's item (`members[]`) of a change nobody signed yet carries.
 fn embedded_request(item: &Value) -> Result<crate::v05::members::Request> {
-    let mut item = Obj::new(item.clone(), "members[]")?;
-    let bytes = item.bytes("request", bounds::REQUEST_BODY * 2 + 4_096)?;
-    crate::v05::members::Request::parse(&bytes, true)
+    crate::v05::members::Request::parse(&request_bytes(item)?, true)
+}
+
+fn request_bytes(item: &Value) -> Result<Vec<u8>> {
+    Obj::new(item.clone(), "members[]")?.bytes("request", bounds::REQUEST_BODY * 2 + 4_096)
 }
 
 /// What the waiting changes bring in and give, which no admission may take first.
@@ -2759,7 +2956,8 @@ impl State {
                 points.extend(c.key().agreement().map(<[u8]>::to_vec));
             }
             for item in items("members") {
-                let request = embedded_request(&item)?;
+                // The proposal is in the history, so it is read as the history is.
+                let request = self.recorded_request(&item)?;
                 points.extend([request.signing, request.agreement]);
             }
             for change in access_changes(value.get("access").cloned(), true)? {
@@ -2767,6 +2965,10 @@ impl State {
             }
         }
         Ok(WaitingMembers { points, given })
+    }
+
+    fn recorded_request(&self, item: &Value) -> Result<crate::v05::members::Request> {
+        crate::v05::members::Request::parse_recorded(&request_bytes(item)?, true, self.is_v1())
     }
 
     /// Each member a change lets in is one by its grant in the same law, and a home has its place.
@@ -2915,16 +3117,16 @@ impl State {
                 epochs: admits.then_some(&self.epochs),
                 complete: false,
             };
-            let g = crate::v05::members::Grant::parse(Obj::new(item, "members[]")?, ctx)?;
+            let g = crate::v05::members::Grant::parse_recorded(Obj::new(item, "members[]")?, ctx, self.is_v1())?;
             if self.is_v1() {
                 g.request.check_names()?;
             }
+            const BY_A_CHANGE: &str = "a home or an importer is admitted by a change of law";
+            // What is wrong whatever a later version adds is said first.
+            require(changes_law || !g.terms.import(), BY_A_CHANGE)?;
             g.unknown.check()?;
             let home = g.terms.serves_home();
-            require(
-                changes_law || !(home || g.terms.import()),
-                "a home or an importer is admitted by a change of law",
-            )?;
+            require(changes_law || !home, BY_A_CHANGE)?;
             if home {
                 crate::v05::members::check_home_terms(&g.terms)?;
             }

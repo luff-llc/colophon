@@ -24,10 +24,14 @@ struct World {
     cut: bool,
     /// No request arrives once the homes hold this many record files.
     cut_at_ops: Option<usize>,
+    /// The program stops for good as it sends the record file after this many.
+    stop_at_ops: Option<usize>,
     /// The homes answer that they have no file.
     lost_files: bool,
     /// No change to a library's own history arrives once its home has this many.
     cut_at_entry: Option<u64>,
+    /// The homes keep readers since then, and nobody but the caller ever called.
+    readers_since: Option<i64>,
 }
 
 fn record_files(w: &World) -> usize {
@@ -81,12 +85,23 @@ fn boot(w: &World, root: &Path, base: &str, account: &str, now: i64) -> SimHome 
 
 impl Transport for Net {
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        let mut answer = self.answer(req)?;
+        // As a home of today does, on every answer.
+        answer.headers.push(("Colophon-Reads".into(), colophon_core::v05::readers::READS.to_string()));
+        Ok(answer)
+    }
+}
+
+impl Net {
+    fn answer(&mut self, req: &HttpRequest) -> Result<Response, String> {
         let mut now = self.clock.get();
         let w = &mut *self.world.borrow_mut();
         assert!(!w.silent, "asked {}", req.url);
         if w.cut || w.cut_at_ops.is_some_and(|n| record_files(w) >= n) {
             return Err("no connection".into());
         }
+        let sends = req.method == Method::Put && req.url.contains("/records/ops/");
+        assert!(!(sends && w.stop_at_ops.is_some_and(|n| record_files(w) >= n)), "the program stopped here");
         if req.url == format!("{}/v1/provision", w.origin) {
             assert_eq!(req.method, Method::Post);
             let v: Value = serde_json::from_slice(&req.body).unwrap();
@@ -121,15 +136,23 @@ impl Transport for Net {
                 body: raw,
             });
         }
-        let (base, account) = w.provisioned.iter()
+        let Some((base, account)) = w.provisioned.iter()
             .find(|(base, _)| req.url.strip_prefix(base.as_str()).is_some_and(|suffix| suffix.starts_with('/') || suffix.is_empty()))
-            .expect("the slot is provisioned first");
+        else {
+            // Asked what it reads before there is a place for the library.
+            assert!(req.method == Method::Get && req.url.ends_with("/head"), "the slot is provisioned first");
+            return Ok(Response { status: 404, headers: vec![], body: b"{}".to_vec() });
+        };
         let base = base.clone();
         if !w.sims.contains_key(&base) {
             w.sims.insert(base.clone(), boot(w, &self.root, &base, account, now));
         }
         if w.cut_at_entry == Some(w.sims[&base].head_seq()) && req.method == Method::Post && req.url == format!("{base}/authority") {
             return Err("no connection".into());
+        }
+        if let Some(since) = w.readers_since.filter(|_| req.method == Method::Get && req.url == format!("{base}/readers")) {
+            let body = json!({"since": since, "readers": []}).to_string().into_bytes();
+            return Ok(Response { status: 200, headers: vec![], body });
         }
         if w.lost_files && req.method == Method::Get && req.url.starts_with(&format!("{base}/records/blobs/")) {
             return Ok(Response { status: 404, headers: vec![], body: b"{}".to_vec() });
@@ -236,8 +259,10 @@ impl Rig {
                 cut_after_provision: false,
                 cut: false,
                 cut_at_ops: None,
+                stop_at_ops: None,
                 lost_files: false,
                 cut_at_entry: None,
+            readers_since: None,
             })),
             clock: Rc::new(Cell::new(T0 + 60 * SEC)),
             diag: Rc::new(RefCell::new(Vec::new())),
@@ -261,6 +286,7 @@ impl Rig {
             diag: Box::new(move |l| diag.borrow_mut().push(l.to_string())),
             confirm: None,
             answer: None,
+            touch: Box::new(colophon_cli::touch::ThisComputer::default()),
         }
     }
     fn run(&self, root: &Path, argv: &[&str]) -> CliResult<Reply> {

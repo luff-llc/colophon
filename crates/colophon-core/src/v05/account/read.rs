@@ -117,7 +117,8 @@ pub struct HomeInfo {
     pub status: String,
     /// Its endpoints.
     pub endpoints: Vec<String>,
-    /// The policy's `primaryHome` is this one.
+    /// It is the one that orders the library's changes ([`Account::main_home`]). In a library from before 1.0, the
+    /// one its policy names, if any.
     pub primary: bool,
 }
 
@@ -560,7 +561,7 @@ impl Account {
             .map(|c| ControllerInfo {
                 id: c.id(),
                 key: c.key().clone(),
-                label: c.label().to_string(),
+                label: shown(c.label()),
                 roles: c
                     .roles()
                     .iter()
@@ -1016,7 +1017,7 @@ impl Account {
                 Some(MemberInfo {
                     member: Member {
                         id: id.clone(),
-                        label: m.request.label.clone(),
+                        label: shown(&m.request.label),
                         kind: model_kind(&m.request.kind),
                         grant: Some(grant_of(m)),
                         since: m.granted_seq,
@@ -1170,9 +1171,7 @@ impl Account {
     /// When the law ends a member's membership (`member.limit` with an end), ms; none when
     /// only its terms end it.
     pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
-        colophon_law::modules::grants::member_grant(&self.d.auth.state().standing_law(), id)
-            .and_then(|g| g.expires)
-            .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
+        self.d.auth.state().member_law_end_ms(id)
     }
 
     /// The home that orders this library's changes: the law's main home while it is current,
@@ -1202,7 +1201,8 @@ impl Account {
     }
 
     fn homes_at(&self, st: &crate::v05::history::State) -> Vec<HomeInfo> {
-        let primary = st.keyring().policy.primary_home().map(str::to_string);
+        // A library from before 1.0 shows only the one its policy names, as it always did.
+        let primary = if st.is_v1() { st.main_home() } else { st.keyring().policy.primary_home().map(str::to_string) };
         st.members()
             .iter()
             .filter(|m| {
@@ -1212,7 +1212,7 @@ impl Account {
             })
             .map(|m| HomeInfo {
                 id: m.request.member_id(),
-                label: m.request.label.clone(),
+                label: shown(&m.request.label),
                 status: match m.home {
                     HomeStatus::RevocationPending(_) => "revocationPending".into(),
                     _ => "home".into(),
@@ -1879,6 +1879,7 @@ impl Account {
                 } else {
                     law.amend_delay
                 };
+                let v1 = self.d.auth.state().is_v1();
                 let list = |name: &str| v[name].as_array().cloned().unwrap_or_default();
                 let requests: Vec<_> = list("members")
                     .iter()
@@ -1886,7 +1887,7 @@ impl Account {
                         let raw =
                             decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096)
                                 .ok()?;
-                        crate::v05::members::Request::parse(&raw, false).ok()
+                        crate::v05::members::Request::parse_recorded(&raw, false, v1).ok()
                     })
                     .collect();
                 let admits = requests
@@ -1935,7 +1936,9 @@ impl Account {
                 let homes = next_law.as_ref().is_some_and(|next| moves_homes(law, next));
                 // Also what it takes from someone let in, or given more, since it was signed.
                 let ends_writing = !list("removed").is_empty()
-                    || list("retained").iter().any(|row| row["level"] != Writing::Owner.as_str())
+                    || next_law.as_ref().map_or_else(|| list("retained"), |next| self.closed_rows(next, &brings.accounts, list("retained")))
+                        .iter()
+                        .any(|row| row["level"] != Writing::Owner.as_str())
                     || st.newer_access_cut(&id, self.now_ms).is_ok_and(|cut| !cut.is_empty())
                     || next_law.as_ref().is_some_and(|next| !self.taken_away(&self.writing_scopes(next, &brings)).is_empty());
                 // Given more by the entry, or let up by the law to what its terms already give.
@@ -2012,6 +2015,11 @@ impl Account {
         out
     }
 
+    /// The descriptor of any key the law names, one that only holds a grant included.
+    pub fn law_key(&self, id: &str) -> Option<&crate::v05::descriptor::KeyDescriptor> {
+        self.d.auth.state().signer_directory().get(id).map(crate::v05::descriptor::Controller::key)
+    }
+
     /// [`Self::key_labels`] with the id beside a label more than one key has: what a person signs names one key.
     pub fn key_names(&self) -> BTreeMap<String, String> {
         distinct(self.key_labels())
@@ -2024,6 +2032,7 @@ impl Account {
         who: &str,
         label_of: &impl Fn(&str) -> String,
     ) -> (&'static str, String) {
+        let v1 = self.d.auth.state().is_v1();
         let list = |name: &str| v[name].as_array().map(Vec::as_slice).unwrap_or_default();
         let members = |name: &str| -> Vec<String> {
             list(name)
@@ -2035,7 +2044,7 @@ impl Account {
             .iter()
             .filter_map(|m| {
                 let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2).ok()?;
-                let request = crate::v05::members::Request::parse(&raw, true).ok()?;
+                let request = crate::v05::members::Request::parse_recorded(&raw, true, v1).ok()?;
                 let terms = crate::v05::terms::Terms::parse(
                     m["terms"].clone(),
                     crate::v05::terms::TermsKind::Member,
@@ -2111,6 +2120,7 @@ impl Account {
 
     /// One authority entry in the story: what it did, as a code and in words.
     pub(super) fn entry_line(&self, v: &Value) -> (&'static str, String) {
+        let v1 = self.d.auth.state().is_v1();
         let label_of = |id: &str| self.label_of(id);
         let who = label_of(v["by"].as_str().unwrap_or_default());
         let kind = v["kind"].as_str().unwrap_or("unknown");
@@ -2126,7 +2136,7 @@ impl Account {
                     .get("request")
                     .and_then(Value::as_str)
                     .and_then(|r| decode_base64(r, bounds::REQUEST_BODY * 2).ok())
-                    .and_then(|r| crate::v05::members::Request::parse(&r, true).ok());
+                    .and_then(|r| crate::v05::members::Request::parse_recorded(&r, true, v1).ok());
                 match granted {
                     Some(r) => (
                         "granted",

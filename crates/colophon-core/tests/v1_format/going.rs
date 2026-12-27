@@ -25,7 +25,7 @@ fn lets_in(c: &Case, by: &dyn Signer, seen: &[(&str, u64)], at: i64) -> Value {
     c.sign(&e)
 }
 /// `founding` is the law of an account this library owns, founded with the change to `l`.
-fn founds(c: &mut Case, l: &Value, app: &str, founding: &Value, keys: Vec<Value>, at: i64) {
+pub(super) fn founds(c: &mut Case, l: &Value, app: &str, founding: &Value, keys: Vec<Value>, at: i64) {
     let mut e = c.change("amend", l, sg![A], at);
     e.keys = keys;
     e.fields["accounts"] = json!({app: founding});
@@ -280,7 +280,14 @@ fn a_home_whose_grant_is_over(out: &mut Out) {
     let env = c.sign(&c.act("act", "note", sg![A], 120));
     c.receipts.push(c.receipt(&home, &env, 126));
     c.stops = Some((env, "held"));
+    // Another entry at its place that no recording decides does not wait for one.
+    let mut other = c.clone();
+    other.unjudged.extend(other.stops.take().map(|(env, _)| env));
+    let same = other.law.clone();
+    other.amend(&same, sg![A], 121);
     c.write(out, "act-recorded-after-the-homes-grant");
+    other.title = "An act that nobody recorded gives way to another entry at its place";
+    other.write(out, "act-unrecorded-beside-another");
 
     // The law names the other home first, and its terms ended before the last entry.
     let mut c = Case::new(
@@ -510,6 +517,11 @@ fn requests(out: &mut Out) {
     let rule = c.rule;
     c.write(out, "member-request");
     // The owner may let it in, so each of them stops a reader of this version, whatever else is there.
+    for (n, env) in newer.iter().enumerate() {
+        let mut c = Case::new("A request that needs a newer reader, alone", rule, &A);
+        c.stops = Some((env.clone(), "newerFormat"));
+        c.write(out, &format!("member-request-newer-{}", n + 1));
+    }
     let mut c = Case::new("A request that needs a newer reader", rule, &A);
     c.stops = newer.pop().map(|env| (env, "newerFormat"));
     c.unjudged = newer;

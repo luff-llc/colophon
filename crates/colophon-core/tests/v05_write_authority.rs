@@ -1105,6 +1105,12 @@ impl Chain {
 /// (none) as it is.
 #[test]
 fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew() {
+    for ends in [None, Some(T0 + 30 * 86_400 * SEC)] {
+        catches_up_by_a_shares_only_renew(ends);
+    }
+}
+
+fn catches_up_by_a_shares_only_renew(ends: Option<i64>) {
     let f = fixture();
     let a = [f.a.id.clone()];
     let mut chain = Chain::new(T0 + 10 * 86_400 * SEC);
@@ -1149,7 +1155,11 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     chain.run(&f.host, act);
     // A transition admits a member with records on `notes`: provisional, witnessed by the home.
     let (m, magree) = (key(50), key(51));
-    let mterms = json!({"records": [{"namespace": "notes", "access": "write"}]});
+    let mut mterms = json!({"records": [{"namespace": "notes", "access": "write"}]});
+    if let Some(end) = ends {
+        mterms["expires"] = json!(colophon_core::v05::write::format_date(end));
+    }
+    let after = ends.unwrap_or(T0 + 365 * 86_400 * SEC) + 1;
     let req = request(&account, &m, &magree, "Dev", "device", mterms.clone());
     let change = json!({"grant": {"request": b64(&req), "terms": mterms}});
     let t_issued = T0 + 200 * SEC;
@@ -1179,6 +1189,7 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
             .clone()
     };
     assert!(member(&chain).provisional.is_some());
+    assert!(!chain.state().member_ran_out(&m.id, after), "it was never quite in");
     let act_info = st.activations().last().unwrap().clone();
     assert!(!act_info.final_);
     // An epoch made now is not sealed to the provisional member.
@@ -1227,6 +1238,7 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     let fin = prepare_final(&chain.objects, chain.now, act_info.seq).unwrap();
     chain.run(&f.host, fin);
     assert!(member(&chain).provisional.is_none());
+    assert_eq!(chain.state().member_ran_out(&m.id, after), ends.is_some());
     // Shares-only renew: epochs 1 and 2, no `expires`.
     let batch = prepare_renew_shares(
         &chain.objects,
@@ -1240,7 +1252,7 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     .unwrap();
     chain.run(&f.host, batch);
     let after = member(&chain);
-    assert_eq!(after.expires_ms, None, "the expiry is left as it was: none");
+    assert_eq!(after.expires_ms, ends, "the expiry is left as it was");
     assert!(after.renewals.is_empty());
     let auth = RecordAuthority::from_objects(&chain.objects, chain.now).unwrap();
     assert!(auth.owed_shares(chain.now).is_empty());

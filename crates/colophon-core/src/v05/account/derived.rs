@@ -398,7 +398,7 @@ pub(super) fn entry_digest(bytes: &[u8]) -> Option<String> {
     .map(|e| e.digest)
 }
 
-pub(super) fn model_kind(k: &MemberKind) -> ModelKind {
+pub(crate) fn model_kind(k: &MemberKind) -> ModelKind {
     match k {
         MemberKind::Device => ModelKind::Device,
         MemberKind::App => ModelKind::App,
@@ -664,6 +664,9 @@ impl Derived {
             },
             _ => (j.clock, author.clone(), id.clone(), dg.clone()),
         };
+        if j.level != Some(Level::Propose) && self.facts_only_suggested(ns, kind, &plain["payload"], author) {
+            return None;
+        }
         let member = self.auth.member(author);
         let (mk, label) = member.map_or((MemberKind::Device, String::new()), |m| {
             (m.request.kind.clone(), m.request.label.clone())
@@ -1214,7 +1217,7 @@ impl Derived {
     }
 
     /// The namespace as it stands, to try something on.
-    fn trial(&self, ns: &str) -> Result<crate::domain::State> {
+    pub(super) fn trial(&self, ns: &str) -> Result<crate::domain::State> {
         let fold = self.folded.get(ns);
         fold.map(|f| f.fold.state.clone())
             .ok_or_else(|| Failure::Unavailable("unlock the namespace before accepting".into()))
@@ -1266,6 +1269,16 @@ impl Derived {
 
     /// The same, as a row for each of its records up to the first that can't be ([`Self::review_suggestion`]).
     pub(super) fn suggestion_rows(&self, ns: &str, payload: &Value, author: &str) -> Result<Vec<Value>> {
+        self.suggestion_rows_on(&mut self.trial(ns)?, ns, payload, author)
+    }
+
+    fn suggestion_rows_on(
+        &self,
+        on: &mut crate::domain::State,
+        ns: &str,
+        payload: &Value,
+        author: &str,
+    ) -> Result<Vec<Value>> {
         let (state, authority) = (self.auth.state(), self.auth.authority_seq());
         let clock = self.windex.highest.get(ns).copied().unwrap_or(0) + 1;
         let position = (clock, author.to_owned(), "f".repeat(32), String::new());
@@ -1289,7 +1302,50 @@ impl Derived {
             unsettled: true,
             ..FoldContext::default()
         };
-        Ok(self.run_group(&mut self.trial(ns)?, &op, context, false))
+        Ok(self.run_group(on, &op, context, false))
+    }
+
+    /// Whether the section would take `op`, not signed yet, after what `on` holds. A write is in `on` then, and a
+    /// suggestion isn't, since nobody has said yes to it.
+    pub(super) fn try_write(
+        &self,
+        ns: &str,
+        on: &mut crate::domain::State,
+        op: &OperationView,
+        level: Level,
+    ) -> Result<()> {
+        use crate::domain::ProjectionState;
+        if op.kind == suggest::KIND {
+            return stopped(&self.suggestion_rows_on(&mut on.clone(), ns, &op.payload, &op.author)?);
+        }
+        let (state, seq) = (self.auth.state(), self.auth.authority_seq());
+        let controller = state.member_is_controller_at(&op.author, seq);
+        let kind = state.kind_at(ns, &op.kind, seq);
+        match &on.projection {
+            _ if op.kind.starts_with("colophon.") => {}
+            ProjectionState::Kinds { state: fold, .. } => {
+                let kind = kind.ok_or_else(|| malformed("the namespace declares no such kind"))?;
+                let unsettled = level == Level::Propose;
+                let writer = Writer { author: &op.author, accepter: None, controller, unsettled };
+                fold.validate(kind, &op.payload, writer, None).map_err(|why| not_taken(kind, &op.payload, &why))?;
+            }
+            ProjectionState::Module(module) => {
+                module.check_write(&op.kind, &op.payload).map_err(|error| malformed(error.0))?;
+            }
+            ProjectionState::Unknown => {}
+        }
+        if level == Level::Write {
+            let position = (op.clock, op.author.clone(), op.id.clone(), String::new());
+            let context = FoldContext {
+                kind,
+                controller,
+                position: Some(&position),
+                at_accept: state.is_v1(),
+                ..FoldContext::default()
+            };
+            on.apply_with_context(op, self.ctx_of(&op.author).as_ref(), context);
+        }
+        Ok(())
     }
 
     /// What a yes to a waiting suggestion of several records would do: a row for each child, with its record as it is
@@ -1308,6 +1364,63 @@ impl Derived {
         Ok(rows)
     }
 
+    /// What showing a record of `ns` asks of a version ([`DomainModule::read_since`](crate::domain::DomainModule::read_since)):
+    /// the most any record in it does, for one that carries others.
+    pub(super) fn asks_of_readers(&self, ns: &str, kind: &str, payload: &Value) -> u32 {
+        let Some(module) = self.auth.modules().module(ns).filter(|_| self.auth.kinds(ns).is_none()) else {
+            return 0;
+        };
+        most_asked(&|kind| module.read_since(kind), kind, payload, 0)
+    }
+    /// The same of what accepting `proposals` writes. One that isn't held could hold anything.
+    pub(super) fn acceptance_asks(&self, ns: &str, proposals: &[String]) -> u32 {
+        if self.auth.modules().module(ns).is_none() || self.auth.kinds(ns).is_some() {
+            return 0;
+        }
+        proposals.iter().map(|id| {
+            let held = self.judgement.proposals.iter().find(|p| p.namespace == ns && p.id == *id);
+            held.map_or(crate::v05::readers::READS, |p| self.asks_of_readers(ns, &p.kind, &p.payload))
+        }).max().unwrap_or(0)
+    }
+    /// Whether `author` states as a fact what it may only suggest ([`crate::domain::DomainModule::suggested_only`]), by itself
+    /// or in a batch. No agent or server brings another's records in: the law lets only a device or an app.
+    pub(super) fn facts_only_suggested(&self, ns: &str, kind: &str, payload: &Value, author: &str) -> bool {
+        self.auth.only_suggests(ns, kind, payload, author)
+    }
+    /// Whether a yes of `accepter` to `proposals` states what it may only suggest: it counts for no reader.
+    pub(super) fn accepts_only_suggested(&self, ns: &str, proposals: &[String], accepter: &str) -> bool {
+        self.judgement.proposals.iter().any(|p| {
+            p.namespace == ns && proposals.contains(&p.id) && self.auth.only_suggests(ns, &p.kind, &p.payload, accepter)
+        })
+    }
+    /// Whether the library has a record in `ns` that asks as much of its readers already: who can't show it is no worse off
+    /// with a suggestion of another. Asked only of a suggestion of such a kind; it looks through the section's records.
+    pub(super) fn holds_what_asks(&self, ns: &str, level: u32) -> bool {
+        let asks = |kind: &str, payload: &Value| self.asks_of_readers(ns, kind, payload) >= level;
+        self.judgement.proposals.iter()
+            .any(|p| p.namespace == ns && matches!(p.state, ProposalState::Accepted { .. }) && asks(&p.kind, &p.payload))
+            || self.judgement.records.iter()
+                .filter(|j| j.outcome == Outcome::Admitted && j.namespace.as_deref() == Some(ns) && j.level != Some(Level::Propose))
+                .filter_map(|j| Some((j.author.as_deref()?, j.plaintext.as_deref()?)))
+                .any(|(author, plain)| plain["kind"].as_str().is_some_and(|kind| {
+                    asks(kind, &plain["payload"]) && !self.facts_only_suggested(ns, kind, &plain["payload"], author)
+                }))
+    }
+
+    /// Whether accepting `proposals` would accept the first suggestion of several records in `ns`.
+    pub(super) fn first_group(&self, ns: &str, proposals: &[String]) -> bool {
+        let groups = || self.judgement.proposals.iter().filter(|p| p.namespace == ns && p.kind == suggest::KIND);
+        groups().any(|p| proposals.contains(&p.id))
+            && !groups().any(|p| matches!(p.state, ProposalState::Accepted { .. }))
+    }
+    /// Whether `member` has access to the section `ns`. A key of the library has it to every one.
+    pub(super) fn reads_section(&self, ns: &str, member: &str) -> bool {
+        self.auth.member(member).is_none_or(|m| m.record_entry_at(ns, self.auth.authority_seq()).is_some())
+    }
+    /// Whether `member` made a suggestion of several records itself, which only a version that shows them does.
+    pub(super) fn makes_groups(&self, member: &str) -> bool {
+        self.judgement.proposals.iter().any(|p| p.kind == suggest::KIND && p.proposer == member)
+    }
     /// Check the signed proposals against the current state before either form of acceptance.
     pub(super) fn check_acceptance(
         &self,
@@ -1889,10 +2002,7 @@ pub(super) fn fingerprint(d: &Derived) -> Result<Vec<(String, String)>> {
 /// What readers see of `ns` when the live heads are folded together with the durable records
 /// by one plain fold of the merged order from nothing: the reference the overlay must equal.
 /// Costs a full fold of the namespace.
-pub(super) fn reference_merged(
-    d: &Derived,
-    ns: &str,
-) -> Result<Option<(u64, Box<serde_json::value::RawValue>, String)>> {
+pub(super) fn reference_merged(d: &Derived, ns: &str) -> Result<Option<(u64, String, String)>> {
     let Some(base) = d.folded.get(ns) else {
         return Ok(None);
     };
@@ -2010,3 +2120,69 @@ impl Derived {
 #[cfg(test)]
 #[path = "effective_tests.rs"]
 mod effective_tests;
+
+/// Whether `is` holds of `kind` or any record it carries, as deep as [`most_asked`] looks. Deeper could hold anything.
+pub(crate) fn carries(is: &dyn Fn(&str) -> bool, kind: &str, payload: &Value, depth: u32) -> bool {
+    if kind != suggest::KIND && kind != crate::imports::BATCH_KIND {
+        return is(kind);
+    }
+    let children = payload["children"].as_array().into_iter().flatten();
+    depth > 2 || children.filter_map(|c| Some((c["kind"].as_str()?, &c["payload"]))).any(|(kind, payload)| carries(is, kind, payload, depth + 1))
+}
+
+/// The most that `kind` or any record it carries asks by `read_since`. No valid record carries others more than twice over; one
+/// that does could hold anything.
+fn most_asked(read_since: &dyn Fn(&str) -> u32, kind: &str, payload: &Value, depth: u32) -> u32 {
+    if kind != suggest::KIND && kind != crate::imports::BATCH_KIND {
+        return read_since(kind);
+    }
+    if depth > 2 {
+        return crate::v05::readers::READS;
+    }
+    let children = payload["children"].as_array().into_iter().flatten();
+    children.filter_map(|child| Some(most_asked(read_since, child["kind"].as_str()?, &child["payload"], depth + 1))).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod model_kind_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// What a later version lets in may be anything, so it states no more than a server does.
+    #[test]
+    fn a_member_of_a_later_kind_counts_as_a_server() {
+        assert_eq!(model_kind(&MemberKind::Unknown("robot".into())), ModelKind::Server);
+    }
+
+    #[test]
+    fn what_a_record_carries_is_looked_for_as_deep_as_it_can_be() {
+        let mut payload = json!({"children": [{"kind": "plain", "payload": {}}, {"kind": "sought", "payload": {}}]});
+        let sought = |kind: &str| kind == "sought";
+        for _ in 0..2 {
+            assert!(carries(&sought, suggest::KIND, &payload, 0));
+            assert!(!carries(&|_| false, suggest::KIND, &payload, 0));
+            payload = json!({"children": [{"kind": crate::imports::BATCH_KIND, "payload": payload}]});
+        }
+        payload = json!({"children": [{"kind": suggest::KIND, "payload": payload}]});
+        assert!(carries(&|_| false, suggest::KIND, &payload, 0));
+    }
+}
+
+#[cfg(test)]
+mod most_asked_tests {
+    use super::*;
+    #[test]
+    fn what_carries_records_asks_for_the_most_of_them_however_deep() {
+        let since = |kind: &str| if kind == "later" { 5 } else { 0 };
+        let carry = |kind: &str, child: Value| serde_json::json!({"kind": kind, "payload": {"children": [{"kind": "old", "payload": {}}, child]}});
+        let asked = |v: &Value| most_asked(&since, v["kind"].as_str().unwrap_or_default(), &v["payload"], 0);
+        let later = serde_json::json!({"kind": "later", "payload": {}});
+        let once = carry(suggest::KIND, later.clone());
+        let twice = carry(crate::imports::BATCH_KIND, once.clone());
+        assert_eq!([&later, &once, &twice].map(asked), [5, 5, 5]);
+        assert_eq!(asked(&carry(suggest::KIND, serde_json::json!({"kind": "old", "payload": {}}))), 0);
+        // Nested past anything valid: it could hold anything, and nothing is walked for it.
+        let deep = (0..4).fold(serde_json::json!({"kind": "old", "payload": {}}), |inner, _| carry(suggest::KIND, inner));
+        assert_eq!(asked(&deep), crate::v05::readers::READS);
+    }
+}

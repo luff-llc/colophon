@@ -2,11 +2,13 @@
 // handles kept across a reload, a real WebAuthn ceremony with the PRF extension). The relays are started by the test
 // server on request and reached through its same-origin proxy (the relay sends no CORS headers).
 import {
-  ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, Library, LibraryOutbox, MemoryMedium, mountWebLibrary, PasskeyProvider, requestCheck,
-  WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor, type WebLibraryScreen,
+  ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, Library, LibraryFlow, LibraryOutbox, MemoryMedium, mountWebLibrary, PasskeyProvider, requestCheck,
+  WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor, type PurchaseProof, type WebLibraryScreen,
 } from '../../src/session/index.js';
+import { withHomeStatus } from '../../src/session/errors.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
 import { journey, journeys } from '../journey.ts';
+import { LIBRARY_TAB, LibraryTab, libraryTab } from './library-tabs.ts';
 import { nowPlayingCases, nowPlayingSecondTab, NOW_PLAYING_TAB } from './now-playing.ts';
 import { admitted, approveByScan, assert, Device, equal, note, RelayHome, sleep, type RelayHost } from '../support.ts';
 
@@ -250,6 +252,27 @@ async function main(): Promise<void> {
     for (const name of Object.values(names)) await new Promise<void>(resolve => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
   });
 
+  await run('a passkey made on the page is added to the library, and a browser that was only let in changes it with that passkey', async () => {
+    const relay = await RelayHome.make(host, `https://home.test/v1/accounts/chosen-${crypto.randomUUID().slice(0, 8)}`);
+    const homes: HomeConfiguration[] = [{ endpoint: `${relay.base}/`, transport: relay.transport(), request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }];
+    const maker = await Device.make({ homes });
+    await maker.session.create(); maker.session.stopSync();
+    assert(await settle(maker), () => maker.describe());
+    const options = { appName: 'Notes', relyingParty: location.hostname };
+    const adding = new LibraryFlow(maker.session, options);
+    equal(await adding.passkeys.add(), 'added', `the page's own prompt made a passkey: ${JSON.stringify(adding.state.notice)}`);
+    const browser = await Device.make({ homes, medium: maker.medium });
+    await browser.session.restore(); browser.session.stopSync();
+    await approveByScan(browser.session, maker.session);
+    await browser.session.refresh();
+    const flow = new LibraryFlow(browser.session, options);
+    equal(flow.passkeys.usable.length, 1, 'the passkey may sign from this page');
+    equal(await flow.passkeys.use(), true, `the browser has the passkey: ${JSON.stringify(flow.state.notice)}`);
+    await flow.keys.remove(await keyIdOf(maker.owner));
+    equal(browser.session.libraryKeys.length, 1, `the passkey signed the change: ${JSON.stringify(flow.state.notice)}`);
+    await adding.close(); await flow.close(); maker.close(); browser.close();
+  });
+
   await run('the web join screen shows the check of the request it shows', async () => {
     const prefix = `check-${crypto.randomUUID().slice(0, 8)}`;
     const main = document.createElement('main');
@@ -283,12 +306,21 @@ async function main(): Promise<void> {
     const prefix = `over-${crypto.randomUUID().slice(0, 8)}`;
     const views: WebLibraryScreen[] = [];
     let opened = false;
+    let over: string[] = [];
+    // What goes with the request it posts at the home.
+    let named: string | null = null;
+    const fetches = globalThis.fetch;
+    globalThis.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+      const sent = new Request(input, init);
+      if (sent.method === 'POST' && sent.url.endsWith('/requests')) named = sent.headers.get('colophon-reads');
+      return fetches(input, init);
+    }, fetches);
     await mountWebLibrary(document.createElement('main'), {
       appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes',
       wasm: new URL('/colophon_wasm_bg.wasm', location.href),
       renderer: {
         screen: view => { views.push(view); return document.createElement('div'); },
-        status: () => document.createElement('div'), page: () => document.createElement('div'),
+        status: view => { over = view.lines; return document.createElement('div'); }, page: () => document.createElement('div'),
       },
       content: () => { opened = true; return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
     });
@@ -302,7 +334,14 @@ async function main(): Promise<void> {
     views.at(-1)!.address!.onSubmit(`${owner.session.libraryId} ${relay.base}`);
 
     // While it waits to be let in.
-    const waiting = await at('join.waiting');
+    await at('join.waiting');
+    // Its request waits at the home too, where a Don't Allow reaches it, and the screen says when it ends.
+    for (let n = 0; n < 400 && !views.at(-1)!.lines[0]!.includes('listed there'); n++) await sleep(25);
+    const waiting = views.at(-1)!;
+    assert(waiting.lines[0]!.includes('listed there') && waiting.lines.some(line => line.includes('The request ends on ')), () => waiting.lines.join(' | '));
+    // It named what it reads there, once the home had said that it takes that.
+    equal(named, glue.account_reads_header('Sepia', ''), 'what the app said it reads with its request');
+    globalThis.fetch = fetches;
     const library = Library.shared!;
     const early = await library.write(change('early'));
     press(waiting, 'join.startOver');
@@ -320,6 +359,14 @@ async function main(): Promise<void> {
     for (let n = 0; n < 400 && !opened; n++) { if (n % 40 === 0) press(views.at(-1)!, 'join.check'); await sleep(50); }
     assert(opened, 'let in');
     equal((await library.outbox.settled(early.id))?.kind, 'applied', 'the change went in');
+    // The line over the content says when the home can't take anything, and goes away by itself.
+    assert(await settle({ session: library.session! }), 'synced');
+    assert(!over.some(line => line.includes('Not synced')), () => over.join(' | '));
+    const real = globalThis.fetch;
+    globalThis.fetch = Object.assign(async () => new Response('', { status: 500 }), { preconnect: () => {} });
+    try { await library.session!.syncNow(); } finally { globalThis.fetch = real; }
+    assert(over.some(line => line.startsWith('Not synced since ') && line.includes('Your home isn’t working right now.')), () => over.join(' | '));
+    assert(await settle({ session: library.session! }) && !over.some(line => line.includes('Not synced')), () => over.join(' | '));
     await owner.session.revoke(library.session!.memberId!);
     assert(await settle(owner), () => owner.describe());
     for (let n = 0; n < 40 && views.at(-1)!.id !== 'library.denied'; n++) { await library.session!.syncNow(); await sleep(100); }
@@ -332,6 +379,344 @@ async function main(): Promise<void> {
     library.close();
     owner.close();
     localStorage.removeItem(`${prefix}.library`);
+  });
+
+  await run('the ways to a library come in order, and Find My Library asks the app’s service with the purchase, and asks the library it names to let this browser in', async () => {
+    const prefix = `find-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], main = document.createElement('main');
+    const account = 'ab'.repeat(32), home = `${location.origin}/nobody/v1/libraries/${account}`, real = globalThis.fetch, asked: string[] = [];
+    let purchase: PurchaseProof | undefined, answer: Response | undefined;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      if (!String(input instanceof Request ? input.url : input).endsWith('/v1/locate')) return real(input, init);
+      asked.push(input instanceof Request ? await input.text() : new TextDecoder().decode(init!.body as Uint8Array<ArrayBuffer>));
+      if (!answer) throw new TypeError('offline');
+      return answer;
+    }, { preconnect: () => {} });
+    try {
+      await mountWebLibrary(main, {
+        appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin, hosted: { origin: 'https://service.example', purchase: async () => purchase },
+        wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+        renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+        content: () => ({ root: document.createElement('div'), refresh: () => {}, dispose: () => {} }),
+      });
+      const find = async (until: string): Promise<WebLibraryScreen> => {
+        const landing = views.at(-1)!;
+        landing.actions.find(a => a.id === 'join.findLibrary')!.run();
+        for (let n = 0; n < 200 && (views.at(-1)! === landing || views.at(-1)!.id !== until); n++) await sleep(25);
+        equal(views.at(-1)!.id, until, 'after Find My Library');
+        return views.at(-1)!;
+      };
+      equal(views.at(-1)!.actions.map(a => a.id).join(), 'join.findLibrary,join.anotherDevice,join.byAddress', 'the purchase first, the address last');
+      assert(!views.at(-1)!.address, 'the address has its own screen');
+      views.at(-1)!.actions.at(-1)!.run();
+      assert(views.at(-1)!.id === 'join.address' && views.at(-1)!.address, 'By Its Address asks for it');
+      views.at(-1)!.actions.at(-1)!.run();
+      assert((await find('join.landing')).notice.textContent!.includes('no purchase here'), 'no purchase is said');
+      equal(asked.length, 0, 'nothing is asked without one');
+      purchase = { store: 'site', siteGrant: 'grant' };
+      assert((await find('join.landing')).notice.textContent!.includes('Couldn’t look'), 'no answer never says that there is none');
+      answer = new Response(JSON.stringify({ found: true, library: account, homes: [home] }));
+      await find('join.waiting');
+      equal(asked.at(-1)!, '{"proof":{"store":"site","siteGrant":"grant"}}', 'the purchase is passed on as it is');
+      const saved = JSON.parse(localStorage.getItem(`${prefix}.library`)!) as { account: string; home: string };
+      equal(`${saved.account} ${saved.home}`, `${account} ${home}`, 'it asks the library that was named');
+    } finally { globalThis.fetch = real; Library.shared?.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a home that no longer has the library says so, with Leave This Library, and one that never answered for it is an address to check', async () => {
+    const prefix = `gone-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], real = globalThis.fetch;
+    const account = 'cd'.repeat(32), home = `${location.origin}/nobody/v1/libraries/${account}`;
+    let status = 404;
+    const offline = (): never => { throw new TypeError('Failed to fetch'); };
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+      String(input instanceof Request ? input.url : input).startsWith(home) ? status === 0 ? offline() : new Response(status === 403 ? '{"result":"refused:revoked"}' : '', { status }) : real(input, init), { preconnect: () => {} });
+    try {
+      await mountWebLibrary(document.createElement('main'), {
+        appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+        renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+        content: () => { throw new Error('nothing was let in'); },
+      });
+      const until = async (what: string, is: (view: WebLibraryScreen) => boolean): Promise<WebLibraryScreen> => {
+        for (let n = 0; n < 200 && !is(views.at(-1)!); n++) await sleep(25);
+        assert(is(views.at(-1)!), () => `${what}: ${views.at(-1)!.id} ${views.at(-1)!.notice.textContent}`);
+        return views.at(-1)!;
+      };
+      views.at(-1)!.address!.onSubmit(`${account} ${home}`);
+      const asked = await until('a wrong address keeps the request', v => v.id === 'join.waiting' && v.notice.textContent!.includes('copied the whole line'));
+      status = 403;
+      asked.actions.find(a => a.id === 'join.check')!.run();
+      await until('the home answered', v => v.notice.textContent!.includes('Not let in yet'));
+      const drawn = views.length;
+      status = 0;
+      asked.actions.find(a => a.id === 'join.check')!.run();
+      await until('offline, with the last check', v => v.notice.textContent === 'Not online. This browser keeps asking when it’s back. Checked just now.');
+      equal(views.length, drawn, 'the code stayed on the screen');
+      status = 404;
+      asked.actions.find(a => a.id === 'join.check')!.run();
+      const gone = await until('the home lost it', v => v.id === 'library.homeGone');
+      equal(gone.title, 'Your library’s home no longer has it', 'the title');
+      equal(gone.actions.map(a => a.id).join(), 'library.retry,library.problem.leave', 'the ways on');
+      status = 403;
+      gone.actions[0]!.run();
+      await until('it has it again', v => v.id === 'join.waiting');
+    } finally { globalThis.fetch = real; Library.shared?.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a page that can’t open its library says that the home no longer has it only when that home answered for it before', async () => {
+    for (const reached of [false, true]) {
+      const prefix = `failed-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [];
+      localStorage.setItem(`${prefix}.library`, JSON.stringify({ id: crypto.randomUUID(), account: 'cd'.repeat(32), home: `${location.origin}/nobody`, ...(reached ? { reached } : {}) }));
+      try {
+        await mountWebLibrary(document.createElement('main'), {
+          appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+          renderer: { screen: view => {
+            // The first read of the library gets a 404.
+            if (view.id === 'join.opening') throw withHomeStatus(new Error('nothing there'), { status: 404 });
+            views.push(view); return document.createElement('div');
+          }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+          content: () => { throw new Error('nothing was let in'); },
+        });
+        const { id, title, lines, actions } = views.at(-1)!;
+        equal(id, 'join.failed', 'it did not open');
+        if (reached) equal(title, 'Your library’s home no longer has it', 'the home had it');
+        else {
+          equal(title, 'Sepia couldn’t open your library', 'the title');
+          assert(lines.join().includes('Check that you copied the whole line'), () => lines.join());
+          equal(actions.map(a => a.id).join(), 'join.retry,join.startOver', 'the ways on');
+        }
+      } finally { localStorage.removeItem(`${prefix}.library`); }
+    }
+  });
+
+  await run('a page that opens offline says that it can’t reach the library, and opens by itself once online', async () => {
+    const frame = document.createElement('iframe');
+    const told = new Promise<string>(resolve => { window.addEventListener('message', event => { if (event.source === frame.contentWindow) resolve(String(event.data)); }); });
+    frame.src = `/?role=${OFFLINE_LAUNCH}`;
+    document.body.append(frame);
+    try { equal(await Promise.race([told, sleep(20_000).then(() => 'nothing')]), 'library.unreachable library.retry Can’t reach your library yet, then join.landing', 'the screens in order'); }
+    finally { frame.remove(); }
+  });
+
+  await run('a browser with no address shows a short code, and the device that types it lets it in after the check', async () => {
+    const port = await host.freePort();
+    const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
+    const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await owner.session.create();
+    assert(await settle(owner), () => owner.describe());
+    const prefix = `code-${crypto.randomUUID().slice(0, 8)}`;
+    const views: WebLibraryScreen[] = [];
+    let opened = false;
+    await mountWebLibrary(document.createElement('main'), {
+      appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin,
+      wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+      renderer: {
+        screen: view => { views.push(view); return document.createElement('div'); },
+        status: () => document.createElement('div'), page: () => document.createElement('div'),
+      },
+      content: () => { opened = true; return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
+    });
+    views.at(-1)!.actions.find(a => a.id === 'join.anotherDevice')!.run();
+    for (let n = 0; n < 200 && !views.at(-1)!.shortCode; n++) await sleep(25);
+    const flow = new LibraryFlow(owner.session, { appName: 'Sepia', meetingHome: location.origin, transport: new FetchHomeTransport() });
+    const asking = await flow.letIn.enterCode(views.at(-1)!.shortCode!.text.toLowerCase());
+    assert(asking, () => JSON.stringify(flow.state));
+    const waiting = views.at(-1)!;
+    equal(waiting.id, 'join.waiting', 'the browser asks the library that answered');
+    assert(waiting.lines[0]!.includes('answered this browser’s code'), () => waiting.lines.join(' | '));
+    assert(asking.comparesCheck && waiting.lines.some(line => line.includes(asking.check!)), 'both show the same check');
+    const compared = await flow.letIn.confirm(asking);
+    assert(compared && await flow.letIn.allow(compared), () => JSON.stringify(flow.state));
+    assert(await settle(owner), () => owner.describe());
+    // Let in, and its own person hasn't compared the check: nothing opens.
+    for (let n = 0; n < 400 && views.at(-1)!.id !== 'join.compare'; n++) { if (n % 40 === 0) views.at(-1)!.actions.find(a => a.id === 'join.check')?.run(); await sleep(50); }
+    const compares = views.at(-1)!;
+    equal(compares.id, 'join.compare', 'the browser asks its own person');
+    equal(compares.lines[0], asking.check, 'with the same check');
+    assert(!opened && Library.shared!.session!.libraryId === undefined, 'nothing of the library is open');
+    compares.actions.find(a => a.id === 'join.check.matches')!.run();
+    for (let n = 0; n < 400 && !opened; n++) await sleep(50);
+    assert(opened, 'it opens after They Match');
+    await flow.close();
+    Library.shared!.close(); owner.close();
+    localStorage.removeItem(`${prefix}.library`);
+  });
+
+  for (const match of [true, false]) await run(`the check of a short code is asked again after a reload and in every tab, and ${match ? 'They Match in one opens the library in both, also after a decline' : 'They Don’t Match in one forgets the request in both'}`, async () => {
+    const port = await host.freePort();
+    const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
+    const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await owner.session.create();
+    assert(await settle(owner), () => owner.describe());
+    const prefix = `tabs-${crypto.randomUUID().slice(0, 8)}`, flow = new LibraryFlow(owner.session, { appName: 'Sepia', meetingHome: location.origin, transport: new FetchHomeTransport() });
+    const kept = () => JSON.parse(localStorage.getItem(`${prefix}.library`) ?? 'null') as { id: string; compared?: string; meeting?: string } | null;
+    const one = await LibraryTab.open(control, prefix, 'one');
+    let two: LibraryTab | undefined;
+    try {
+      await one.at('join.landing');
+      one.press('join.anotherDevice');
+      const { shortCode } = await one.at('join.code', view => view.shortCode !== undefined);
+      const asking = await flow.letIn.enterCode(shortCode!);
+      assert(asking, () => JSON.stringify(flow.state));
+      const first = await one.at('join.waiting', view => view.actions.includes('join.check.matches'));
+      assert(first.lines.some(line => line.includes(asking.check!) && line.includes('Choose They Match here')), () => first.lines.join(' | '));
+      // Another tab, as after a reload: it asks about the same request.
+      two = await LibraryTab.open(control, prefix, 'two');
+      equal((await two.at('join.waiting', view => view.actions.includes('join.check.matches'))).request, first.request, 'one request in both tabs');
+      let review = asking;
+      if (match) {
+        // Turned down first, then let in all the same: a decline is the home's word, and Check asks the library.
+        await flow.letIn.refuse(asking);
+        assert(flow.state.notice === undefined, () => JSON.stringify(flow.state));
+        for (const tab of [one, two]) { tab.press('join.check'); await tab.at('join.declined'); }
+        review = (await flow.letIn.read(first.request!, 'relayed'))!;
+      }
+      const compared = await flow.letIn.confirm(review);
+      assert(compared && await flow.letIn.allow(compared), () => JSON.stringify(flow.state));
+      assert(await settle(owner), () => owner.describe());
+      one.press('join.check');
+      await one.at('join.compare');
+      two.press('join.check');
+      equal((await two.at('join.compare')).lines[0], asking.check, 'let in, and still asked');
+      const attempt = kept()!, before = one.load;
+      const databases = async () => (await indexedDB.databases()).filter(d => d.name?.startsWith(`${prefix}-${attempt.id}`)).map(d => d.name);
+      const records = await IndexedDBMedium.open(`${prefix}-${attempt.id}-records`);
+      equal(records.listing().length, 0, 'nothing of the library is kept');
+      records.close();
+      if (match) {
+        two.press('join.check.matches');
+        await two.at('content');
+        await one.at('content');
+        equal(kept()?.compared, asking.check, 'the answer is kept with the check it was for');
+        // An answer that was for another request opens nothing at the next load: the person is asked about this one.
+        localStorage.setItem(`${prefix}.library`, JSON.stringify({ ...kept(), compared: 'AAAA AAAA AAAA' }));
+        const three = await LibraryTab.open(control, prefix, 'three');
+        try {
+          equal((await three.at('join.compare')).lines[0], asking.check, 'asked again, with the check of the request that is kept');
+          assert(!three.shown.includes('content'), 'nothing opened before the answer');
+          three.press('join.check.matches');
+          await three.at('content');
+          equal(kept()?.compared, asking.check, 'and kept');
+        } finally { await three.close(); }
+      } else {
+        two.press('join.check.differs');
+        assert((await two.at('join.landing')).said.startsWith('The two devices didn’t show the same'), () => JSON.stringify(two!.view));
+        await one.at('join.landing');
+        assert(one.load !== before, 'the other tab shows what is kept now');
+        equal(kept(), null, 'the request is forgotten');
+        for (const tab of [one, two]) assert(!tab.shown.includes('content'), 'nothing opened');
+        // Deleted at the first load that finds no other tab holding them.
+        const again = await LibraryTab.open(control, prefix, 'three');
+        try { await again.at('join.landing'); equal((await databases()).join(), '', 'its key and all it kept are gone'); } finally { await again.close(); }
+      }
+    } finally { await one.close(); await two?.close(); await flow.close(); owner.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('leaving in one tab deletes the key and everything kept, in every tab, and says when another tab keeps them', async () => {
+    const port = await host.freePort();
+    const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
+    const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await owner.session.create();
+    assert(await settle(owner), () => owner.describe());
+    const prefix = `leave-${crypto.randomUUID().slice(0, 8)}`, flow = new LibraryFlow(owner.session, { appName: 'Sepia', meetingHome: location.origin, transport: new FetchHomeTransport() });
+    const databases = async () => (await indexedDB.databases()).flatMap(d => d.name?.startsWith(`${prefix}-`) ? [d.name] : []);
+    const one = await LibraryTab.open(control, prefix, 'one');
+    let two: LibraryTab | undefined, held: IDBDatabase | undefined;
+    try {
+      await one.at('join.landing');
+      one.press('join.anotherDevice');
+      const { shortCode } = await one.at('join.code', view => view.shortCode !== undefined);
+      const asking = await flow.letIn.enterCode(shortCode!);
+      assert(asking, () => JSON.stringify(flow.state));
+      // They Match here first, before the other device lets this browser in: it opens by itself then.
+      await one.at('join.waiting', view => view.actions.includes('join.check.matches'));
+      one.press('join.check.matches');
+      await one.at('join.waiting', view => !view.actions.includes('join.check.matches'));
+      const compared = await flow.letIn.confirm(asking);
+      assert(compared && await flow.letIn.allow(compared), () => JSON.stringify(flow.state));
+      assert(await settle(owner), () => owner.describe());
+      one.press('join.check');
+      await one.at('content');
+      assert(!one.shown.includes('join.compare'), 'it is asked once');
+      two = await LibraryTab.open(control, prefix, 'two');
+      await two.at('content');
+      equal((await databases()).length, 4, 'both use one set');
+
+      // This page has the keys open and closes them for nobody, as a tab that stopped running does.
+      const keys = (await databases()).find(name => name.endsWith('-keys'))!;
+      held = await new Promise<IDBDatabase>((resolve, reject) => { const open = indexedDB.open(keys); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
+      one.press('library.leave');
+      const { lines: [question] } = await one.at('content', view => view.lines.length > 0);
+      assert(question!.includes('Once they are deleted, this browser can’t open your library again without a new approval.') && question!.endsWith('Leaving doesn’t end this browser’s access: to do that, remove it on another of your devices.'), () => question!);
+      one.press('library.leave.confirm');
+      for (const tab of [one, two]) await tab.at('join.landing', view => view.said === 'Another tab still holds the key and what Sepia kept here. Close Sepia’s other tabs to delete them.');
+      equal((await databases()).join(), keys, 'the other tab closed what it had open');
+      held.close();
+      for (const tab of [one, two]) await tab.at('join.landing', view => view.said === '');
+      equal((await databases()).join(), '', 'the key is gone, and no tab made any of it again');
+      equal(localStorage.getItem(`${prefix}.discarded`), null, 'nothing is left to delete');
+    } finally { held?.close(); await one.close(); await two?.close(); await flow.close(); owner.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a page that Back brings back goes on only with the library that is still kept', async () => {
+    const prefix = `back-${crypto.randomUUID().slice(0, 8)}`, key = `${prefix}.library`;
+    localStorage.setItem(key, JSON.stringify({ id: crypto.randomUUID(), account: 'cd'.repeat(32), home: `${location.origin}/nobody` }));
+    const tab = await LibraryTab.open(control, prefix, 'one');
+    try {
+      await tab.at('join.waiting');
+      const { load } = tab;
+      tab.back();
+      await sleep(500);
+      await tab.at('join.waiting');
+      equal(tab.load, load, 'nothing changed, so it stays as it was');
+      tab.back(key);
+      await tab.at('join.landing');
+      assert(tab.load !== load, 'the library was left meanwhile: it starts again');
+    } finally { await tab.close(); localStorage.removeItem(key); }
+  });
+
+  await run('a store that another tab deletes is closed, and never made again', async () => {
+    const name = `colophon-deleted-${crypto.randomUUID()}`, account = 'ab'.repeat(32);
+    const keys = new WebCryptoKeyStore(`${name}-keys`), files = new IndexedDBPrivateStore(`${name}-files`), secrets = new WebCryptoDeviceSecrets(`${name}-device`);
+    await WebCryptoKeyProvider.openOrCreate('member', keys);
+    await files.write('a', text('kept'));
+    (await secrets.key(account)).close();
+    for (const store of ['keys', 'files', 'device']) await IndexedDBMedium.destroy(`${name}-${store}`);
+    await rejects(keys.read('member'), () => true, 'the keys');
+    await rejects(files.write('b', text('late')), () => true, 'the files');
+    await rejects(secrets.key(account), () => true, 'the device key');
+    assert(!(await indexedDB.databases()).some(d => d.name?.startsWith(name)), 'nothing was made again');
+  });
+
+  await run('a code that was cancelled asks no library, also when it is answered while the home is being asked', async () => {
+    const prefix = `cancel-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], real = globalThis.fetch;
+    let answered: (() => void) | undefined, asked = 0;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input instanceof Request ? input.url : input), method = init?.method ?? 'GET';
+      if (!url.includes('/v1/meetings/')) return real(input, init);
+      const meeting = { label: 'Sepia on the web', endsMs: Date.now() + 600_000 };
+      if (method === 'PUT') return new Response(JSON.stringify(meeting), { status: 201 });
+      if (method !== 'GET') return new Response('{}');
+      asked++;
+      await new Promise<void>(resolve => { answered = resolve; });
+      return new Response(JSON.stringify({ ...meeting, answer: { account: 'ab'.repeat(32), home: location.origin, from: 'Someone' } }));
+    }, { preconnect: () => {} });
+    try {
+      await mountWebLibrary(document.createElement('main'), {
+        appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin, wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+        renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+        content: () => { throw new Error('nothing was let in'); },
+      });
+      views.at(-1)!.actions.find(a => a.id === 'join.anotherDevice')!.run();
+      for (let n = 0; n < 400 && asked === 0; n++) await sleep(25);
+      equal(asked, 1, 'the home is being asked');
+      views.at(-1)!.actions.find(a => a.id === 'join.code.cancel')!.run();
+      answered!();
+      await sleep(200);
+      equal(views.at(-1)!.id, 'join.landing', 'the first screen stays');
+      equal(localStorage.getItem(`${prefix}.library`), null, 'no library is asked');
+    } finally { globalThis.fetch = real; }
   });
 
   await run('a passkey without PRF is refused: there is no fallback secret', async () => {
@@ -355,7 +740,27 @@ async function main(): Promise<void> {
   await host.stopAll();
 }
 
+/** The page in a frame, whose first request for the engine gets no answer. */
+const OFFLINE_LAUNCH = 'offline-launch';
+async function offlineLaunch(): Promise<void> {
+  const views: WebLibraryScreen[] = [], real = globalThis.fetch;
+  globalThis.fetch = Object.assign(async () => { throw new TypeError('Failed to fetch'); }, { preconnect: () => {} });
+  const mounted = mountWebLibrary(document.createElement('main'), {
+    appName: 'Sepia', storagePrefix: `launch-${crypto.randomUUID().slice(0, 8)}`, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+    renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+    content: () => { throw new Error('nothing was let in'); },
+  });
+  for (let n = 0; n < 100 && views.length === 0; n++) await sleep(25);
+  const [first] = views;
+  globalThis.fetch = real;
+  window.dispatchEvent(new Event('online'));
+  await mounted;
+  parent.postMessage(`${first?.id} ${first?.actions.map(a => a.id).join()} ${first?.title}, then ${views.at(-1)?.id}`, location.origin);
+}
+
 // The same page opened as a second tab by the now-playing case runs only that tab's part.
 const role = new URLSearchParams(location.search).get('role') ?? '';
 if (role.startsWith(`${NOW_PLAYING_TAB}.`)) void nowPlayingSecondTab(role.slice(NOW_PLAYING_TAB.length + 1));
+else if (role.startsWith(`${LIBRARY_TAB}.`)) void libraryTab(role.slice(LIBRARY_TAB.length + 1));
+else if (role === OFFLINE_LAUNCH) offlineLaunch().catch(error => { parent.postMessage(String(error), location.origin); });
 else main().catch(error => { failures.push('main'); log(`FAIL main: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }).finally(() => { report.done = true; });

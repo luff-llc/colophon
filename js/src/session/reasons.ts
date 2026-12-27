@@ -2,7 +2,7 @@
  * Why something the person asked for did not happen. The closed list, what still works, the way on and the words are the
  * core's (`colophon_core::device`): this file classifies the errors JavaScript can meet and carries the core's JSON.
  */
-import { HomeTransportError, KeyCustodyError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
+import { homeStatusOf, HomeTransportError, KeyCustodyError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { SessionRefusal, type SessionState } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
 
@@ -13,6 +13,8 @@ export type LibraryReason =
   | { code: 'homeRefusedChanges'; refusal: LibraryHomeRefusal }
   | { code: 'testLibraryEnded'; endedMs: number }
   | { code: 'removed'; sinceMs: number | null; canStillRead: boolean }
+  | { code: 'cannotFollow'; sinceMs: number }
+  | { code: 'appAccessEnded'; sinceMs: number | null; removed: boolean }
   | { code: 'unexpected'; typeName: string }
   | { code: 'notSyncing' | 'updateRequired' | 'keysUnavailable' | 'deviceFull' | 'storageUnavailable' | 'homeGone' | 'libraryChanged'
       | 'passkeyCancelledMadeLibrary' | 'passkeyLibraryNotReached' | 'passkeyNotForLibrary' | 'passkeyForAnotherLibrary'
@@ -80,6 +82,9 @@ export function faultFor(error: unknown): LibraryFault {
     if (error.status === 404 || error.status === 410) return { kind: 'homeGone' };
     return { kind: 'homeRefused', refusal: homeRefusalOf(error.code ?? '') ?? 'unnamed' };
   }
+  const home = homeStatusOf(error);
+  if (home?.status === 404 || home?.status === 410) return { kind: 'homeGone' };
+  if (home && (home.status >= 500 || home.status === 408 || home.status === 429)) return { kind: 'homeBusy', retryAtMs: home.retryAfterSeconds === undefined ? null : Date.now() + home.retryAfterSeconds * 1000 };
   if (isAccountFault(error)) switch (error.kind) {
     case 'NewerFormat': return { kind: 'newerFormat' };
     case 'Locked': return { kind: 'keysUnavailable' };
@@ -92,6 +97,19 @@ export function faultFor(error: unknown): LibraryFault {
   return { kind: 'unexpected', typeName: isAccountFault(error) ? `AccountFault.${error.kind}` : error instanceof SessionError ? `SessionError.${error.code}` : typeName(error) };
 }
 export const reasonFor = (error: unknown, retryAtMs?: number): LibraryReason => faultReason(faultFor(error), retryAtMs);
+
+/**
+ * Whether the library's home answered, in the last exchange, that this device was removed: it refused the device's own
+ * call, although the history here still lets it in. A removed device can't fetch the entry that removed it, so this is the
+ * home's word, not proof: what is here stays readable, and nothing may be deleted because of it. The device comes back
+ * only when it is let in again with a new key. (`denied` is a removal this device verified itself.)
+ */
+export function removedAtHome(state: Pick<SessionState, 'homes' | 'homeIssues' | 'homeFaults'>): boolean {
+  const main = (state.homes.find(h => h.primary) ?? state.homes[0])?.id;
+  return main !== undefined
+    && state.homeIssues.some(i => i.home === main && i.problem.kind === 'remoteCallRefused' && i.problem.code === 'refused:revoked')
+    && state.homeFaults.some(f => f.home === main && f.fault.kind === glue.ExchangeFaultKind.Unauthorized);
+}
 
 /** Why the library can't take a write in this state, or undefined while it is only opening or waiting to be let in. */
 export function closedReason(state: Pick<SessionState, 'phase' | 'members' | 'memberId'>): LibraryReason | undefined {

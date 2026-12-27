@@ -19,29 +19,29 @@ const HOURS: &str = "permit(principal, action, resource) when {\n  context.now.o
 const EARLY: i64 = 600;
 const OPEN: i64 = 4_000;
 
-fn hours() -> Value {
+pub(super) fn hours() -> Value {
     json!({"format": "colophon/rule/1", "engine": "cedar/4", "source": HOURS})
 }
 /// A rule no reader of 1.0 can run.
-fn foreign() -> Value {
+pub(super) fn foreign() -> Value {
     json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100})
 }
-fn digest(document: &Value) -> String {
+pub(super) fn digest(document: &Value) -> String {
     sha(&canonical(document))
 }
 fn office() -> Value {
     json!({"rule": digest(&hours()), "with": {"from": "9h", "offset": "0h", "to": "17h"}})
 }
-fn unknown() -> Value {
+pub(super) fn unknown() -> Value {
     json!({"rule": digest(&foreign()), "with": {}})
 }
-fn both(a: Value, b: Value) -> Value {
+pub(super) fn both(a: Value, b: Value) -> Value {
     json!({"both": [a, b]})
 }
 fn either(a: Value, b: Value) -> Value {
     json!({"either": [a, b]})
 }
-fn documents(of: &[Value]) -> Value {
+pub(super) fn documents(of: &[Value]) -> Value {
     Value::Object(of.iter().map(|d| (digest(d), d.clone())).collect())
 }
 

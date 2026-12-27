@@ -145,6 +145,8 @@ mod law_view;
 mod lost;
 pub(crate) use lost::HeldRecords;
 pub use lost::{CameSecond, LostChange};
+pub(crate) use unsent::refusal;
+pub use unsent::{NewerWrite, Unsent, UnsentChange, UnsentChanges, UnsentRefusal, UnsentStep};
 pub use law_view::LawView;
 mod modules;
 mod create;
@@ -152,7 +154,7 @@ mod derived;
 mod files;
 #[doc(hidden)]
 pub use derived::set_fold_snapshot_interval;
-pub(crate) use derived::wipe_value;
+pub(crate) use derived::{carries, model_kind, wipe_value};
 mod read;
 mod stored;
 mod suggest_list;
@@ -160,6 +162,7 @@ pub(crate) use tool_call::operation_of;
 pub use suggest_list::{list_id, ListGroup, SuggestList, MAX_CALLS, MAX_GROUPS};
 mod tool_call;
 mod unlock;
+mod unsent;
 
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
@@ -354,15 +357,37 @@ pub struct Work {
     pub fold_applied: u64,
 }
 
-/// A [`FoldSnapshot`] as a save writes it: the state as JSON text written straight from the fold, the order borrowed.
+/// A [`FoldSnapshot`] as a save writes it, the order borrowed. The state's text is written after it, not inside it.
 #[derive(Serialize)]
 pub(crate) struct FoldOut<'a> {
     pub namespace: &'a str,
     pub print: String,
-    pub state: Box<serde_json::value::RawValue>,
+    #[serde(skip)]
+    pub state: String,
     pub order: &'a [String],
     pub clock: u64,
     pub applied: u64,
+}
+
+/// A saved fold read back, without the history it is checked against ([`Account::import_folds`]).
+pub(crate) struct FoldBack {
+    snap: FoldSnapshot,
+    saved: std::sync::Arc<[u8]>,
+    /// As a module's fold.
+    state: crate::Result<crate::domain::State>,
+    hashes: Vec<[u8; 32]>,
+}
+impl FoldBack {
+    pub(crate) fn new(snap: FoldSnapshot, saved: std::sync::Arc<[u8]>, modules: &crate::domain::ModuleRegistry) -> Self {
+        let (hashes, state) = crate::v05::engine::both(
+            || crate::engine::prefix_hashes(&snap.order),
+            || crate::domain::State::restore(&snap.namespace, None, modules, text(&saved)),
+        );
+        Self { snap, saved, state, hashes }
+    }
+}
+fn text(saved: &[u8]) -> &str {
+    std::str::from_utf8(saved).unwrap_or_default()
 }
 
 /// One namespace's fold, as a sealed checkpoint carries it.
@@ -372,8 +397,6 @@ pub struct FoldSnapshot {
     pub namespace: String,
     /// The hash of the verified standing it was made under, hex.
     pub print: String,
-    /// The domain state.
-    pub state: serde_json::Value,
     /// The digests folded, in fold order.
     pub order: Vec<String>,
     /// The highest clock folded.
@@ -1518,8 +1541,7 @@ impl Account {
                 .checkpoint()
                 .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state.get() == overlay_state.get()
-                    && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state == overlay_state && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -2120,19 +2142,22 @@ impl Account {
     /// Take namespace folds back from a checkpoint whose seal verified. They are used only
     /// when the verified standing they were made under (the print) and the operations folded
     /// are exactly those the judgement now yields, as a prefix.
-    /// Takes back the folds of a saved state. `saved` is the state's JSON as the part held it: kept as the fold's
+    /// Takes back the folds of a saved state. `saved` is the state's text as the part held it: kept as the fold's
     /// snapshot at its length, so a late record rewinds there and resuming serializes nothing.
-    pub(crate) fn import_folds(&mut self, snaps: Vec<(FoldSnapshot, std::sync::Arc<[u8]>)>) {
-        for (s, saved) in snaps {
-            let Ok(state) = crate::domain::State::restore(
-                &s.namespace,
-                self.d.auth.kinds(&s.namespace),
-                self.modules(),
-                s.state,
-            ) else {
+    /// Returns the namespaces whose state is not taken, as one its module has outgrown: they fold from their records.
+    pub(crate) fn import_folds(&mut self, folds: Vec<FoldBack>) -> Vec<String> {
+        let mut refused = Vec::new();
+        for FoldBack { snap: s, saved, state, hashes } in folds {
+            // Read back as a module's, before the history was known; a namespace whose kinds the history declares
+            // folds by those instead.
+            let state = match self.d.auth.kinds(&s.namespace) {
+                None => state,
+                kinds => crate::domain::State::restore(&s.namespace, kinds, self.modules(), text(&saved)),
+            };
+            let Ok(state) = state else {
+                refused.push(s.namespace);
                 continue;
             };
-            let hashes = crate::engine::prefix_hashes(&s.order);
             let at = crate::engine::Snapshot {
                 position: s.order.len(),
                 digest: hashes.last().copied().unwrap_or([0; 32]),
@@ -2159,6 +2184,7 @@ impl Account {
                 ),
             );
         }
+        refused
     }
     /// The record-layer view of the verified history, for the engine (crate-private: it holds
     /// no secret, but the engine must not take verified state from a caller, so it reads this).

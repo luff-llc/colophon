@@ -270,7 +270,7 @@ macro_rules! write_json {
 }
 
 pub(crate) enum Prepared {
-    Action(colophon_core::v05::account::PendingAction),
+    Action(Box<colophon_core::v05::account::PendingAction>),
     Denied(colophon_core::model::Denial),
 }
 /// A law entry's change: `{"operation": "amend"|"propose"|"proposeRecovery", "law": {…}}`,
@@ -476,7 +476,7 @@ fn law_draft(draft_json: &str) -> R<colophon_law::Law> {
 }
 
 fn done(p: colophon_core::v05::Result<colophon_core::v05::account::PendingAction>) -> R<Prepared> {
-    Ok(Prepared::Action(p?))
+    Ok(Prepared::Action(Box::new(p?)))
 }
 pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account::Identity> {
     use colophon_core::v05::account::Identity;
@@ -493,6 +493,7 @@ pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account:
         AccountIdentityKind::Member => Identity::Member(i.id.clone()),
     })
 }
+#[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
 impl AccountEngine {
     fn save_with(
         &self,
@@ -511,12 +512,12 @@ impl AccountEngine {
                 e.save(n)?
             };
             Ok(SavedState {
-                verifier: s.verifier,
-                checkpoint: s.checkpoint,
+                verifier: s.verifier.into(),
+                checkpoint: s.checkpoint.into(),
                 parts: s
                     .parts
                     .into_iter()
-                    .map(|(namespace, bytes)| SavedPart { namespace, bytes })
+                    .map(|(namespace, bytes)| SavedPart { namespace, bytes: bytes.into() })
                     .collect(),
                 kept: s.kept.into_iter().collect(),
             })
@@ -526,6 +527,7 @@ impl AccountEngine {
     }
 }
 
+#[allow(clippy::useless_conversion)] // as above
 fn saved_in(s: SavedState) -> R<Option<Saved>> {
     if s.verifier.is_empty() && s.checkpoint.is_empty() {
         return Ok(None);
@@ -535,12 +537,12 @@ fn saved_in(s: SavedState) -> R<Option<Saved>> {
         return Err(AccountError::bound("too many saved parts"));
     }
     Ok(Some(Saved {
-        verifier: s.verifier,
-        checkpoint: s.checkpoint,
+        verifier: s.verifier.into(),
+        checkpoint: s.checkpoint.into(),
         parts: s
             .parts
             .into_iter()
-            .map(|p| (p.namespace, p.bytes))
+            .map(|p| (p.namespace, p.bytes.into()))
             .collect(),
         kept: Default::default(),
     }))
@@ -812,7 +814,7 @@ impl AccountEngine {
         let r = self.run(|e| f(e, &entropy));
         wipe(&mut entropy);
         Ok(match r? {
-            Prepared::Action(p) => AccountAction::ready(p, self.owner, kind),
+            Prepared::Action(p) => AccountAction::ready(*p, self.owner, kind),
             Prepared::Denied(d) => AccountAction::denied(&d, self.owner, kind),
         })
     }
@@ -999,6 +1001,17 @@ impl AccountEngine {
         wipe(&mut entropy);
         Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::Write)))
     }
+    fn unsent_inner(&self, of: Unsent, picked: Vec<UnsentPick>, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
+        let r = self.ensure_live().and_then(|()| {
+            let seed = seeds32(&entropy, 1)?[0];
+            list_len(&picked, "picked")?;
+            let picked = picked.into_iter().map(|p| (p.id, p.over)).collect();
+            let of = UnsentOf::new(of)?;
+            self.run(|e| Ok(e.begin_unsent(of.get(), &picked, seed)?.next))
+        });
+        wipe(&mut entropy);
+        Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::Write)))
+    }
     fn upkeep_inner(&self, signers: Vec<String>, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
         let r = self.ensure_live().and_then(|()| {
             let seed = seeds32(&entropy, 1)?[0];
@@ -1062,6 +1075,18 @@ impl AccountEngine {
     pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<Arc<AccountAction>>, AccountError> {
         Ok(self.write_again_inner(entropy)?.map(Arc::new))
     }
+    /// Write again, as this key's own and with today's date, the oldest of `picked` that is left in `unsent_json` and
+    /// fits, or none. Only when the person asks. Note `info().again` before storing the write, copy the chunks of a picked
+    /// file from the other folder first, and call it again until there is none: `unsent_refused_json`
+    /// then says why the rest was left. 32 bytes of entropy.
+    pub fn begin_unsent(
+        &self,
+        of: Unsent,
+        picked: Vec<UnsentPick>,
+        entropy: Vec<u8>,
+    ) -> Result<Option<Arc<AccountAction>>, AccountError> {
+        Ok(self.unsent_inner(of, picked, entropy)?.map(Arc::new))
+    }
     /// The next entry that adds kinds of record a module brings and this library lacks, or none.
     /// Do them until there is none, then the act `module.install` or `module.upgrade` by
     /// `begin_law`. It takes that act's arguments. 32 bytes of entropy.
@@ -1110,6 +1135,18 @@ impl AccountEngine {
     /// Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
     pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<AccountAction>, AccountError> {
         self.write_again_inner(entropy)
+    }
+    /// Write again, as this key's own and with today's date, the oldest of `picked` that is left in `unsent_json` and
+    /// fits, or none. Only when the person asks. Note `info().again` before storing the write, copy the chunks of a picked
+    /// file from the other folder first, and call it again until there is none: `unsent_refused_json`
+    /// then says why the rest was left. 32 bytes of entropy.
+    pub fn begin_unsent(
+        &self,
+        of: Unsent,
+        picked: Vec<UnsentPick>,
+        entropy: Vec<u8>,
+    ) -> Result<Option<AccountAction>, AccountError> {
+        self.unsent_inner(of, picked, entropy)
     }
     /// The next entry that adds kinds of record a module brings and this library lacks, or none.
     /// Do them until there is none, then the act `module.install` or `module.upgrade` by
@@ -1258,7 +1295,7 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         let p = json(&payload_json, "payload")?;
         Ok(match e.begin_write(&namespace, &kind, p, Level::Write, sd[0])? {
-            Ok(a) => Prepared::Action(a),
+            Ok(a) => Prepared::Action(Box::new(a)),
             Err(d) => Prepared::Denied(d),
         })
     }
@@ -1270,7 +1307,7 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         let p = json(&payload_json, "payload")?;
         Ok(match e.begin_write_claimed(&namespace, &kind, p, Level::Write, Some(claimed_ms), sd[0])? {
-            Ok(a) => Prepared::Action(a),
+            Ok(a) => Prepared::Action(Box::new(a)),
             Err(d) => Prepared::Denied(d),
         })
     }
@@ -1279,20 +1316,20 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         let p = json(&payload_json, "payload")?;
         Ok(match e.begin_write(&namespace, &kind, p, Level::Propose, sd[0])? {
-            Ok(a) => Prepared::Action(a),
+            Ok(a) => Prepared::Action(Box::new(a)),
             Err(d) => Prepared::Denied(d),
         })
     }
     /// Accept or decline proposals. 32 bytes of entropy.
     fn begin_resolution(namespace: String, accept: bool, proposals: Vec<String>) Resolution |e, s| {
         let sd = seeds32(s, 1)?;
-        done(e.account().begin_resolution(&namespace, accept, &names(proposals, "proposals")?, sd[0]))
+        done(e.begin_resolution(&namespace, accept, &names(proposals, "proposals")?, sd[0]))
     }
     /// Retract verified publications from one source library. 32 bytes of entropy.
     fn begin_take_back(namespace: String, source_library: String) Write |e, s| {
         let seed = seeds32(s, 1)?[0];
         Ok(match e.begin_take_back(&namespace, &source_library, seed)? {
-            Ok(action) => Prepared::Action(action),
+            Ok(action) => Prepared::Action(Box::new(action)),
             Err(denial) => Prepared::Denied(denial),
         })
     }
@@ -1303,7 +1340,7 @@ begin_methods! {
         let b: colophon_core::imports::ImportBatch = serde_json::from_value(v)
             .map_err(|_| AccountError::bad("not an import batch"))?;
         Ok(match e.begin_import(&namespace, &b, sd[0])? {
-            Ok(a) => Prepared::Action(a),
+            Ok(a) => Prepared::Action(Box::new(a)),
             Err(d) => Prepared::Denied(d),
         })
     }
@@ -1521,6 +1558,30 @@ impl AccountEngine {
             Ok(())
         })
     }
+    /// What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+    /// `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
+    /// (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
+    /// yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
+    /// section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
+    /// take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
+    /// only didn't arrive yet looks the same.
+    pub fn unsent_json(&self, of: Unsent) -> Result<String, AccountError> {
+        let (files, of) = (of.apart_files.iter().cloned().collect(), UnsentOf::new(of)?);
+        self.run(|e| {
+            serde_json::to_string(&e.unsent_changes(of.get(), &files)?).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
+    /// Which of `picked` `begin_unsent` passed over, and why (JSON: by ID, `code` and `detail`, as `refused` in
+    /// `unsent_json`, and `newer` where something newer was written than the person was shown). Ask once it has no next.
+    pub fn unsent_refused_json(&self, of: Unsent, picked: Vec<UnsentPick>) -> Result<String, AccountError> {
+        list_len(&picked, "picked")?;
+        let picked = picked.into_iter().map(|p| (p.id, p.over)).collect();
+        let of = UnsentOf::new(of)?;
+        self.run(|e| {
+            let refused: std::collections::BTreeMap<_, _> = e.unsent_refused(of.get(), &picked)?.into_iter().collect();
+            serde_json::to_string(&refused).map_err(|e| AccountError::internal(&e.to_string()))
+        })
+    }
     /// Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
     /// also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
     /// shown them. The same words in its `payload` are as they were signed: never show those.
@@ -1552,7 +1613,7 @@ impl AccountEngine {
     }
     /// The tools this session can call (JSON array).
     pub fn tools_json(&self) -> Result<String, AccountError> {
-        self.acct(|a| write_json!(a.tools()))
+        self.acct(|a| write_json!(colophon_saved::host::with_tools(a.tools())))
     }
     /// The slots of the current vault.
     pub fn slots(&self) -> Result<Vec<SlotInfo>, AccountError> {
@@ -1924,6 +1985,71 @@ impl AccountEngine {
     pub fn law_show_json(&self) -> Result<String, AccountError> {
         self.run_early(|e| law_view(e.account().law_show()))
     }
+    /// This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
+    /// or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+    /// what the key was given since the entry was last written is added to it.
+    pub fn law_app_json(&self, nonce: String) -> Result<Option<String>, AccountError> {
+        self.run_early(|e| Ok(e.account().law_app(&nonce)?.map(|v| v.to_string())))
+    }
+    /// Name the app this engine runs in (its name and version), for homes that keep who follows
+    /// the library. Set once, right after the engine opens.
+    pub fn set_app(&self, app: String, version: String) -> Result<(), AccountError> {
+        self.run_early(|e| {
+            e.set_app(&app, &version);
+            Ok(())
+        })
+    }
+    /// Everyone in the library its homes have noted, newest call first: an array of `{"id",
+    /// "key", "label", "app", "version", "lastMs", "behind", "sinceMs", "follows"}`, `follows`
+    /// one of `current`, `away`, `stuck` and `needsUpdate`. Empty until a home has said.
+    pub fn readers_json(&self) -> Result<String, AccountError> {
+        self.run_early(|e| Ok(serde_json::json!(e.readers()).to_string()))
+    }
+    /// Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
+    /// "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
+    /// action's `leave_behind` when they go ahead; finishing is refused otherwise
+    /// (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead. For an action
+    /// that only takes access away these are the homes that can't read it (`"home": true`) and no one
+    /// else, and what `begin_upkeep` starts names nobody.
+    pub fn left_behind_json(&self, action: &AccountAction) -> Result<String, AccountError> {
+        self.run_early(|e| {
+            let st = action.st.lock()?;
+            let left = st
+                .pending
+                .as_ref()
+                .map(|p| e.left_behind(p))
+                .unwrap_or_default();
+            Ok(serde_json::json!(left).to_string())
+        })
+    }
+    /// The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+    /// `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+    /// takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+    /// have the same name.
+    pub fn homes_behind(&self, action: &AccountAction) -> Result<Vec<Home>, AccountError> {
+        self.run_early(|e| {
+            let st = action.st.lock()?;
+            let behind = st.pending.as_ref().map(|p| e.homes_behind(p)).unwrap_or_default();
+            Ok(behind.iter().map(cv::home).collect())
+        })
+    }
+    /// What a home about to keep this library, or a device about to be let in, has to read. Compare
+    /// it with `account_reads_of` what that one says.
+    pub fn library_needs(&self) -> Result<u32, AccountError> {
+        self.run_early(|e| Ok(e.library_needs()))
+    }
+    /// Whether every member of the library, device or agent, reads the packed storage format, by
+    /// lists its homes gave in the last 24 hours. False while one is on no list.
+    pub fn may_pack(&self) -> Result<bool, AccountError> {
+        self.run_early(|e| Ok(e.may_pack()))
+    }
+    /// Since when this engine has got no further though a home has more of the history
+    /// (milliseconds), or none. Only on evidence that this version is too old: an entry the library's
+    /// keys signed that it can't read, or a home's list with an app that reads more and got further.
+    /// Say so after an hour: a newer version of the app helps.
+    pub fn cannot_follow_since(&self) -> Result<Option<i64>, AccountError> {
+        self.run_early(|e| Ok(e.cannot_follow().map(|c| c.since_ms)))
+    }
     /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
     pub fn law_graph_json(&self) -> Result<String, AccountError> {
         self.run(|e| law_view(e.account().law_graph()))
@@ -2007,6 +2133,10 @@ impl AccountEngine {
         args_json: String,
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
+        // A saved article's text and a search through it need its blobs, not the fold alone.
+        if colophon_saved::host::answers(&namespace, &name, &a) {
+            return self.run(|e| outcome_json!(colophon_saved::host::answer(e, &name, &a)?));
+        }
         self.run(|e| outcome_json!(e.query(&namespace, &name, a)?))
     }
     /// [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
@@ -2018,6 +2148,9 @@ impl AccountEngine {
         args_json: String,
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
+        if colophon_saved::host::answers(&namespace, &name, &a) {
+            return self.query_json(namespace, name, args_json);
+        }
         // From the saved reader without the engine's lock: never behind a load or an exchange.
         let reader = self.saved.lock().ok().and_then(|g| g.clone());
         if let Some(r) = reader {
@@ -2553,5 +2686,27 @@ impl AccountLiveWrite {
                 .state_path()
                 .to_string())
         })
+    }
+}
+
+/// [`Unsent`] as the core takes it.
+struct UnsentOf {
+    earlier: Vec<String>,
+    apart: Vec<HeldRecord>,
+    again: std::collections::BTreeMap<String, String>,
+}
+impl UnsentOf {
+    fn new(of: Unsent) -> R<Self> {
+        list_len(&of.apart, "apart")?;
+        list_len(&of.apart_files, "apartFiles")?;
+        list_len(&of.again, "again")?;
+        Ok(Self {
+            earlier: names(of.earlier, "earlier")?,
+            apart: of.apart.into_iter().map(|s| HeldRecord { path: s.path, bytes: s.bytes }).collect(),
+            again: of.again.into_iter().map(|a| (a.old, a.new)).collect(),
+        })
+    }
+    fn get(&self) -> colophon_core::v05::account::Unsent<'_> {
+        colophon_core::v05::account::Unsent { earlier: &self.earlier, apart: &self.apart, again: &self.again }
     }
 }

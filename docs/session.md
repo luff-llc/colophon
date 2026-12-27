@@ -140,6 +140,11 @@ reserved). A device that asked to join and holds no grant for itself (its standi
 check's `refused:revoked` as the issue `waitingForApproval`, not as revoked; its phase is `waitingForApproval`. A device
 that holds its own verified revocation is `denied`, as before.
 
+**Ended or removed.** A device whose access ended or was taken away learns which from its home's word: `refused:expired` is
+an end, its own or one that the library's rules set, and `refused:revoked` a removal (`removedAtHome`). Update the home
+before any app built from this version: an older home says `refused:revoked` of an end by the rules too, so the app shows
+it as removed, and Ask Again then replaces the key.
+
 ## Creating, opening, joining
 
 * `create()` runs the creation (the owner's PRF for its slot, the genesis, the first rekey), appoints every configured home in
@@ -160,7 +165,9 @@ that holds its own verified revocation is `denied`, as before.
     joining device shows `accountRequestCheck(request:)` of the request it sent (`WaitingForDevice.check`). The same on
     both: `confirmPairing(_:)`, then `approve`. Different: `rejectPairing(_:)`. The library flow does this with
     `read(code:from:)`, `confirmCheck(of:)` and `checkDoesNotMatch(of:)`; pass `.camera` only for the camera reading the
-    other screen. Before a host shows a request it asks `accountRequestIsPlain(request:)` and refuses one that isn't, and it shows
+    other screen. A device that joins by a short code asks its person too, as the library's address came through a home:
+    while `WaitingForDevice.comparesCheck` is true nothing of that library is stored or opened there, until
+    `joiningCheckMatches(_:)`; `joiningCheckDiffers(_:)` stops asking. Before a host shows a request it asks `accountRequestIsPlain(request:)` and refuses one that isn't, and it shows
     the name as `accountShownName(name:)` gives it. The check comes first on the screen, without the name.
   * **Six-digit code:** the joining device calls `beginJoinPairing()` and sends `commitment()` (with its request); the owner
     device's person starts the ceremony with `beginApproval(commitment:)` and sends back its `nonce`; the joining device's
@@ -229,14 +236,18 @@ that holds its own verified revocation is `denied`, as before.
     the person there, by `appointHomes`.
   * **Every change that waited** takes in what every home holds before it takes effect, whatever it does: someone let in
     meanwhile, or whose access changed by itself, may have written what it would take back. While a home can't be heard it
-    waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: `cancelChanges()` and make it again to keep that, or
+    waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: call it off (`cancelChanges(only:)`) and make it again to keep that, or
     `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing. That is also the
     way when a home is gone for good. `endsWriting` says when a change is likely to end someone's writing.
   * **What the core refuses** while it plans an act or puts a change in force was never signed. The call throws
     `invalidCommand` with the core's own words and the session stays as it was. `enactChange` throws
     `SessionError.wouldTakeBack` (Kotlin: `SessionError.WouldTakeBack`) when only `asSigned` would do it.
   * **For a screen**, the library flow lists the same changes with all each does (`waitingChanges`, in words by
-    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges()` for all.
+    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges(_:)` for all of them, as they were shown.
+    After the notice `waitingChanged` a screen offers `stopAllChanges()` too, asked with `LibraryFlowWords.StopAllChanges`. The notice
+    `changesStopped` says what a stop left open: something the person read had taken effect or was called off before, the home doesn't have the
+    stop yet, or something else waits by now (offer `stopAllChanges()` then too). `stopsBringIn` says that a stop also ends this device's own
+    permission to bring items in, which `waitingChanges` leaves out: pass it to `StopChange.message(bringIn:)`.
   * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
     the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
     epoch until an owner that may make one next changes the library, or syncs it from the command line. Refusing would leave
@@ -260,7 +271,10 @@ judged at what it holds, and the home decides. A brand-new device with nothing c
 cannot name an `asOf`): it needs the history from the shared folder or another source. `More` and every other fault are the engine's: faults are published as `homeFaults`.
 A connection failure aborts that pass (`exchange_abort`). Ordinary multi-home sync tries the other homes.
 An unreachable peer can still prevent a required quorum. Records verified during a partial sync remain
-available, but `syncNow()` returns false and `lastSynced` stays unchanged. An owner collecting the final
+available, but `syncNow()` returns false and `lastSynced` stays unchanged. In Swift the same holds for a home that
+answers `5xx` or what can't be read. A refusal (`4xx`, `507`) leaves `lastSynced` too, and `syncNow()` returns true when
+what the home has was read, false when the home refused that as well. So neither true nor `syncState` at `.idle` means synced:
+`lastSynced` and `LibrarySyncStatus` say that. An owner collecting the final
 edits before changing access needs every home. The loop backs off after failure with a capped, randomized delay. A local change or
 `requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four).
 
@@ -371,10 +385,18 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 `session.notices` (`SessionNotices`):
 
 * `waiting`: each change of law waiting out the library's delay (`WaitingChange`): the key that signed it, when it is due, whom
-  it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges()` calls
-  off every waiting change, and `mayCancelWaiting` says whether this device holds a key that may. `enactChange(_:)` puts one in
-  force once it is due (`recorded`: before a home recorded it, `dueMs` is only the earliest it can be); the device that signed it does so by itself. A change is not shown here on the device whose own
-  bring-in it allows.
+  it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges(only:)`
+  calls off every waiting change once the person read them all (`only`, their IDs), and `mayCancelWaiting` says whether this device holds a key
+  that may. When another one waits by then, or none does, it throws `SessionError.waitingChanged`, calls nothing off, and `waiting` has what
+  waits now. It returns `StoppedChanges`: those of `only` that no longer waited (`gone`: each took effect, or someone called it off), whether the
+  homes have the stop (`isAtHome`; until then what waited can still take effect), and whether something else waits by now (`moreWaits`). After `waitingChanged` offer
+  `cancelAllChanges()` (Kotlin and JavaScript have only this one, as `cancelChanges()`) too, which calls off whatever waits, read or not, so that nobody who keeps making changes can hold off a stop. The entry
+  that calls changes off names none of them, but it goes on from the changes this device has. When another device recorded one that this one hasn't received yet,
+  the homes refuse the stop (`changeRefused("fork")`) and nothing is called off; `cancelAllChanges()` then syncs and signs again, a few times. Where no home answers, one of the two comes second
+  later, and the device that made it says so (`cameSecond`). `enactChange(_:)` puts one in
+  force once it is due (`recorded`: before a home recorded it, `dueMs` is only the earliest it can be); the device that signed it does so by itself. A change is not shown here in the app whose own
+  bring-in it allows; that one is called off with the rest (`stopsBringIn`). The control of a notice card carries the IDs its card was made with
+  (`GateAction.cancelChanges([String])`), and `LibrarySessionSource` has both calls.
 * `pending`: transitions of a library from before changes of law, still waiting, with their signers, veto deadline and
   `vetoable`. `veto(_:)` signs a veto, stores it and submits it to every home, retrying until each has receipted it or 300 s
   have passed.
@@ -394,6 +416,75 @@ elsewhere with a key this device also holds, such as a synced passkey, is told o
 can show on a locked screen. For this an app asks for the permission for notifications itself and calls
 `Library.backgroundRefresh()` from a `BGAppRefreshTask`. iOS decides when that runs, so nothing here promises that the person
 hears of a change before it takes effect. Two apps on one device share nothing about this: each tells of the same change once.
+
+### Devices that can't follow
+
+A newer app can write a change to the library that an older one can't read. The engine knows what its home has noted of who
+follows the library, and gives an app these (the same names in Swift and Kotlin, and in
+JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its action):
+
+* `setApp(app, version)`: call it once after the engine opens, so the home can name this app to the library's other devices.
+* `leftBehindJson(action)`: whom an action would leave behind. Ask it before finishing anything a person started, and show the
+  names. One whose `follows` is true (`stillFollows` in Swift and Kotlin) gets everything else and only won't show what this change
+  writes: say that, and never that it stops. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with
+  `unavailable` and `leavesBehind: …` for whoever was here in the last 30 days. Someone silent for longer is in the list but
+  doesn't cause the refusal, so the refusal is no substitute for asking.
+* A change that only takes access away (someone's or something's access ends or gets less, a key goes, new keys after that) is
+  held up by no device or app. Its list names only homes that can't read it (`home` is true, `isHome` in Swift and Kotlin):
+  such a home takes neither this change nor a later one until it is updated, and may still answer whoever lost access. Say that,
+  and let the person go ahead as above. New keys the engine makes by itself (`beginUpkeep`) name nobody. A change that does anything
+  else beside, or leaves a decision to fewer people (one of two owners who decide together goes), waits like any other.
+* Anything else an app writes by itself is left out when somebody would be left behind, and so is a waiting change that came due: it stays
+  in `notices.waiting` for `enactChange`, and the next sync looks again. Never call `leaveBehind()` for it.
+* `homesBehind(action)`: every home that can't read what an action writes. Finishing is refused with `unavailable` and
+  `homeNeedsUpdate: …` while there is one, and nobody's choice passes that. It is empty for a change that only takes access away.
+  An owner engine has asked no home, so ask the device's own engine too, and match its homes by `id` with those the owner
+  engine still has as `home`: that one may have let a home go already. Say that this home needs an update first, name it, and write nothing.
+* `libraryNeeds()`: the number a home about to hold the library, or a device about to be let in, has to read.
+* `readersJson()`: each device, key and app a home has noted, with its version, its last call and how it stands. `current` has read
+  everything. These rows are what each app said of itself, unsigned, as its home passes them on: good for asking a person, never
+  proof of what an app reads and never a reason to give or take access. A time ahead of this device's clock counts as not known. `away` has not been here since the last change, which is no problem: say when it was last seen and don't warn.
+  `stuck` keeps calling and gets no further, and `needsUpdate` met a change its version can't read.
+* `cannotFollowSince()`: since when this app itself is too old for the library's newest changes: its home hands over an entry
+  that keys of the library signed and this version can't read, or lists an app that reads more and got further. Say so after an
+  hour (the reason `cannotFollow`): everything on the device still works, and a newer version helps. A home that can't be
+  reached, or that hands over nothing or something broken, never sets it, however long that lasts.
+* `mayPack()`: whether every member, device or agent, reads the packed storage format by lists its homes gave in the last 24
+  hours. False while a current member is on no list. A call counts only from when its member was let in, which compares the
+  home's clock with that of the device that let it in: where the home's is behind, this stays false until a call that much later. Write that format only when it is true. Packs
+  a folder already holds may be merged either way. The Swift session doesn't write packs yet, whatever this says.
+
+The reason `appAccessEnded` is for an app that may no longer use its own part of a library that is still open on the device:
+someone took its access away, or it ran out. A device that holds a key can give it back.
+
+Before a library is made at a home, or a home is added to one, ask it with a plain `GET` of `head` under the library's address there,
+without credentials. A home says what it reads in the `Colophon-Reads` header of every answer, 404 included; `accountReadsOf` gives
+the number, and a missing header is 0. A new library needs `accountReadsOf(accountReadsHeader(app, version))`, one that exists
+`libraryNeeds()`. A home that reads less needs an update first, and nothing is made, asked or signed there. One that doesn't
+answer is treated as any home that can't be reached. The JavaScript session asks each home it was given a `request` for.
+
+An app that asks to be let in through a home sends `accountReadsHeader(app, version)` as `Colophon-Reads` with its request, and the
+home gives the number back beside it (`reads`). Where `libraryNeeds()` is above 0 and the app reads less, tell the owner before they
+approve that it won't open this library until it is updated. Where nothing is known, ask them to make sure that it is up to date.
+A signed read of the history before the session opens carries it too, or the home would list the app as one that never said.
+A browser sends the header only to a home that sent it first: an older home doesn't allow it, and the browser would refuse the request.
+
+In JavaScript the session does the asking: a change throws `LeavesBehindError` with `who`, and the same call with
+`{ leaveBehind: error.who }` goes ahead; `HomeNeedsUpdateError` names the `home`.
+
+In Swift and JavaScript, `perform` and `resolve` can throw this too, before anything changes:
+
+* The first write or answer about which apps open a library marks this device as its owner's, and with no home that is an entry
+  older versions can't read.
+* The first yes to a suggestion of several records (`colophon.suggest`) in a section. Older versions go on following the library,
+  but they show it as if nobody had said yes. Only those that can open that section are named.
+
+Show who, and call again with them as `leaveBehind`. `DeviceLibraryFlow` asks this by itself for the suggestions it lists,
+and so does JavaScript's `LibraryFlow` ([js-session.md](js-session.md)).
+
+These are a home's word, used to tell people and to ask them. They never decide who has access, and
+"needs an update" is a hint: no app stops, locks, forgets or replaces a library because of one. How to add something older
+builds can't read is in [older-builds.md](older-builds.md).
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 

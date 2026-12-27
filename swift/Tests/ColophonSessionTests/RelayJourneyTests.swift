@@ -134,7 +134,12 @@ import ColophonSavedKit
             #expect(!thirdRefusals.all.isEmpty && thirdRefusals.all.allSatisfy { $0 == "refused:revoked" },
                     "the home refuses it as revoked: \(thirdRefusals.all)")
         }
-        if history == .members { #expect(byHome, "the home refuses the revoked device: \(describe(third))") }
+        if history == .members {
+            #expect(byHome, "the home refuses the revoked device: \(describe(third))")
+            #expect(third.session.removedAtHome, "\(describe(third))")
+            #expect(DeviceLibraryFlow.syncStatus(of: third.session) == .removed(lastSynced: third.session.lastSynced))
+        }
+        #expect(!first.session.removedAtHome && !second.session.removedAtHome)
         #expect(third.session.homeIssues.allSatisfy { if case .callRefused(let code) = $0.problem { code == "refused:revoked" } else { true } },
                 "\(describe(third))")
         await third.session.refresh()
@@ -194,7 +199,7 @@ import ColophonSavedKit
         let shown = try #require(second.session.notices.waiting.first)
         #expect(shown.addsKeys.map(\.label) == ["Tablet"])
         #expect(shown.dueMs > Int64(Date().timeIntervalSince1970 * 1000))
-        try await second.session.cancelChanges()
+        #expect(try await second.session.cancelChanges(only: [shown.id]).gone.isEmpty)
         #expect(second.session.notices.waiting.isEmpty, "nothing waits on the second device: \(describe(second))")
         #expect(await settle(second), "\(describe(second))")
         #expect(await settle(first), "\(describe(first))")

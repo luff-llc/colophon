@@ -711,6 +711,7 @@ pub(crate) fn action_info(i: &acc::ActionInfo) -> ActionInfo {
                 digest: d.clone(),
             })
             .collect(),
+        again: i.again.as_deref().map(|(old, new)| WrittenAgain { old: old.clone(), new: new.clone() }),
     }
 }
 pub(crate) fn signer_need(n: SignerNeed) -> acc::SignerChoice {

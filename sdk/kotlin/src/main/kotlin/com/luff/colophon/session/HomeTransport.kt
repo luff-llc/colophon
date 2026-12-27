@@ -6,8 +6,10 @@ import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.HttpRequest
+import com.luff.colophon.accountReadsOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -137,6 +139,31 @@ class HttpHomeTransport(
     }
 }
 
+/** Asks a home how much of a library's history it reads, before a library is made there or it is added to one. */
+internal object HomeReads {
+    /** Stands in for a library that has no ID yet: a home says what it reads under any library's address. */
+    val NO_LIBRARY = "0".repeat(64)
+    /** A home silent for this long counts as one that doesn't answer. */
+    private const val WAIT_MS = 10_000L
+
+    /**
+     * Throws [SessionError.HomeNeedsUpdate] when [home] answers that it reads less than [need], or doesn't say. One that
+     * doesn't answer passes, or only what is in front of it does (429, 5xx): what follows meets the same. [library]: the library's address there.
+     */
+    suspend fun check(home: HomeConfiguration, need: UInt, library: String = home.endpoint) {
+        if (need == 0u) return
+        val answer = try {
+            withTimeoutOrNull(WAIT_MS) {
+                home.transport.send(HttpRequest(0uL, "", HttpMethod.GET, library.trimEnd('/') + "/head", listOf(), ByteArray(0)))
+            } ?: return
+        } catch (_: HomeTransportException.Offline) { return }
+        val says = answer.headers.firstOrNull { it.name.equals("colophon-reads", ignoreCase = true) }?.let { accountReadsOf(it.value) } ?: 0u
+        // Something in front of the home answered, not the home.
+        if (says == 0u && (answer.status == 429.toUInt() || answer.status >= 500u)) return
+        if (says < need) throw SessionError.HomeNeedsUpdate(home.label.ifEmpty { try { URI(library).host } catch (_: Exception) { null } ?: library })
+    }
+}
+
 /** Something this host refused about a home on its own account (beside the engine's `ExchangeFault`s). */
 sealed class HomeProblem {
     /** The configured endpoint is not `https`; the home is not contacted. */
@@ -236,6 +263,51 @@ data class HomeFault(val home: String, val fault: ExchangeFault) {
     internal val stopsAtHistory: Boolean get() = fault.kind == ExchangeFaultKind.NO_PROGRESS && fault.feed == "authority"
     /** It stops there because this version can't read an entry that the library's own keys signed: an update may. */
     internal val cannotReadHistory: Boolean get() = stopsAtHistory && fault.code == "newerFormat"
+    /** What the fault says of the sync it came up in. Every kind is named, so a new one has to be placed before it builds. */
+    internal val bearing: SyncBearing get() = when (fault.kind) {
+        // These two codes are about one record, which is left out while the rest goes on. Any other is about the home's
+        // signed head, and nothing after that was exchanged.
+        ExchangeFaultKind.BAD_OBJECT -> if (fault.code == "notARecord" || fault.code == "notALiveValue") SyncBearing.NONE else SyncBearing.FAILS
+        ExchangeFaultKind.ROLLBACK, ExchangeFaultKind.FORK, ExchangeFaultKind.FOREIGN_ACCOUNT, ExchangeFaultKind.NO_PROGRESS,
+        ExchangeFaultKind.MISMATCH, ExchangeFaultKind.REDIRECT, ExchangeFaultKind.MALFORMED -> SyncBearing.FAILS
+        // Lists again at once, and that is all it takes. Twice in one pass gets nowhere (`ExchangeResult.failed`).
+        ExchangeFaultKind.CURSOR_RESET -> SyncBearing.NONE
+        // The rest is for the next pass; or the home holds something else there, and this device's is not in it.
+        ExchangeFaultKind.MORE, ExchangeFaultKind.HEAD_AHEAD, ExchangeFaultKind.CONFLICT, ExchangeFaultKind.RACE -> SyncBearing.LEAVES_OPEN
+        ExchangeFaultKind.UNAUTHORIZED -> SyncBearing.UNAUTHORIZED
+        ExchangeFaultKind.REFUSED -> SyncBearing.REFUSED
+        ExchangeFaultKind.STATUS -> when (val status = fault.status?.toInt() ?: 0) {
+            408, 429 -> SyncBearing.UNAVAILABLE
+            // A home without room said no, and one that fails will answer later.
+            507, in 400..499 -> SyncBearing.REFUSED
+            else -> if (status >= 500) SyncBearing.UNAVAILABLE else SyncBearing.FAILS
+        }
+    }
+}
+
+/** What a fault or an issue says of the sync it came up in. A sync counts only when nothing says otherwise. */
+internal enum class SyncBearing {
+    /** Everything else was exchanged. */
+    NONE,
+    /** What the home has could not be read or trusted, or nothing was sent: no sync, whatever a later pass did. */
+    FAILS,
+    /** Something is left when it stands in the last pass with a home. */
+    LEAVES_OPEN,
+    /** The home said no, and asking again won't change that. */
+    REFUSED,
+    /** The home will answer later. */
+    UNAVAILABLE,
+    /** The home wants a call it accepts. */
+    UNAUTHORIZED,
+}
+
+internal val HomeProblem.bearing: SyncBearing get() = when (this) {
+    is HomeProblem.InsecureEndpoint, is HomeProblem.ResponseTooLarge, is HomeProblem.TooManySteps, is HomeProblem.CallNotBound,
+    is HomeProblem.CallRefused, HomeProblem.StillWaiting -> SyncBearing.FAILS
+    is HomeProblem.TooSlow, HomeProblem.Offline, is HomeProblem.HomeUnavailable -> SyncBearing.UNAVAILABLE
+    is HomeProblem.RemoteCallRefused -> if (retryAfterSeconds == null) SyncBearing.REFUSED else SyncBearing.UNAVAILABLE
+    // The home can't read a change to the library yet; or nobody let this device in yet, and it asks again.
+    is HomeProblem.AuthorityDeferred, HomeProblem.WaitingForApproval -> SyncBearing.LEAVES_OPEN
 }
 
 sealed class HomeSyncState {

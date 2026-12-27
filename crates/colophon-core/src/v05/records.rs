@@ -735,6 +735,8 @@ pub struct RecordAuthority {
     /// Member ID to its index in `state.members()`, the first record for that ID, so that
     /// finding a record's author does not hash every member's key once per record.
     member_index: BTreeMap<String, usize>,
+    /// The state under the laws before an entry that keeps only what they allowed, by its seq.
+    before: BTreeMap<u64, std::sync::OnceLock<Option<Box<State>>>>,
 }
 
 fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
@@ -787,8 +789,36 @@ impl RecordAuthority {
         ))
     }
 
+    /// What the law says of a member's record at its date: the law before entry `seq`, or
+    /// today's. Yes where the law before it could refuse nothing the entry keeps.
+    pub(crate) fn answers_before(&self, seq: Option<u64>, id: &str, ns: &str, need: Access, at_ms: i64) -> Answer {
+        let state = match seq.map(|seq| (seq, self.before.get(&seq))) {
+            None => &self.state,
+            // No entry of this history that keeps anything so.
+            Some((_, None)) => return Answer::No,
+            Some((seq, Some(was))) => match was.get_or_init(|| self.state.as_before(seq).map(Box::new)) {
+                Some(state) => state,
+                None => return Answer::Yes,
+            },
+        };
+        state.member_answers_records_at(id, ns, need, at_ms)
+    }
+
     pub(crate) fn modules(&self) -> &crate::domain::ModuleRegistry {
         &self.modules
+    }
+
+    /// Whether `kind`, or a record it carries, is one that `member` may only suggest
+    /// ([`crate::domain::DomainModule::suggested_only`]). Never in a section with declared kinds: how a suggestion there is read
+    /// and accepted is part of the frozen format. A member that is out is still what it was: its key never comes back.
+    pub(crate) fn only_suggests(&self, namespace: &str, kind: &str, payload: &Value, member: &str) -> bool {
+        if self.kinds(namespace).is_some() || self.modules.module(namespace).is_none() {
+            return false;
+        }
+        let writer = self.member(member).map(|m| super::account::model_kind(&m.request.kind));
+        // Whoever is no member states nothing.
+        let states = |kind: &str| writer.is_none_or(|writer| self.modules.only_suggests(namespace, kind, writer));
+        super::account::carries(&states, kind, payload, 0)
     }
 
     pub(crate) fn live_slot(&self, namespace: &str, kind: &str, payload: &Value) -> Option<String> {
@@ -997,6 +1027,7 @@ impl RecordAuthority {
         for (i, m) in state.members().iter().enumerate() {
             member_index.entry(m.request.member_id()).or_insert(i);
         }
+        let before = state.asks_before().map(|seq| (seq, std::sync::OnceLock::new())).collect();
         Ok(Self {
             modules: Default::default(),
             authority_seq: verdict.branch.len() as u64,
@@ -1014,6 +1045,7 @@ impl RecordAuthority {
             revokes,
             member_links,
             member_index,
+            before,
         })
     }
 
@@ -2034,6 +2066,7 @@ fn judge_candidate(
     // Only the chain of durable records is walked: a live copy is kept by its own digest.
     let interval = match interval {
         Some(Retained::Unavailable) if hd.live.is_some() => Some(Retained::Lost),
+        Some(Retained::MaybeKept) if hd.live.is_some() => None,
         other => other,
     };
     if interval == Some(Retained::Unavailable) {
@@ -2045,9 +2078,13 @@ fn judge_candidate(
     // of law said is kept stays, also where that change left its grant and made it hold
     // nothing: with another holder, out of its reach, or at the level only owners have.
     let state = auth.state();
+    let asks = state.asked_before(member.revoked_seq, interval);
     let allowed = if interval == Some(Retained::Lost) {
         Answer::No
-    } else if member.revoked_seq.is_some() || interval.is_some() {
+    } else if asks.is_some() {
+        // Only a change of law keeps what the law and its rules refused.
+        auth.answers_before(asks, &hd.author, &hd.namespace, needed, hd.created.1)
+    } else if member.revoked_seq.is_some() || interval.is_some_and(|said| said != Retained::MaybeKept) {
         Answer::Yes
     } else {
         state.member_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
@@ -2055,6 +2092,7 @@ fn judge_candidate(
     if allowed != Answer::Yes {
         // A record that turns on a rule this version cannot run is held alone.
         j.outcome = match allowed {
+            _ if interval == Some(Retained::MaybeKept) => Outcome::Held("unavailable"),
             Answer::Unknown => Outcome::NewerFormat,
             _ => Outcome::Refused("notGranted"),
         };
@@ -2263,6 +2301,19 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
             ((id, Some(index)), set)
         }))
         .collect()
+}
+
+/// What a member's removal kept of `namespace`, walked over the headers in `held`, by digest. None when the member was
+/// not removed.
+pub(crate) fn kept_of_section(
+    auth: &RecordAuthority,
+    member: &str,
+    namespace: &str,
+    held: &BTreeMap<String, Walk>,
+) -> Option<KeptSet> {
+    let info = auth.revokes.get(member)?;
+    let heads: Vec<_> = info.heads.iter().filter(|(of, _)| of == namespace).cloned().collect();
+    Some(kept_set(&info.kept, &heads, member, held, auth.state().is_v1()))
 }
 
 /// What a member's removal kept, walked over the records of several copies of the library.
@@ -3370,7 +3421,9 @@ fn fold_proposals(
                 m.record_entry_at(ns, r.authority)
                     .is_some_and(|e| may_resolve(p, e, &m.terms, accept))
             });
-            let settles = may_settle(auth, p, resolver, accept, r.authority, r.owners);
+            // An agent's yes would make its own suggestion a fact, which its word alone never is.
+            let settles = may_settle(auth, p, resolver, accept, r.authority, r.owners)
+                && !(accept && auth.only_suggests(ns, &p.kind, &p.payload, resolver));
             // Its proposer may take it back, which holds until someone who may settles it, either way.
             let takes_back = !settles
                 && !accept
@@ -3656,6 +3709,30 @@ mod cache_tests {
         let prepared = super::super::signature::PreparedKeys::default();
         judge_with_prepared(&auth, &keys, &[held], Some(0), None, &prepared);
         assert_eq!(prepared.len(), 0, "unsigned records need no prepared key");
+    }
+
+    #[test]
+    fn an_entry_that_keeps_nothing_by_an_earlier_law_answers_no() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/0.5/records/proposal-missing/records/authority");
+        let mut entries: Vec<_> = std::fs::read_dir(root)
+            .expect("authority")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        entries.sort();
+        let objects = Objects {
+            entries: entries.iter().map(|p| std::fs::read(p).expect("entry bytes")).collect(),
+            ..Objects::default()
+        };
+        let now = 1_795_132_800_000;
+        let mut auth = RecordAuthority::from_objects(&objects, now).expect("authority");
+        let author = "f17697d3f071101fdd021f98f624dcfb";
+        let ask = |auth: &RecordAuthority, seq| auth.answers_before(seq, author, "notes", Access::Propose, now);
+        assert!(matches!(ask(&auth, None), Answer::Yes), "today's law allows it");
+        let seq = auth.authority_seq();
+        assert!(matches!(ask(&auth, Some(seq)), Answer::No), "no entry keeps anything so");
+        auth.before.insert(seq, std::sync::OnceLock::from(None));
+        assert!(matches!(ask(&auth, Some(seq)), Answer::Yes), "the law before it refused nothing");
     }
 
     #[test]

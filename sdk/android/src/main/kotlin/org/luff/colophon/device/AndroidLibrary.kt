@@ -10,9 +10,11 @@ import android.os.Process
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.luff.colophon.session.DeviceApp
@@ -20,6 +22,7 @@ import com.luff.colophon.session.DeviceLibraryFlow
 import com.luff.colophon.session.Library
 import com.luff.colophon.session.LibraryBackgroundWork
 import com.luff.colophon.session.LibraryScheduler
+import com.luff.colophon.session.WaitingChangeNotices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,9 +38,10 @@ object AndroidLibrary {
     /** This process's scheduler, counting the process's own CPU time: give it to the [DeviceApp] ([AndroidDevice.app] does). */
     fun scheduler() = LibraryScheduler(processCpuNanos = { Process.getElapsedCpuTime() * 1_000_000 })
 
-    fun start(application: Application, app: DeviceApp, flow: DeviceLibraryFlow): Library {
+    /** [notices]: tells the person of changes that wait and were not made in this app ([WaitingChangeNotifications]); see [refreshRegularly]. */
+    fun start(application: Application, app: DeviceApp, flow: DeviceLibraryFlow, notices: WaitingChangeNotices? = null): Library {
         val library = Library(app, flow, CoroutineScope(SupervisorJob() + Dispatchers.Default),
-            socket = AndroidHosts.socketFactory(), clock = AndroidHosts.clock, work = LibraryWork(application))
+            socket = AndroidHosts.socketFactory(), clock = AndroidHosts.clock, work = LibraryWork(application), notices = notices)
         // No screen yet: a widget, a share or a job may have started the process.
         library.background()
         application.registerActivityLifecycleCallbacks(OnScreen(library))
@@ -46,6 +50,18 @@ object AndroidLibrary {
         })
         return library
     }
+
+    /**
+     * Has the system sync the library about every [hours] while the app is not running, when there is a network: how a
+     * change that waits is found and told of without a push. Call it at every launch; null stops it.
+     */
+    fun refreshRegularly(context: Context, hours: Long?) {
+        val work = WorkManager.getInstance(context)
+        if (hours == null) { work.cancelUniqueWork(REGULAR); return }
+        work.enqueueUniquePeriodicWork(REGULAR, ExistingPeriodicWorkPolicy.UPDATE, PeriodicWorkRequestBuilder<LibraryRefreshWorker>(hours, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+    }
+    private const val REGULAR = "org.luff.colophon.library.regular"
 
     private class OnScreen(private val library: Library) : Application.ActivityLifecycleCallbacks {
         private var started = 0

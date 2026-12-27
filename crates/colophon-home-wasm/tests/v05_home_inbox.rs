@@ -1,7 +1,8 @@
 //! The inbox of join requests, through the home module as the relay drives it: a device posts
 //! its own signed request openly and reads only its own answer; the waiting requests are listed,
 //! and declined, only by the library's own keys and devices, each by its own key; a "Don't
-//! Allow" reaches the asking device and survives the same request sent again.
+//! Allow" reaches the asking device and survives the same request sent again. Who follows the
+//! library (`v05::readers`) is noted from the same calls and listed to the same keys and devices.
 #![allow(clippy::unwrap_used, dead_code)]
 #[path = "../../colophon-core/tests/v05_engine_support/mod.rs"]
 mod support;
@@ -79,14 +80,19 @@ impl Library {
     }
     /// The module's `access` decision for `method path` with a call by `kind:id` (or none).
     fn access(&self, method: &str, rest: Option<&str>, signer: Option<(&str, &str)>) -> Value {
-        let path = match rest { Some(r) => format!("/requests/{r}"), None => "/requests".into() };
+        self.access_to("requests", method, rest, signer, None)
+    }
+    fn access_to(
+        &self, section: &str, method: &str, rest: Option<&str>, signer: Option<(&str, &str)>, reads: Option<&str>,
+    ) -> Value {
+        let path = match rest { Some(r) => format!("/{section}/{r}"), None => format!("/{section}") };
         let credential = signer.map(|(kind, id)| {
             let args = home_call_args(method, &path, &digest(b""));
             json!(b(&call_as(&self.f.host, &self.f.account, kind, id, BASE_A, READ, args, NOW, fresh_request_id())))
         });
         call(json!({"op": "access", "state": self.state, "now": NOW, "base": BASE_A, "method": method,
-                    "section": "requests", "rest": rest, "path": path, "bodySha256": digest(b""),
-                    "call": credential}))
+                    "section": section, "rest": rest, "path": path, "bodySha256": digest(b""),
+                    "call": credential, "reads": reads}))
     }
     fn asking(&mut self, n: u8, created: i64) -> (String, Vec<u8>) {
         let id = self.f.host.identity(n);
@@ -126,6 +132,21 @@ fn a_device_posts_its_request_and_only_the_librarys_keys_and_devices_list_it() {
 }
 
 #[test]
+fn what_the_asking_app_says_it_reads_is_listed_beside_its_request() {
+    let mut l = library();
+    let (_, raw) = l.asking(66, NOW - 1_000);
+    let mut said = |reads: Option<&str>| {
+        l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&raw), "reads": reads}));
+        l.inbox(json!({"action": "list", "now": NOW}))["requests"][0]["reads"].clone()
+    };
+    for silent in [None, Some("junk")] {
+        assert_eq!(said(silent), Value::Null, "{silent:?}");
+    }
+    // The app was updated and asks again with the request it had.
+    assert_eq!(said(Some("3; Notes/2.0")), 3);
+}
+
+#[test]
 fn dont_allow_reaches_the_asking_device_and_is_not_undone_by_a_replay() {
     let mut l = library();
     let (id, raw) = l.asking(61, NOW - 1_000);
@@ -147,20 +168,27 @@ fn dont_allow_reaches_the_asking_device_and_is_not_undone_by_a_replay() {
 }
 
 #[test]
-fn the_inbox_refuses_another_librarys_request_and_an_app_request() {
+fn the_inbox_takes_an_app_request_and_refuses_another_librarys_and_an_agents() {
     let mut l = library();
     let other = create_with(&["listening.podcasts", NS], "members", 1);
     assert_ne!(other.account.id(), l.f.account.id());
     let mut host = std::mem::replace(&mut l.f.host, Host::new());
     let id = host.identity(62);
     let foreign = request_for(&other, &host, &id, "iPhone", "device", terms_for(&[(NS, "write")]), NOW).raw;
-    let app = request_for(&l.f, &host, &id, "Agent", "agent", terms_for(&[(NS, "read")]), NOW).raw;
+    let agent = request_for(&l.f, &host, &id, "Agent", "agent", terms_for(&[(NS, "read")]), NOW).raw;
+    let app = request_for(&l.f, &host, &id, "Notes on the web", "app", terms_for(&[(NS, "write")]), NOW).raw;
     l.f.host = host;
     let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&foreign)}));
     assert_eq!((r["status"].clone(), r["result"].clone()), (json!(403), json!("otherLibrary")));
-    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&app)}));
+    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&agent)}));
     assert_eq!(r["result"], "notADevice");
     assert!(l.inbox.is_none());
+    // A browser asks as an app: its request waits, is listed, and hears a decline.
+    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&app)}));
+    assert_eq!(r["status"]["endsMs"], NOW + 7 * 24 * HOUR);
+    assert_eq!(l.inbox(json!({"action": "list", "now": NOW}))["requests"][0]["id"], json!(id));
+    l.inbox(json!({"action": "decline", "now": NOW + 5, "id": id}));
+    assert_eq!(l.inbox(json!({"action": "status", "now": NOW + 6, "id": id}))["status"]["state"], "declined");
 }
 
 #[test]
@@ -190,4 +218,56 @@ fn meetings_go_through_the_module() {
     assert!(read.get("meetings").is_none());
     let missing = call(json!({"op": "meeting", "action": "read", "now": NOW, "id": "0".repeat(64), "meetings": meetings}));
     assert_eq!(missing["status"], 404);
+}
+
+#[test]
+fn who_follows_is_listed_to_the_librarys_keys_and_devices_only() {
+    let l = library();
+    let list = |signer| l.access_to("readers", "GET", None, signer, None);
+    assert_eq!(list(None)["status"], 401);
+    assert_eq!(list(Some(("controller", l.f.d.as_str())))["allowed"], true);
+    assert_eq!(list(Some(("member", l.device.as_str())))["allowed"], true);
+    assert_eq!(list(Some(("member", l.app.as_str())))["result"], "refused:outOfScope");
+    assert_eq!(list(Some(("member", l.stranger.as_str())))["allowed"], false);
+    let post = l.access_to("readers", "POST", None, Some(("member", &l.device)), None);
+    assert_eq!((&post["allowed"], &post["status"]), (&json!(false), &json!(405)));
+}
+
+#[test]
+fn a_signed_call_says_how_far_its_signer_has_read_and_the_host_keeps_its_last_word() {
+    let l = library();
+    assert_eq!(call(json!({"op": "limits"}))["reads"], colophon_core::v05::readers::READS);
+    let device = Some(("member", l.device.as_str()));
+    let says = |reads| l.access_to("changes", "GET", None, device, reads);
+    let named = says(Some("2; Notes/1.2"));
+    let head = l.f.account.head().0;
+    assert_eq!((&named["allowed"], &named["head"]), (&json!(true), &json!(head)));
+    let row = json!({"signer": format!("member:{}", l.device), "app": "Notes", "version": "1.2",
+                     "reads": 2, "seq": head, "at": NOW});
+    assert_eq!(named["reader"], row);
+    // A build that doesn't say, and one that says something unreadable, are noted without a name.
+    for silent in [None, Some("x; Notes/1.2")] {
+        let reader = &says(silent)["reader"];
+        assert_eq!((&reader["reads"], &reader["app"]), (&json!(0), &json!("")), "{silent:?}");
+    }
+    // Refused or unsigned, nobody is noted.
+    assert_eq!(l.access_to("changes", "GET", None, None, Some("1")).get("reader"), None);
+    let stranger = Some(("member", l.stranger.as_str()));
+    assert_eq!(l.access_to("changes", "GET", None, stranger, Some("1")).get("reader"), None);
+
+    let note = |kept: &Value, reader: &Value, head: u64| {
+        call(json!({"op": "note_reader", "readers": kept, "reader": reader, "head": head}))["readers"].clone()
+    };
+    let kept = note(&Value::Null, &row, head);
+    assert_eq!(kept, json!([row]));
+    // The library moves on; the same app under the same key calls from the same place again.
+    let mut later = row.clone();
+    later["at"] = json!(NOW + 1_000);
+    let kept = note(&kept, &later, head + 1);
+    later["behindSince"] = json!(NOW + 1_000);
+    assert_eq!(kept, json!([later]));
+    // Another app under that key is a row of its own.
+    assert_eq!(note(&kept, &says(None)["reader"], head).as_array().unwrap().len(), 2);
+    // Rows the host can't read back start the list again rather than fail the call.
+    assert_eq!(note(&json!("junk"), &row, head), json!([row]));
 }

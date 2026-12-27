@@ -19,6 +19,7 @@ use super::paths::{self, Kind};
 use super::{Engine, RecordSource};
 use crate::blobs::{BlobManifest, BlobRead, BlobVerifier, BlobWriter};
 use crate::model::{Denial, Outcome};
+use crate::v05::account::{refusal, Unsent, UnsentChanges, UnsentStep};
 use crate::v05::{malformed, require, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -136,6 +137,53 @@ impl<S: RecordSource> Engine<S> {
         verifier
             .finish(&manifest.descriptor)
             .map_err(|error| malformed(error.to_string()))
+    }
+
+    /// What an earlier key of this device wrote and the library never took ([`UnsentChanges`]). Only after a pass in
+    /// which a home gave everything it holds: a record that only didn't arrive yet looks the same. `apart_files`: the
+    /// paths of the file chunks held in the folder the records of `of.apart` are from.
+    pub fn unsent_changes(&self, of: Unsent<'_>, apart_files: &BTreeSet<String>) -> Result<UnsentChanges> {
+        self.check_ready()?;
+        self.account.unsent_changes(of, &|_, manifest| {
+            for chunk in manifest.chunks.iter().filter(|chunk| !apart_files.contains(&chunk.path)) {
+                let read = self.source.read_blob(&chunk.path);
+                if !matches!(read.map_err(|e| crate::v05::Failure::Unavailable(e.0))?, BlobRead::Available(_)) {
+                    return Ok(Some(refusal("fileMissing", chunk.path.clone())));
+                }
+            }
+            Ok(None)
+        }, &|path| self.exchange.at_a_home(path))
+    }
+
+    /// Write again the oldest of `picked` that is left and still fits. Only when the person asks: `picked` has the ID
+    /// of each change they picked, with the mark of what they were shown it goes over
+    /// ([`crate::v05::account::NewerWrite::mark`]). Call it again after each, with the new ID noted, until there is no next. The chunks of a picked file from another folder
+    /// are copied to this one first.
+    pub fn begin_unsent(
+        &self,
+        of: Unsent<'_>,
+        picked: &BTreeMap<String, Option<String>>,
+        seed: [u8; 32],
+    ) -> Result<UnsentStep> {
+        self.check_ready()?;
+        let whole = |namespace: &str, manifest: &BlobManifest| match self.check_import_blob(namespace, manifest) {
+            Ok(()) => Ok(None),
+            Err(crate::v05::Failure::Unavailable(why) | crate::v05::Failure::Malformed(why)) => {
+                Ok(Some(refusal("fileMissing", why)))
+            }
+            Err(other) => Err(other),
+        };
+        self.account.begin_unsent(of, &whole, &|path| self.exchange.at_a_home(path), picked, seed)
+    }
+
+    /// Which of `picked` [`Self::begin_unsent`] passes over as things stand, and why. Asked after the last one was written.
+    pub fn unsent_refused(
+        &self,
+        of: Unsent<'_>,
+        picked: &BTreeMap<String, Option<String>>,
+    ) -> Result<Vec<(String, crate::v05::account::UnsentRefusal)>> {
+        // What is prepared on the way is dropped here, unsigned.
+        Ok(self.begin_unsent(of, picked, [0; 32])?.refused)
     }
 
     /// The signed manifest, through the same current grant check as every namespace query.

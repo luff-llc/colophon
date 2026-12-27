@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The checkpoint format.
-pub const FORMAT: u32 = 8;
+pub const FORMAT: u32 = 9;
 
 /// One path the engine had read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

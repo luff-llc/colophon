@@ -157,9 +157,11 @@ import Testing
     }
 
     @Test func theAgentsRulesAnswerInJSON() throws {
-        let change = #"{"change":{"kind":"plant","id":"p1","set":{"watered":true},"was":{"watered":false}},"now":{"watered":true}}"#
+        let change = #"{"change":{"kind":"plant","id":"p1","set":{"watered":true},"was":{"watered":false}},"now":{"watered":true},"kinds":[{"name":"plant","version":2,"merge":"fields","fields":{"name":{"type":"string","max":200},"removed":{"type":"boolean"},"watered":{"type":"boolean"}},"required":["name"],"maxBytes":4096}]}"#
         let undo = try JSONSerialization.jsonObject(with: Data(agentRule(name: "undo", inputJson: change).utf8)) as? NSDictionary
         #expect(undo == ["id": "p1", "watered": false] as NSDictionary)
+        // Without the app's kinds nobody can say whether there is a way back.
+        #expect(throws: (any Error).self) { try agentRule(name: "undo", inputJson: #"{"change":{},"now":{}}"#) }
         #expect(throws: (any Error).self) { try agentRule(name: "sudo", inputJson: "{}") }
     }
 

@@ -14,7 +14,7 @@ use crate::law::{publish_law, sync_writer, Done};
 use crate::state::MemberFile;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use colophon_core::v05::account::{Account, LawChange, LawEvidence};
+use colophon_core::v05::account::{Account, ControllerInfo, LawChange, LawEvidence};
 use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::member_link::MemberLink;
 use colophon_core::v05::records::HeldRecord;
@@ -121,7 +121,7 @@ pub fn ask_kinds(s: &Session, act: &str, args: &Value) -> CliResult<CliError> {
     let action = account.begin_module_kinds(args, &[me, other.clone()], fresh()?)?;
     let action = action.ok_or_else(|| CliError::local("the module's kinds are in place already"))?;
     let step = action.steps().first().ok_or_else(|| CliError::local("the change asks this key for no signature"))?;
-    let (body, signature) = (STANDARD.encode(step.body()), STANDARD.encode(s.sign_raw(step.body())));
+    let (body, signature) = (STANDARD.encode(step.body()), STANDARD.encode(s.sign_raw(step.body())?));
     let mut change = kinds_change(step.body())?;
     change["head"] = json!(account.head().1);
     let ask = line(&json!({"cosign": 1, "kinds": body, "signature": signature}));
@@ -177,6 +177,9 @@ fn answer_kinds(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool)
     if first == me {
         return Err(usage("this key signed that change already: another owner signs it"));
     }
+    if dry {
+        look_newer(s, head["seq"].as_u64().and_then(|seq| seq.checked_sub(1)))?;
+    }
     let account = s.engine.account();
     account.begin_kinds_from(&body, &signature(&v["signature"])?, &[first.clone(), me.clone()])?;
     let by = labels(account, &[first]).remove(0);
@@ -186,7 +189,7 @@ fn answer_kinds(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool)
     }
     in_time(env, &kinds_change(&body)?)?;
     crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;
-    let reply = line(&json!({"cosigned": 1, "id": digest(&v["kinds"]), "signer": me, "body": STANDARD.encode(s.sign_raw(&body))}));
+    let reply = line(&json!({"cosigned": 1, "id": digest(&v["kinds"]), "signer": me, "body": STANDARD.encode(s.sign_raw(&body)?)}));
     let text = format!("Signed. Give this answer to \"{by}\", who completes it:\n\n  colophon cosign {reply}");
     Ok(ok(json!({"ok": true, "answer": reply, "by": by, "shows": shows}), text))
 }
@@ -411,6 +414,17 @@ fn signature(v: &Value) -> CliResult<Vec<u8>> {
         .ok_or_else(|| usage("that line has no whole signature: copy it again"))
 }
 
+/// A dry run doesn't sync, so the change may go on from the entry `on` that this computer has not seen yet.
+fn look_newer(s: &Session, on: Option<u64>) -> CliResult<()> {
+    if on.is_some_and(|on| on > s.engine.account().head().0) {
+        return Err(CliError::refused(
+            "preview",
+            "that change goes on from a newer copy of the library than this computer has: run `colophon sync`, then look again",
+        ));
+    }
+    Ok(())
+}
+
 /// How old a change may be when it is signed: a home refuses an entry dated five minutes back, and it has to get there.
 const IN_TIME_MS: i64 = 5 * 60_000 - 10_000;
 
@@ -428,6 +442,9 @@ fn in_time(env: &Env, change: &Value) -> CliResult<()> {
 
 /// The other owner's half: read the change here, show it, and sign it.
 fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
+    if dry {
+        look_newer(s, v["change"]["seq"].as_u64())?;
+    }
     let account = s.engine.account();
     let evidence = account.law_change_from(&v["change"], s.id())?;
     if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
@@ -441,12 +458,18 @@ fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> Cl
         in_time(env, &v["change"])?;
     }
     // The first signature is checked before the change is shown as theirs.
-    let mine = s.sign_raw(&evidence.statement_bytes());
-    let action = account.begin_law(evidence, vec![raw(&signature(&v["signature"])?), raw(&mine)])?;
+    let first = raw(&signature(&v["signature"])?);
+    account.check_law_signature(&evidence, &evidence.signers()[0], &first)?;
     env.say(&format!("\"{by}\" asks you to sign this change:\n{text}"));
+    let (behind, left) = s.engine.law_leaves_behind(&evidence)?;
+    crate::behind::homes_read(&behind)?;
     if dry {
+        crate::behind::show(&left);
         return Ok(ok(json!({"ok": true, "dryRun": true, "by": by, "shows": shows}), "Nothing signed.".into()));
     }
+    crate::behind::settle(&left)?;
+    let mine = s.sign_raw(&evidence.statement_bytes())?;
+    let action = account.begin_law(evidence, vec![first, raw(&mine)])?;
     crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;
     in_time(env, &v["change"])?;
     let body = action
@@ -454,6 +477,7 @@ fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> Cl
         .iter()
         .find(|step| step.signer() == s.id())
         .map(|step| s.sign_raw(step.body()))
+        .transpose()?
         .ok_or_else(|| CliError::local("the change asks this key for no signature"))?;
     let reply = line(&json!({
         "cosigned": 1, "id": digest(&v["change"]), "signer": s.id(),
@@ -531,6 +555,7 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     account.keeps_what_it_lists(&evidence).map_err(|e| {
         CliError::from(e).with_detail(|d| format!("{d}. Or complete it as it is, without that, with {LATE}"))
     })?;
+    let brought = evidence.new_keys()?;
     let mut done = Done { ends: account.law_change_ends_reading(&evidence), ..Done::default() };
     let action = account.begin_law(evidence, vec![raw(&signature(&row["signature"])?), raw(&signature(&v["statement"])?)])?;
     s.install_law(env, action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;
@@ -549,10 +574,7 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
         .account()
         .controllers()
         .into_iter()
-        .filter(|k| {
-            let added = |d: &Value| d["label"] == json!(k.label) && d["roles"].as_array().is_some_and(|r| r.contains(&json!("control")));
-            !k.has_slot && k.form == "raw" && row["change"]["keys"].as_array().into_iter().flatten().any(added)
-        })
+        .filter(|k| needs_way_in(k, &brought))
         .collect();
     for k in waiting {
         crate::owner::give_key_slot(env, s, &me, &k.id, &k.label)?;
@@ -563,10 +585,42 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     ))
 }
 
+/// Whether `k` is an owner's key that a change `brought` and that can't open the library yet. By the key itself: two
+/// may have names that are shown the same.
+fn needs_way_in(k: &ControllerInfo, brought: &[(String, String)]) -> bool {
+    !k.has_slot && k.form == "raw" && k.roles.iter().any(|r| r == "control") && brought.iter().any(|(id, _)| *id == k.id)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_key_a_change_brought_gets_a_way_in() {
+        // The base point of the curve; any point does.
+        let point = STANDARD.decode("BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=").unwrap();
+        let key = |id: &str, roles: &[&str], has_slot| ControllerInfo {
+            id: id.into(),
+            key: colophon_core::v05::descriptor::KeyDescriptor::new_raw(point.clone(), None).unwrap(),
+            label: "My tablet".into(),
+            roles: roles.iter().map(|r| r.to_string()).collect(),
+            form: "raw".into(),
+            verification: false,
+            holder: None,
+            has_slot,
+            provisional: false,
+            suspended: false,
+            added_seq: 2,
+            added_by: vec![],
+        };
+        // Signed as "My\u{202e}tablet", and shown as the name another key without a way in has.
+        let brought = [("new".to_owned(), "My\u{202e}tablet".to_owned())];
+        assert!(needs_way_in(&key("new", &["approve", "control"], false), &brought));
+        assert!(!needs_way_in(&key("another", &["approve", "control"], false), &brought));
+        assert!(!needs_way_in(&key("new", &["approve"], false), &brought));
+        assert!(!needs_way_in(&key("new", &["approve", "control"], true), &brought));
+    }
 
     /// The engine for rules makes every map in a build keep its order, and the other owner's
     /// computer may have been built without it.

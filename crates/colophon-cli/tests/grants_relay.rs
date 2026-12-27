@@ -3,6 +3,7 @@
 //! - A key that may only let others in to staging for a week does that and no more: an agent it
 //!   let in deploys to staging, production refuses the agent, and the key can hand out neither
 //!   production nor longer access. A helper gets a session from the agent and loses it.
+//! - A key that only signs, by a touch, signs what it was given and nothing else, until it ends.
 //! - A person's library has two computers, each with its own key: each changes it alone.
 //! - Two owners decide together: neither lets anyone in alone, both read, write and end access.
 //!
@@ -18,11 +19,16 @@
 mod relay_support;
 use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
+use colophon_cli::touch::{Kind, Touch};
 use colophon_cli::transport::{HttpRequest, Transport};
 use colophon_core::v05::engine::exchange::{Method, Response};
+use colophon_core::keys::testing::SyntheticAuthenticator;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -142,7 +148,8 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     assert!(given["granted"]["records"].is_null(), "{given}");
     assert_eq!(given["asked"]["records"][0]["namespace"], "notes", "{given}");
     assert_eq!(given["notGiven"].as_array().unwrap().len(), 1, "{given}");
-    assert_eq!(run(&greedy, p, &["read", "notes"])["reason"], "notGranted");
+    let shut = try_run(&greedy, p, &["read", "notes"]).unwrap_err();
+    assert_eq!((shut.reason(), shut.exit_code()), ("notGranted", 2), "{shut}");
     // The lead, who opens none of the library, can now give the service such a request asks for.
     let given = give(&both("Greedy too", &tmp.join("a6")), &staging).unwrap();
     assert!(given["granted"]["records"].is_null(), "{given}");
@@ -230,6 +237,209 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     assert!(try_run(&agent, p, &sign).is_err(), "the agent the lead let in is out");
 }
 
+/// Security keys and Touch ID keys at hand, by their credential, each a published scalar.
+#[derive(Clone, Default)]
+struct Hands(std::rc::Rc<std::cell::RefCell<HandsState>>);
+#[derive(Default)]
+struct HandsState {
+    keys: Vec<(Kind, u8)>,
+    made: u8,
+    /// Whether a key signs without being touched, as one with a changed program could.
+    untouched: bool,
+    reasons: Vec<String>,
+}
+impl Touch for Hands {
+    fn find(&mut self, kind: Kind, credentials: &[Vec<u8>]) -> CliResult<Option<usize>> {
+        let hands = self.0.borrow();
+        Ok(credentials.iter().position(|c| hands.keys.iter().any(|(k, id)| *k == kind && c == &[*id])))
+    }
+    fn create(&mut self, kind: Kind) -> CliResult<(Vec<u8>, Vec<u8>)> {
+        let mut hands = self.0.borrow_mut();
+        hands.made += 1;
+        let id = 40 + hands.made;
+        hands.keys.push((kind, id));
+        let key = p256::ecdsa::SigningKey::from_slice(&[id; 32]).unwrap();
+        Ok((vec![id], key.verifying_key().to_encoded_point(false).as_bytes().to_vec()))
+    }
+    fn assert(&mut self, kind: Kind, credential: &[u8], client_data: &[u8], reason: &str) -> CliResult<(Vec<u8>, Vec<u8>)> {
+        let mut hands = self.0.borrow_mut();
+        hands.reasons.push(reason.to_owned());
+        let flags = match (hands.untouched, kind) { (true, _) => 0, (_, Kind::TouchId) => 5, (_, Kind::SecurityKey) => 1 };
+        let mut data = Sha256::digest(kind.rp()).to_vec();
+        data.extend([flags, 0, 0, 0, 0]);
+        let signed = SyntheticAuthenticator::from_scalar(&[credential[0]; 32]).unwrap()
+            .sign_bytes(data, client_data.to_vec(), false).unwrap();
+        Ok((signed.assertion.authenticator_data, signed.signature))
+    }
+}
+
+/// Production takes only what a person touched a key for: Touch ID or a security key, given that
+/// one purpose, until a date. The key does nothing else for the library.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_key_that_is_touched_signs_for_production_and_nothing_else() {
+    let (relay, tmp, account) = library("touch");
+    let p = relay.port;
+    let (owner, agent, gate) = (tmp.join("owner"), tmp.join("agent"), tmp.join("gate"));
+    let address = format!("{account} {ORIGIN}");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let hands = Hands::default();
+    let try_touch = |root: &Path, argv: &[&str]| {
+        let mut env = env(root, p);
+        env.touch = Box::new(hands.clone());
+        colophon_cli::commands::run(&mut env, &args::parse(&strs(argv))?).map(|r| r.value)
+    };
+    let touch = |root: &Path, argv: &[&str]| try_touch(root, argv).unwrap_or_else(|e| panic!("{argv:?}: {e:?}"));
+    let no = |root: &Path, argv: &[&str]| match try_touch(root, argv) {
+        Ok(v) => panic!("{argv:?} was let through: {v}"),
+        Err(e) => format!("{}: {}", e.reason(), e.detail()),
+    };
+    // The agent runs on the computer with the key; the gate is a server the owner let in.
+    for (root, label, role) in [(&agent, "Agent", "agent"), (&gate, "Gate", "server")] {
+        let asked = run(root, p, &["request", "--account", &account, "--home", &home, "--label", label, "--role", role, "--read", "notes"]);
+        run(&owner, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    }
+    let sign = |purpose: &'static str| ["sign", "--touch", "--audience", PRODUCTION, "--purpose", purpose, "--args", r#"{"commit":"abc123"}"#];
+    let check = |call: &Value, purpose: &str, more: &[&str]| {
+        try_touch(&gate, &[&["check", call["call"].as_str().unwrap(), "--audience", PRODUCTION, "--purpose", purpose][..], more].concat())
+    };
+    assert!(no(&agent, &sign("production.deploy")).contains("keys request"));
+
+    // Making a key gives it nothing, and it is not added without saying what for and how long.
+    let ask = |kind: &str, label: &str| touch(&tmp.join("nowhere"), &["keys", "request", &address, "--label", label, "--touch", kind]);
+    let finger = ask("touch-id", "Mac");
+    let line = finger["request"].as_str().unwrap();
+    assert!(!tmp.join("nowhere").exists(), "nothing is kept");
+    assert!(no(&owner, &["keys", "add", line, "--yes"]).contains("--signs"));
+    assert!(no(&owner, &["keys", "add", line, "--signs", "production.deploy", "--yes"]).contains("--expires"));
+    for (more, why) in [(&["--unlimited"][..], "no other limits"), (&["--longest", "1d"], "no other limits")] {
+        assert!(no(&owner, &[&["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--yes"][..], more].concat()).contains(why));
+    }
+    // Nor for anything the library itself is changed by.
+    for act in ["member.add", "law.amend", "write:notes", "*", "access.set"] {
+        let said = no(&owner, &["keys", "add", line, "--signs", act, "--expires", "7d", "--yes"]);
+        assert!(said.contains("only signs"), "{act}: {said}");
+    }
+    let plain = run(&tmp.join("plain"), p, &["keys", "request", &address, "--label", "Plain", "--approver"]);
+    assert!(no(&owner, &["keys", "add", plain["request"].as_str().unwrap(), "--signs", "production.deploy", "--expires", "7d", "--yes"]).contains("--touch"));
+
+    let give = |line: &str, purposes: &str, expires: &str| {
+        touch(&owner, &["keys", "add", line, "--signs", purposes, "--expires", expires, "--yes"])
+    };
+    touch(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--check", finger["check"].as_str().unwrap(), "--dry-run"]);
+    assert!(no(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--check", "2222 2222 2222", "--dry-run"]).starts_with("checkDiffers"));
+    // Without its proof, nothing shows that a key was held where it was asked for.
+    let bare = {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let mut asked: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(line).unwrap()).unwrap();
+        asked.as_object_mut().unwrap().remove("proof").unwrap();
+        URL_SAFE_NO_PAD.encode(asked.to_string())
+    };
+    let said = no(&owner, &["keys", "add", &bare, "--signs", "production.deploy", "--expires", "7d", "--yes"]);
+    assert!(said.starts_with("notGranted") && said.contains("no proof"), "{said}");
+    assert_eq!(touch(&owner, &["keys"])["keys"].as_array().unwrap().len(), 1, "a preview adds nothing");
+    assert_eq!(give(line, "production.deploy", "7d")["signer"], true);
+    let listed = touch(&owner, &["keys"]);
+    let row = listed["keys"].as_array().unwrap().iter().find(|k| k["label"] == "Mac").unwrap().clone();
+    assert_eq!((&row["signer"], &row["changesKeys"], &row["signs"][0]), (&true.into(), &false.into(), &"production.deploy".into()));
+
+    // The agent asks; the person sees what for, and touches. The gate takes it once.
+    let call = touch(&agent, &sign("production.deploy"));
+    let reason = hands.0.borrow().reasons.last().unwrap().clone();
+    assert!(reason.contains("production.deploy") && reason.contains(PRODUCTION) && reason.contains("abc123"), "{reason}");
+    let yes = check(&call, "production.deploy", &["--touch"]).unwrap();
+    assert_eq!((&yes["touch"], &yes["verified"], &yes["label"], &yes["args"]["commit"]),
+        (&true.into(), &true.into(), &"Mac".into(), &"abc123".into()));
+    assert_eq!(check(&call, "production.deploy", &["--touch"]).unwrap_err().reason(), "replay");
+    // It signs for nothing else, here or at the gate.
+    assert!(no(&agent, &sign("staging.deploy")).starts_with("notGranted"));
+    let call = touch(&agent, &sign("production.deploy"));
+    assert!(check(&call, "staging.deploy", &[]).is_err());
+
+    // What the gate itself refuses, whoever made it: the same call signed again by the same key, saying otherwise about
+    // the touch. A security key can be asked to sign without one, and a program could then send that.
+    let good = touch(&agent, &sign("production.deploy"));
+    let again = |flags: u8, rp: &str, client: &dyn Fn(&mut Value)| {
+        use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+        use base64::Engine as _;
+        let mut call: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(good["call"].as_str().unwrap()).unwrap()).unwrap();
+        let part = |name: &str| STANDARD.decode(call["assertion"][name].as_str().unwrap()).unwrap();
+        let (mut data, mut said) = (part("authenticatorData"), serde_json::from_slice::<Value>(&part("clientData")).unwrap());
+        data[..32].copy_from_slice(&Sha256::digest(rp));
+        data[32] = flags;
+        client(&mut said);
+        let signed = SyntheticAuthenticator::from_scalar(&[41; 32]).unwrap()
+            .sign_bytes(data, colophon_core::records::canonical(&said).unwrap(), false).unwrap();
+        call["signature"] = STANDARD.encode(signed.signature).into();
+        call["assertion"]["authenticatorData"] = STANDARD.encode(signed.assertion.authenticator_data).into();
+        call["assertion"]["clientData"] = STANDARD.encode(signed.assertion.client_data).into();
+        let line = URL_SAFE_NO_PAD.encode(colophon_core::records::canonical(&call).unwrap());
+        check(&serde_json::json!({"call": line}), "production.deploy", &["--touch"])
+    };
+    let (mac, usb) = (Kind::TouchId.rp(), Kind::SecurityKey.rp());
+    let as_said = |_: &mut Value| {};
+    let refusals = [
+        ("nobody touched it", "UserPresence", again(0x00, mac, &as_said)),
+        ("a finger checked, and no touch", "UserPresence", again(0x04, mac, &as_said)),
+        ("touched, and no finger checked", "UserVerification", again(0x01, mac, &as_said)),
+        ("made for another name", "RelyingParty", again(0x05, usb, &as_said)),
+        ("from a web page", "Origin", again(0x05, mac, &|c| c["origin"] = "https://deploy.example".into())),
+        ("a registration", "Type", again(0x05, mac, &|c| c["type"] = "webauthn.create".into())),
+        ("for another call", "Challenge", again(0x05, mac, &|c| c["challenge"] = "AAAA".into())),
+    ];
+    for (what, reason, said) in refusals {
+        let why = said.expect_err(what);
+        assert_eq!(why.reason(), "badSignature", "{what}");
+        assert!(format!("{why:?}").contains(&format!("check failed: {reason}\"")), "{what}: {why:?}");
+    }
+    // Only the keys the gate names, when it names any, and a call it refused is not used up.
+    let id = row["key"].as_str().unwrap();
+    let other = "0".repeat(32);
+    let by = |key: &str| check(&good, "production.deploy", &["--touch", "--key", key]);
+    assert_eq!(by(&other).unwrap_err().reason(), "otherKey");
+    // Signed again without a lie it is taken, so each lie above was why; and that was the one time for this call.
+    assert_eq!(again(0x05, mac, &as_said).unwrap()["id"], id);
+    assert_eq!(by(&format!("{other},{id}")).unwrap_err().reason(), "replay");
+    let named = check(&touch(&agent, &sign("production.deploy")), "production.deploy", &["--touch", "--key", &format!("{other},{id}")]);
+    assert_eq!(named.unwrap()["id"], id);
+
+    // A key that signs without a touch signs nothing.
+    hands.0.borrow_mut().untouched = true;
+    assert!(try_touch(&agent, &sign("production.deploy")).is_err());
+    hands.0.borrow_mut().untouched = false;
+    // An agent given the purpose signs with nobody there: a gate that wants a touch refuses that, and does not use it up.
+    let robot = tmp.join("robot");
+    let asked = run(&robot, p, &["request", "--account", &account, "--home", &home, "--label", "Robot",
+        "--service", PRODUCTION, "--purposes", "production.deploy"]);
+    run(&owner, p, &["approve", asked["request"].as_str().unwrap(), "--service", PRODUCTION, "--purposes", "production.deploy", "--yes"]);
+    let raw = touch(&robot, &["sign", "--audience", PRODUCTION, "--purpose", "production.deploy"]);
+    assert_eq!(check(&raw, "production.deploy", &["--touch"]).unwrap_err().reason(), "notTouched");
+    assert_eq!(check(&raw, "production.deploy", &[]).unwrap()["touch"], false);
+
+    // A security key beside it: a touch, and it says that nobody checked whose.
+    let usb = ask("security-key", "Blue");
+    give(usb["request"].as_str().unwrap(), "production.deploy,staging.deploy", "30d");
+    hands.0.borrow_mut().keys.retain(|(kind, _)| *kind == Kind::SecurityKey);
+    let call = touch(&agent, &sign("production.deploy"));
+    let yes = check(&call, "production.deploy", &["--touch"]).unwrap();
+    assert_eq!((&yes["touch"], &yes["verified"], &yes["label"]), (&true.into(), &false.into(), &"Blue".into()));
+    // Its purposes are replaced, not added to.
+    give(usb["request"].as_str().unwrap(), "staging.deploy", "30d");
+    assert!(no(&agent, &sign("production.deploy")).starts_with("noKeyHere"), "only the Mac may, and it isn't here");
+    touch(&agent, &sign("staging.deploy"));
+
+    // Taken away, a call it signed a moment ago is refused. Added again, it signs again, until it ends.
+    let last = touch(&agent, &sign("staging.deploy"));
+    assert_eq!(touch(&owner, &["keys", "remove", "Blue", "--yes"])["removed"], true);
+    assert!(check(&last, "staging.deploy", &["--touch"]).is_err());
+    assert!(no(&agent, &sign("staging.deploy")).starts_with("notGranted"));
+    give(usb["request"].as_str().unwrap(), "staging.deploy", "30d");
+    touch(&agent, &sign("staging.deploy"));
+    give(usb["request"].as_str().unwrap(), "staging.deploy", "10s");
+    std::thread::sleep(std::time::Duration::from_secs(11));
+    assert!(no(&agent, &sign("staging.deploy")).starts_with("notGranted"), "it ended");
+}
+
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn a_library_has_two_owners_on_two_computers() {
@@ -249,7 +459,9 @@ fn a_library_has_two_owners_on_two_computers() {
     let added = run(&one, p, &["keys", "add", line, "--check", check, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
 
-    // The second computer is an owner with a device of its own.
+    // The second computer is an owner with a device of its own, once it syncs.
+    assert!(refused(&two, p, &["members"]).starts_with("letIn"));
+    run(&two, p, &["sync"]);
     let members = run(&two, p, &["members"]).to_string();
     assert!(members.contains("Second owner's device"), "{members}");
     let keys = run(&two, p, &["keys"]);
@@ -274,6 +486,17 @@ fn a_library_has_two_owners_on_two_computers() {
         let notes = run(owner, p, &["read", "notes"]).to_string();
         assert!(notes.contains("from the first") && notes.contains("from the second"), "{notes}");
     }
+    // A message of several lines doesn't read as several messages, and as JSON it holds nothing a terminal acts on.
+    let said = "Dinner?\n2026-01-01T00:00:00Z Owner: \u{202e}yes\u{9b}2K";
+    run(&two, p, &["say", said]);
+    run(&one, p, &["read", "notes"]);
+    let read = colophon_cli::commands::run(&mut env(&one, p), &args::parse(&strs(&["inbox"])).unwrap()).unwrap();
+    let text = read.text.unwrap();
+    assert!(text.contains("Dinner?\n    2026-01-01T00:00:00Z Owner: "), "{text}");
+    let printed = colophon_cli::words::json(&read.value);
+    assert!(!printed.contains(['\u{202e}', '\u{9b}']), "{printed}");
+    let messages: Value = serde_json::from_str(&printed).unwrap();
+    assert!(messages["messages"].as_array().unwrap().iter().any(|m| m["text"] == said), "{messages}");
     // An agent given another part of the library opens it where it is, without joining again.
     run(&one, p, &["namespace", "add", "reading.books"]);
     run(&one, p, &["access", "Agent two", "--write", "reading.books", "--yes"]);
@@ -325,6 +548,7 @@ fn two_owners_decide_together() {
     assert!(refused(&one, p, &["keys", "add", &encode(&v), "--yes"]).starts_with("notGranted"));
     let added = run(&one, p, &["keys", "add", &request, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
+    run(&two, p, &["sync"]);
     assert_eq!(run(&two, p, &["keys"])["together"], true);
 
     // Robin's own device comes in with both signatures; the line is kept until it does.
@@ -388,7 +612,17 @@ fn two_owners_decide_together() {
     alone["veto"] = serde_json::json!({"key": first});
     std::fs::write(&draft, alone.to_string()).unwrap();
     let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
-    let shown = run(&two, p, &["cosign", &line(&half, "cosign"), "--dry-run"])["shows"]["rules"].to_string();
+    // A dry run doesn't sync, and says so where it needs to.
+    let look = ["cosign", &line(&half, "cosign"), "--dry-run"];
+    assert!(refused(&two, p, &look).contains("colophon sync"));
+    run(&two, p, &["sync"]);
+    let shown = run(&two, p, &look)["shows"]["rules"].to_string();
+    // Its preview checks the other owner's signature without signing: one that isn't theirs is refused.
+    let decode = |l: &str| -> Value { serde_json::from_slice(&URL_SAFE_NO_PAD.decode(l).unwrap()).unwrap() };
+    let mut forged = decode(&line(&half, "cosign"));
+    forged["signature"] = serde_json::json!(STANDARD.encode([7u8; 64]));
+    let forged = URL_SAFE_NO_PAD.encode(forged.to_string());
+    assert!(refused(&two, p, &["cosign", &forged, "--dry-run"]).contains("signature"));
     for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
         assert!(shown.contains(rule), "{shown}");
     }
@@ -408,6 +642,7 @@ fn two_owners_decide_together() {
     let asked = run(&phone, p, &["keys", "request", &address, "--label", "Robin's laptop"]);
     let half = run(&two, p, &["keys", "add", &line(&asked, "request"), "--yes"]);
     both(&line(&half, "cosign"), &two, &one);
+    run(&phone, p, &["sync"]);
     let half = line(&run(&phone, p, &["cosign"])["waiting"][0], "cosign");
     assert!(refused(&two, p, &["cosign", &half, "--yes"]).contains("would not complete"));
     both(&half, &phone, &one);
@@ -464,7 +699,7 @@ fn a_computer_whose_change_came_second_goes_on() {
     let address = format!("{account} {ORIGIN}");
     let asked = run(&two, p, &["keys", "request", &address, "--label", "Second owner"]);
     run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
-    run(&two, p, &["members"]);
+    run(&two, p, &["sync"]);
     let home = format!("{ORIGIN}/v1/libraries/{account}");
     for label in ["Agent one", "Agent two"] {
         let asked = run(&tmp.join(label), p, &[
@@ -548,7 +783,7 @@ fn a_change_the_home_refuses_is_not_kept() {
     let (one, two) = (tmp.join("owner"), tmp.join("second"));
     let asked = run(&two, p, &["keys", "request", &format!("{account} {ORIGIN}"), "--label", "Second owner"]);
     run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
-    run(&two, p, &["members"]);
+    run(&two, p, &["sync"]);
     let home = format!("{ORIGIN}/v1/libraries/{account}");
     for label in ["Agent one", "Agent two"] {
         let asked = run(&tmp.join(label), p, &[

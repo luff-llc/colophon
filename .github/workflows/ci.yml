@@ -28,6 +28,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: README.md says what the source says
+        run: python3 scripts/check-readme.py --self-test
       # Match the source-build toolchain documented in README.md.
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
@@ -69,6 +71,8 @@ jobs:
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - name: Build @colophon/core
         run: npm ci --prefix js && npm --prefix js run build
+      - name: Check the size of the browser module
+        run: npm --prefix js run check:size
       # Exercise the 0.5 session against real relays without the browser/helper
       # cleanup race documented for scripts/test-js.sh in docs/known-issues.md.
       - name: Build the home module for JS session journeys
@@ -160,6 +164,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      # No test can press a finger: this checks that the helper builds and that a request it can't read fails.
+      - name: Touch ID helper
+        run: |
+          scripts/build-touch-id.sh "$RUNNER_TEMP/touch-id"
+          [ "$(echo '{"credentials":["bm90IGEga2V5"]}' | "$RUNNER_TEMP/touch-id/colophon-touch-id" find)" = '{"found":null}' ]
+          ! echo '{"credential":"bm90IGEga2V5","message":"bQ==","reason":"test"}' | "$RUNNER_TEMP/touch-id/colophon-touch-id" sign
       # scripts/apple-provenance.sh hashes sources with ripgrep, which the hosted image lacks.
       - name: Install ripgrep
         run: brew install ripgrep

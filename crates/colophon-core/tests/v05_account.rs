@@ -15,7 +15,7 @@ use base64::{
 };
 use colophon_core::v05::account::*;
 use colophon_core::v05::encoding::{canonical, digest};
-use colophon_core::v05::history::{Objects, Persisted};
+use colophon_core::v05::history::{verify_history, Objects, Persisted};
 
 /// The host's device-held key for stored verifier state.
 const KEY: [u8; 32] = [0x5a; 32];
@@ -3864,7 +3864,6 @@ fn malformed_next_header_allows_revoke() {
 // ---------------------------------------------------------------------------------------------
 // Namespaces after creation, declared with kind documents (0.6 design, items 3 and 4).
 
-use colophon_core::v05::history::verify_history;
 use colophon_core::v05::records::{
     judge_records, EpochKeys, OperationHeader, Outcome, RecordAuthority,
 };
@@ -5632,6 +5631,16 @@ fn a_device_hands_over_its_key_and_its_proof_in_one_step() {
         .is_err());
     let evidence = add(&offered).unwrap();
     assert!(evidence.unproven_keys().unwrap().is_empty());
+    // The new key may sign the change that brings it in, and its signature is checked as any other's.
+    let both = [f.d.clone(), new.clone()];
+    let args = json!({"key": offered, "standing": "owner"});
+    let signed = f.account.begin_act("device.add", &args, vec![], &both, None).unwrap();
+    let votes = f.host.vote(&signed);
+    for (id, vote) in both.iter().zip(&votes) {
+        f.account.check_law_signature(&signed, id, vote).unwrap();
+    }
+    assert!(f.account.check_law_signature(&signed, &new, &votes[0]).is_err());
+    f.account.begin_law(signed, votes).unwrap();
     let action = f
         .account
         .begin_law(evidence.clone(), f.host.vote(&evidence))
@@ -6039,16 +6048,23 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
         home = accepted.state;
     }
     let account = host.left.account.id();
-    let reading = prepare_history_read(&HistoryReadSpec {
-        account,
-        as_of: (1, account.as_str()),
-        signing: &host.left.host.ids[&writer].public().signing,
-        audience: "https://home.example",
-        path: &join::history_page_path(0),
-        request_id: [7; 32],
-        created: &colophon_core::v05::write::format_date(now_later),
-    })
-    .unwrap();
+    let (path, created) = (join::history_page_path(0), colophon_core::v05::write::format_date(now_later));
+    let read_at = |audience| {
+        prepare_history_read(&HistoryReadSpec {
+            account,
+            as_of: (1, account.as_str()),
+            signing: &host.left.host.ids[&writer].public().signing,
+            audience,
+            path: &path,
+            request_id: [7; 32],
+            created: &created,
+        })
+    };
+    for bad in ["https://home.example:443", "https://HOME.example", "https://home.example:", "http://home.example", "https://home.example//"] {
+        assert!(read_at(bad).is_err(), "{bad}");
+    }
+    assert!(read_at("https://home.example:8443").is_ok() && read_at("https://home.example/").is_ok());
+    let reading = read_at("https://home.example").unwrap();
     let call = finish_history_read(
         &reading,
         &host.left.host.sign(std::slice::from_ref(reading.step()))[0],
@@ -6276,11 +6292,17 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
     assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_err());
 
     let successor = create_v(&["notes"], 1);
+    // The address of the library that keeps the records is checked before a key signs.
+    for bad in ["https://other.example:443/library", "https://other.example:0", "https://OTHER.example", "https://other.example/%2e"] {
+        let into = successor.account.id().clone();
+        let refused = copy.account.begin_library_combined(into, bad.into(), None, std::slice::from_ref(&copy.d));
+        assert!(matches!(refused, Err(Failure::Malformed(_))), "{bad}");
+    }
     let action = copy
         .account
         .begin_library_combined(
             successor.account.id().clone(),
-            "https://other.example/library".into(),
+            "https://other.example:8443/library".into(),
             None,
             std::slice::from_ref(&copy.d),
         )
@@ -6699,6 +6721,53 @@ fn record_head(f: &mut Fixture, home: &str) -> String {
         )
         .unwrap();
     proposal
+}
+
+/// Nobody signs an enactment, so one can be there before its time. It stops nothing: the owner writes, calls the
+/// waiting change off, or lets it take effect when it is due.
+#[test]
+fn an_enactment_before_its_time_stops_nothing() {
+    for calls_off in [true, false] {
+        let (mut f, writer) = with_writer();
+        let home = appoint_home(&mut f);
+        delay_changes(&mut f, 3_600);
+        assert!(do_act(&mut f, "device.remove", json!({"key": writer})), "it waits");
+        let proposal = record_head(&mut f, &home);
+        let (now, waits_at) = (f.account.now_ms(), f.account.head());
+
+        // Made by a device whose clock is ahead, and the same with a date a year on.
+        let mut ahead = Account::open_with_modules(
+            f.account.objects().clone(), vec![], None, Identity::Controller(f.d.clone()), now + 2 * HOUR, &data_modules::registry(),
+        )
+        .unwrap();
+        unlock_controller(&f.host, &mut ahead, &f.d);
+        let enact = ahead.begin_law_enact_as_signed(&proposal).unwrap();
+        let due = run(&mut ahead, &f.host, enact).entries[0].1.clone();
+        let mut later: Value = serde_json::from_slice(&due).unwrap();
+        let mut body: Value = serde_json::from_slice(&STANDARD.decode(later["body"].as_str().unwrap()).unwrap()).unwrap();
+        body["issued"] = json!("2027-11-11T08:00:00Z");
+        later["body"] = json!(b64(&canonical(&body).unwrap()));
+        let entries = vec![due, canonical(&later).unwrap()];
+        f.account.merge(Incoming { objects: Objects { entries, ..Objects::default() }, records: vec![] }, now).unwrap();
+        assert_eq!((f.account.status().code.as_str(), f.account.head()), ("ok", waits_at));
+
+        let rename = json!({"act": "publish", "level": "sensitive"});
+        assert!(do_act(&mut f, "level.set", rename), "the owner goes on changing the library");
+        if calls_off {
+            change_law(&mut f, LawChange::Cancel);
+            assert!(f.account.law_waiting().is_empty());
+        }
+        member_writes(&mut f, &writer, "b2", "Later");
+        assert!(notebooks(&f).contains("Later"));
+        f.account.advance(now + 2 * HOUR).unwrap();
+        let out = |f: &Fixture| f.account.members().iter().any(|m| m.member.id == writer && m.member.revoked_at.is_some());
+        assert!(!out(&f));
+        if !calls_off {
+            let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
+            run(&mut f.account, &f.host, enact);
+        }
+        assert_eq!((f.account.status().code.as_str(), out(&f)), ("ok", !calls_off));
+    }
 }
 
 #[test]
@@ -8006,6 +8075,39 @@ fn second_owner(f: &mut Fixture, id: &str) {
     assert_eq!(slots_of(f, id), 1);
 }
 
+/// A change to the vault is one owner's own: a second signature on it makes it no entry.
+#[test]
+fn an_entry_for_the_vault_has_one_signer() {
+    use colophon_law::Validator;
+    let mut f = create(&["notes"]);
+    let (first, owner, second) = (f.d.clone(), f.host.identity(60), f.host.identity(61));
+    // Who could open the vault is out, so the next owners give it a new seed.
+    let mut law = owned_by(&f, &owner);
+    law.amend = Validator::AtLeast(1, vec![law.amend.clone(), Validator::Key(second.clone())]);
+    changes(&mut f, LawChange::Amend(law), &[&owner, &second], &first);
+    let own = SlotPlan { controllers: vec![owner.clone()], label: "New".into() };
+    let (seed, entropy) = (f.host.fresh(), f.host.fresh());
+    let rotate = f.account.begin_rotate_vault(&owner, seed, Some(vec![own]), entropy).unwrap();
+    let steps = rotate.steps().to_vec();
+    assert_eq!(steps.len(), 1);
+    let also = STANDARD.encode(f.host.ids[&second].sign(steps[0].body()));
+    let before = f.account.objects().clone();
+    run(&mut f.account, &f.host, rotate);
+    let entries = &f.account.objects().entries;
+    let written = entries.iter().find(|e| !before.entries.contains(e)).unwrap().clone();
+    let standing = |entry: Vec<u8>| {
+        let mut objects = before.clone();
+        objects.entries.push(entry);
+        verify_history(&objects, &Persisted::default(), f.account.now_ms()).branch.len()
+    };
+    let without = verify_history(&before, &Persisted::default(), f.account.now_ms()).branch.len();
+    assert_eq!(standing(written.clone()), without + 1);
+    let mut two: Value = serde_json::from_slice(&written).unwrap();
+    assert!(String::from_utf8(STANDARD.decode(two["body"].as_str().unwrap()).unwrap()).unwrap().contains(r#""kind":"vault""#));
+    two["cosignatures"] = json!([{"signer": second, "signature": also}]);
+    assert_eq!(standing(canonical(&two).unwrap()), without);
+}
+
 #[test]
 fn a_library_with_an_owner_added_later_can_be_closed() {
     let mut f = create(&["notes"]);
@@ -8192,6 +8294,44 @@ fn a_clock_a_little_behind_still_ends_a_member_and_makes_the_next_key() {
     run(&mut f.account, &f.host, again);
     let ends = f.account.begin_end_sessions(&reader, &me).unwrap();
     run(&mut f.account, &f.host, ends);
+}
+
+/// The keys to share again are asked for at the time the entry that shares them will carry, which
+/// is the last entry's when this device's clock is behind it.
+#[test]
+fn an_app_whose_time_ran_out_by_the_last_entry_is_given_no_key_again() {
+    let (mut f, _) = with_writer();
+    let key = f.host.identity(31);
+    admit(&mut f, &key, "App", "app", agent_terms("write"), agent_terms("write"));
+    do_act(&mut f, "app.add", json!({"keys": [key], "nonce": "app", "scope": {"notes": "write"}}));
+    let mut law = law_in_force(&f);
+    let ends = f.account.now_ms() / 1000 + 3_600;
+    law.grants.iter_mut().find(|g| g.id.starts_with("app:")).unwrap().expires = Some(ends as u64);
+    change_law(&mut f, LawChange::Amend(law));
+    let me = [f.d.clone()];
+    let parts = f.account.shares_again(&key).unwrap();
+    assert_eq!(parts, [[("notes".to_owned(), 1)]]);
+
+    f.account.advance(ends * 1000 + 10_000).unwrap();
+    let mut law = law_in_force(&f);
+    law.levels.insert("member.remove".into(), colophon_law::Level::Sensitive);
+    change_law(&mut f, LawChange::Amend(law));
+    f.account = Account::open_with_modules(
+        f.account.objects().clone(),
+        vec![],
+        None,
+        Identity::Controller(f.d.clone()),
+        ends * 1000 - 10_000,
+        &data_modules::registry(),
+    )
+    .unwrap();
+    let inputs = f.account.begin_unlock_slot(0).unwrap();
+    f.account.finish_unlock_slot(0, &f.host.answer_unlock(&inputs)).unwrap();
+
+    let refused = f.account.shares_again(&key).unwrap_err();
+    assert!(refused.detail().contains("reads nothing here"), "{refused:?}");
+    let refused = f.account.begin_share_again(&key, &parts[0], &me, f.host.fresh()).unwrap_err();
+    assert!(refused.detail().contains("may not read that part"), "{refused:?}");
 }
 
 #[test]
@@ -8956,6 +9096,10 @@ fn nobody_accepts_a_proposal_they_could_not_write() {
     let seed = f.host.fresh();
     let refused = h.begin_resolution("notes", true, &[id(&h, "Secret")], seed).unwrap_err();
     assert_eq!(refused.code(), "refused:notGranted");
+    // Nor beside one it could.
+    let both = [id(&h, "Plans"), id(&h, "Secret")];
+    let refused = h.begin_resolution("notes", true, &both, f.host.fresh()).unwrap_err();
+    assert_eq!(refused.code(), "refused:notGranted");
     // It may accept what it could have written, and turn the other down.
     for (accept, title) in [(true, "Plans"), (false, "Secret")] {
         let seed = f.host.fresh();
@@ -9480,4 +9624,401 @@ fn nobody_accepts_a_suggestion_with_one_record_they_could_not_write() {
     }
     k.answer(true, &id).unwrap();
     assert_eq!(k.values("event").len(), 1);
+}
+
+/// A library from before 1.0 may hold names with line breaks and terminal controls. It still opens, and every name it
+/// lists is one plain line.
+#[test]
+fn an_older_librarys_names_are_listed_on_one_plain_line() {
+    before_v1();
+    let odd = |name: &str| format!("{name}\nreads: nothing\u{1b}[2K\u{202e}");
+    let plain = |name: &str| format!("{name} reads: nothing [2K ");
+    let mut host = Host::new();
+    let (d, k) = (host.identity(10), host.kit(20));
+    let p = host.passkey();
+    let mut params = params(&mut host, &d, &p, &k, &["library"]);
+    params.slots[0].label = odd("Mac");
+    let creation = Creation::begin_before_v1(params, Identity::Controller(d.clone()), T0, data_modules::registry()).unwrap();
+    let answers = host.answer_prf(creation.prf_requests());
+    let mut creation = creation.provide_prf(answers).unwrap();
+    let account = loop {
+        let signed = host.sign(creation.steps());
+        match creation.provide_signatures(signed).unwrap() {
+            CreateProgress::Continue(next) => creation = *next,
+            CreateProgress::Done(account) => break *account,
+        }
+    };
+    assert_eq!(account.slots().unwrap()[0].label, plain("Mac"));
+
+    let mut f = Fixture { host, d, p, k, account };
+    let tablet = f.host.identity(31);
+    let key = f.host.raw_controller(&tablet, &odd("Tablet"), &["approve"]);
+    let added = KeyringEdit { add_controllers: vec![key], ..Default::default() };
+    let action = f.account.begin_keyring(&added, &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, action);
+    assert_eq!(f.account.controllers().into_iter().find(|c| c.id == tablet).unwrap().label, plain("Tablet"));
+
+    // A device let in under such a name: the entry as an older app signed it.
+    let phone = f.host.identity(30);
+    admit(&mut f, &phone, "Phone", "device", ns_terms("library", "write"), ns_terms("library", "write"));
+    let open = |text: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(text.as_str().unwrap()).unwrap()).unwrap() };
+    let seal = |body: &Value| b64(&canonical(body).unwrap());
+    let mut objects = f.account.objects().clone();
+    let mut entry: Value = serde_json::from_slice(objects.entries.last().unwrap()).unwrap();
+    let mut body = open(&entry["body"]);
+    let mut request = open(&body["request"]);
+    let mut asked = open(&request["body"]);
+    asked["label"] = json!(odd("Phone"));
+    request["body"] = json!(seal(&asked));
+    request["signature"] = json!(b64(&f.host.ids[&phone].sign(&canonical(&asked).unwrap())));
+    body["request"] = json!(seal(&request));
+    entry["body"] = json!(seal(&body));
+    entry["signature"] = json!(b64(&f.host.ids[&f.d].sign(&canonical(&body).unwrap())));
+    *objects.entries.last_mut().unwrap() = canonical(&entry).unwrap();
+    let opened = Account::open_with_modules(
+        objects, vec![], None, Identity::Controller(f.d.clone()), f.account.now_ms(), f.account.modules(),
+    ).unwrap();
+    let member = opened.members().into_iter().find(|m| m.member.id == phone).expect("the device is a member");
+    assert_eq!(member.member.label, plain("Phone"));
+}
+
+/// The library of `account` as if its last entry, which let `home` in, had been signed with `address`
+/// in that home's request.
+fn with_home_once_at(f: &Fixture, home: &str, address: &str) -> std::result::Result<Account, Failure> {
+    let open = |text: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(text.as_str().unwrap()).unwrap()).unwrap() };
+    let mut objects = f.account.objects().clone();
+    let read = |bytes: &Vec<u8>| -> Value { serde_json::from_slice(bytes).unwrap() };
+    let at = objects.entries.iter().position(|e| open(&read(e)["body"])["seq"] == json!(f.account.head().0)).unwrap();
+    let mut entry = read(&objects.entries[at]);
+    let mut body = open(&entry["body"]);
+    let member = if body["kind"] == "grant" { &mut body } else { &mut body["members"][0] };
+    let request = STANDARD.decode(member["request"].as_str().unwrap()).unwrap();
+    member["request"] = json!(b64(&asking_from(&f.host, home, &request, address)));
+    entry["body"] = json!(b64(&canonical(&body).unwrap()));
+    entry["signature"] = json!(b64(&f.host.ids[&f.d].sign(&canonical(&body).unwrap())));
+    objects.entries[at] = canonical(&entry).unwrap();
+    reopened(f, objects)
+}
+
+/// The request of `home`, signed again by it with another address in it.
+fn asking_from(host: &Host, home: &str, request: &[u8], address: &str) -> Vec<u8> {
+    let mut request: Value = serde_json::from_slice(request).unwrap();
+    let mut asked: Value = serde_json::from_slice(&STANDARD.decode(request["body"].as_str().unwrap()).unwrap()).unwrap();
+    asked["service"]["endpoints"] = json!([address]);
+    let asked = canonical(&asked).unwrap();
+    request["body"] = json!(b64(&asked));
+    request["signature"] = json!(b64(&host.ids[home].sign(&asked)));
+    canonical(&request).unwrap()
+}
+
+fn reopened(f: &Fixture, objects: Objects) -> std::result::Result<Account, Failure> {
+    let entries = objects.entries.len() as u64;
+    let account = Account::open_with_modules(
+        objects, vec![], None, Identity::Controller(f.d.clone()), f.account.now_ms(), f.account.modules(),
+    )?;
+    if account.head().0 == entries { Ok(account) } else { Err(Failure::Malformed(format!("stands at {}", account.head().0))) }
+}
+
+/// Another home comes in and `home` goes.
+fn moves_house(f: &mut Fixture, account: &mut Account, home: &str) -> String {
+    let next = f.host.identity(71);
+    let good = next_home_asks(f, account, &next);
+    let (acts, admissions) = home_acts(account, &[("https://next.example", &good)]);
+    let evidence = account.begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&f.d), Some([9; 32])).unwrap();
+    run(account, &f.host, evidence);
+    for (act, args) in [("home.main", json!({"home": next})), ("home.remove", json!({"home": home}))] {
+        let evidence = account.begin_acts(&[(act.to_owned(), args)], vec![], std::slice::from_ref(&f.d), Some([8; 32])).unwrap();
+        run(account, &f.host, evidence);
+    }
+    next
+}
+fn next_home_asks(f: &Fixture, account: &Account, next: &str) -> Vec<u8> {
+    let p = f.host.ids[next].public();
+    let created = colophon_core::v05::write::format_date(account.now_ms());
+    let asked = prepare_request(&RequestSpec {
+        account: account.id(), signing: &p.signing, agreement: &p.agreement, label: "Next home", kind: "server",
+        terms: json!({"serves": ["home"]}), created: &created, custody: None, operator: None,
+        endpoints: Some(vec!["https://next.example".into()]),
+    }).unwrap();
+    let signature = f.host.ids[next].sign(asked.step().body()).to_vec();
+    finish_request(&asked, &SignatureResult { signature, assertion: None }).unwrap().raw
+}
+
+const NOT_NOW: [&str; 5] = ["https://home.example:443/", "https://HOME.example/", "https://home.example/%2e/", "https://home.example:08443", "https://home.example//x"];
+
+/// Apps from before 1.0 let a home in by almost any address that begins with `https://`, by a transition and later by
+/// a change of law. Both entries stay in the history. The library opens, its owner puts another home in the place of
+/// that one, and no key is asked to sign such an address again. What could pass for another address stays refused, and
+/// so does every one of them in a 1.0 library.
+#[test]
+fn an_older_library_opens_with_a_home_at_an_address_nobody_may_name_now() {
+    let mut new = create(&["library"]);
+    let home = appoint_home(&mut new);
+    assert!(with_home_once_at(&new, &home, "https://home.example:8443/").is_ok());
+    for address in NOT_NOW {
+        assert!(with_home_once_at(&new, &home, address).is_err(), "{address} in a 1.0 library");
+    }
+
+    before_v1();
+    let mut f = create(&["library"]);
+    since_v1();
+    let home = appoint_home(&mut f);
+    let long = |n: usize| format!("https://home.example/{}", "x".repeat(n - 21));
+    for bad in ["https://", "https://good.example@evil.example/", "https://home.example\\x", "https://home.example?x", "https://home.example#x",
+        "https://home.example/a b", "https://home.example\n", "https://home.example\u{202e}", "http://home.example", &long(513)] {
+        assert!(with_home_once_at(&f, &home, bad).is_err(), "{bad:?}");
+    }
+    assert!(with_home_once_at(&f, &home, &long(512)).is_ok());
+    for address in NOT_NOW {
+        let mut opened = with_home_once_at(&f, &home, address).unwrap();
+        assert_eq!(opened.homes()[0].endpoints, [address]);
+
+        // The next home asks from such an address: its request is no request, so nothing is voted on.
+        let next = f.host.identity(71);
+        let good = next_home_asks(&f, &opened, &next);
+        let odd = asking_from(&f.host, &next, &good, address);
+        let refused = HomeRequestFetched::from_home(opened.id(), address, &odd);
+        assert_eq!(refused.unwrap_err().code(), "malformed");
+        let voted = |request: &[u8]| {
+            let act = vec![("home.add".to_owned(), json!({"request": b64(request), "terms": {"serves": ["home"]}}))];
+            opened.acts_statement(&act, vec![], std::slice::from_ref(&f.d)).err().map(|e| e.code())
+        };
+        assert_eq!(voted(&odd).as_deref(), Some("malformed"));
+        assert_eq!(voted(&good), None);
+        // Nor with what was checked of the good request.
+        let checked = home_acts(&opened, &[("https://next.example", &good)]).1;
+        let act = vec![("home.add".to_owned(), json!({"request": b64(&odd), "terms": {"serves": ["home"]}}))];
+        let begun = opened.begin_acts_admitting(&act, checked, vec![], std::slice::from_ref(&f.d), Some([9; 32]));
+        assert!(begun.is_err(), "{address}");
+
+        let next = moves_house(&mut f, &mut opened, &home);
+        let again = reopened(&f, opened.objects().clone()).unwrap();
+        assert_eq!(again.homes().iter().filter(|h| h.status == "home").map(|h| h.id.clone()).collect::<Vec<_>>(), [next]);
+    }
+}
+
+/// An app that asked to be a home too got records and nothing else, by a grant that takes effect at once. Its request
+/// stays in the history with the address in it.
+#[test]
+fn an_older_library_opens_with_an_app_that_asked_to_be_a_home_at_an_address_nobody_may_name_now() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let app = f.host.identity(30);
+    let p = f.host.ids[&app].public();
+    let mut asked = agent_terms("write");
+    asked["serves"] = json!(["home"]);
+    let created = colophon_core::v05::write::format_date(f.account.now_ms());
+    let request = prepare_request(&RequestSpec {
+        account: f.account.id(), signing: &p.signing, agreement: &p.agreement, label: "Server", kind: "server",
+        terms: asked, created: &created, custody: None, operator: None,
+        endpoints: Some(vec!["https://home.example".into()]),
+    }).unwrap();
+    let signature = f.host.ids[&app].sign(request.step().body()).to_vec();
+    let request = finish_request(&request, &SignatureResult { signature, assertion: None }).unwrap().raw;
+    let (seed, paired) = (f.host.fresh(), scanned(&f, &request));
+    let grant = f.account.begin_grant(&request, agent_terms("write"), std::slice::from_ref(&f.d), seed, paired).unwrap();
+    run(&mut f.account, &f.host, grant);
+    since_v1();
+    for address in NOT_NOW {
+        f.account = with_home_once_at(&f, &app, address).unwrap();
+        unlock_controller(&f.host, &mut f.account, &f.d);
+        member_writes(&mut f, &app, "b1", "Plans");
+        assert!(notebooks(&f).contains("Plans"), "{address}");
+        assert!(f.account.homes().is_empty(), "{address}");
+    }
+    assert!(with_home_once_at(&f, &app, "https://good.example@evil.example/").is_err());
+}
+
+/// A change that waits brings a home in at such an address. A member is given more meanwhile, the change takes
+/// effect, and the library opens.
+#[test]
+fn an_older_library_opens_with_a_waiting_home_at_an_address_nobody_may_name_now() {
+    for address in NOT_NOW {
+        before_v1();
+        let (mut f, home, approver) = with_approver();
+        since_v1();
+        let agent = f.host.identity(55);
+        approver_adds(&mut f, &approver, &agent, "read");
+        delay_changes(&mut f, 3_600);
+        let next = f.host.identity(71);
+        let good = next_home_asks(&f, &f.account, &next);
+        let (acts, admissions) = home_acts(&f.account, &[("https://next.example", &good)]);
+        let evidence = f.account.begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&f.d), Some([9; 32])).unwrap();
+        sign_law(&mut f, evidence);
+        assert_eq!(f.account.law_waiting().len(), 1, "it waits");
+        f.account = with_home_once_at(&f, &next, address).unwrap();
+        unlock_controller(&f.host, &mut f.account, &f.d);
+        let proposal = record_head(&mut f, &home);
+
+        let args = json!({"member": agent, "records": [{"namespace": "notes", "access": "write"}]});
+        approver_gives(&mut f, &approver, "member.access", args);
+        member_writes(&mut f, &agent, "b1", "Plans");
+        assert!(notebooks(&f).contains("Plans"), "{address}");
+        f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+        let enact = f.account.begin_law_enact(&proposal).unwrap();
+        run(&mut f.account, &f.host, enact);
+        let again = reopened(&f, f.account.objects().clone()).unwrap();
+        assert!(again.homes().iter().any(|h| h.id == next && h.endpoints == [address]), "{address}");
+    }
+}
+
+/// A library that was combined into one at such an address stays combined, and closes. No new record names one.
+#[test]
+fn an_older_library_stays_combined_into_one_at_an_address_nobody_may_name_now() {
+    for older in [false, true] {
+        if older {
+            before_v1();
+        }
+        let mut f = create(&["notes"]);
+        let fresh = create(&["notes"]);
+        since_v1();
+        let home = appoint_home(&mut f);
+        let into = create_v(&["notes"], 1).account.id().clone();
+        let me = [f.d.clone()];
+        let combined = |f: &Fixture, address: &str| f.account.begin_library_combined(into.clone(), address.into(), None, &me);
+        let before = f.account.objects().clone();
+        let place = f.account.head().0 + 1;
+        let action = combined(&f, "https://home.example").unwrap();
+        run(&mut f.account, &f.host, action);
+        let recorded = |address: &str| {
+            let mut objects = f.account.objects().clone();
+            let entry = objects.entries.iter_mut().find(|e| {
+                let entry: Value = serde_json::from_slice(e).unwrap();
+                let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()["kind"] == "library.combined"
+            }).unwrap();
+            let mut envelope: Value = serde_json::from_slice(entry).unwrap();
+            let mut body: Value = serde_json::from_slice(&STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap()).unwrap();
+            body["address"] = json!(address);
+            let body = canonical(&body).unwrap();
+            envelope["body"] = json!(b64(&body));
+            envelope["signature"] = json!(b64(&f.host.ids[&f.d].sign(&body)));
+            *entry = canonical(&envelope).unwrap();
+            reopened(&f, objects)
+        };
+        assert!(recorded("https://home.example:8443/x").is_ok());
+        for bad in ["https://good.example@evil.example/", "https://home.example/<x>", "https://", "http://home.example",
+            "https://[fd00::1]", "https://my_home", "https://home.example?x", "https://home.example#x"] {
+            assert!(recorded(bad).is_err(), "{bad}, older: {older}");
+        }
+        for address in NOT_NOW {
+            let Ok(mut account) = recorded(address) else {
+                assert!(!older, "{address}");
+                continue;
+            };
+            assert!(older, "{address} in a 1.0 library");
+            assert_eq!(account.combined_into().unwrap().address, address);
+            // The history is one, whoever holds it: a home that stood before the record takes it, and so does a
+            // reader that saved where it stood.
+            let now = account.now_ms();
+            let entry = account.objects().entries.iter().find(|e| !before.entries.contains(e)).unwrap().clone();
+            let stood = colophon_core::v05::history::home::HomeState::new(home.clone(), &before, vec![], now).unwrap();
+            let takes = colophon_core::v05::history::home::admit(&stood, &entry, &colophon_core::v05::write::format_date(now));
+            assert!(takes.result.is_ok(), "{address}: {:?}", takes.result.err());
+            let saved = Persisted::from_bytes(&Persisted::checkpoint(&before, &Persisted::default(), now).to_bytes().unwrap()).unwrap();
+            let on = colophon_core::v05::history::verify_history(account.objects(), &saved, now);
+            assert_eq!(on.branch.len() as u64, place, "{address}");
+            // Another entry at the same place is a fork, which someone settles.
+            let mut other = Account::open_with_modules(
+                before.clone(), vec![], None, Identity::Controller(f.d.clone()), now, f.account.modules(),
+            ).unwrap();
+            unlock_controller(&f.host, &mut other, &f.d);
+            let rekey = other.begin_rekey(&["notes".to_string()], &me, [9; 32]).unwrap();
+            let rival = run(&mut other, &f.host, rekey).entries[0].1.clone();
+            let mut both = account.objects().clone();
+            both.entries.push(rival);
+            let forked = Account::open_with_modules(both, vec![], None, Identity::Controller(f.d.clone()), now, f.account.modules()).unwrap();
+            assert_eq!((forked.status().code.as_str(), forked.head().0), ("refused:fork", place - 1), "{address}");
+            let closes = LawChange::Amend(colophon_law::Law::single(colophon_law::Validator::Nobody));
+            let evidence = account.begin_law_evidence(closes, vec![], &me).unwrap();
+            run(&mut account, &f.host, evidence);
+            assert!(account.is_combined_frozen(), "{address}");
+            assert!(reopened(&f, account.objects().clone()).unwrap().is_combined_frozen(), "{address}");
+        }
+        for address in NOT_NOW {
+            let refused = fresh.account.begin_library_combined(into.clone(), address.into(), None, std::slice::from_ref(&fresh.d));
+            assert_eq!(refused.err().map(|e| e.code()).as_deref(), Some("malformed"), "{address}");
+        }
+    }
+}
+
+/// A transition that no history holds yet is read by today's rule, before anyone signs it and where a home takes it in.
+#[test]
+fn no_new_transition_names_a_home_nobody_may_name_now() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    since_v1();
+    let next = f.host.identity(71);
+    let good = next_home_asks(&f, &f.account, &next);
+    let appoints = |request: &[u8]| Change::homes(json!({"appoint": [{"request": b64(request), "terms": {"serves": ["home"]}}]}));
+    let signers = [f.d.clone(), f.k.clone()];
+    let action = f.account.begin_transition(&appoints(&good), &signers, TransitionRule::Control).unwrap();
+    let signed = run(&mut f.account, &f.host, action).pending[0].clone();
+    let state = RecordAuthority::from_objects(f.account.objects(), f.account.now_ms()).unwrap();
+    let taken = |bytes: &[u8]| colophon_core::v05::history::check_admissible_transition(state.state(), bytes);
+    assert!(taken(&signed).is_ok());
+    for address in NOT_NOW {
+        let odd = asking_from(&f.host, &next, &good, address);
+        let refused = f.account.begin_transition(&appoints(&odd), &signers, TransitionRule::Control);
+        let refused = refused.err().unwrap();
+        assert!(refused.code() == "malformed" && refused.detail().contains("endpoint"), "{address}: {}", refused.detail());
+        // The same transition signed by an app that still wrote such an address.
+        let mut envelope: Value = serde_json::from_slice(&signed).unwrap();
+        let mut body: Value = serde_json::from_slice(&STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap()).unwrap();
+        body["change"]["homes"]["appoint"][0]["request"] = json!(b64(&odd));
+        let by = body["by"].as_str().unwrap().to_owned();
+        let body = canonical(&body).unwrap();
+        let signs = |id: &str| json!(b64(&f.host.ids[id].sign(&body)));
+        envelope["body"] = json!(b64(&body));
+        envelope["signature"] = signs(&by);
+        for co in envelope["cosignatures"].as_array_mut().unwrap() {
+            co["signature"] = signs(co["signer"].as_str().unwrap());
+        }
+        let refused = taken(&canonical(&envelope).unwrap()).unwrap_err();
+        assert!(refused.detail().contains("endpoint"), "{address}: {}", refused.detail());
+    }
+}
+
+/// The move to 1.0 brings the records and no home, so it goes through with that home still there and after it is gone.
+#[test]
+fn an_older_library_whose_home_nobody_may_name_now_moves_to_1_0() {
+    for gone in [false, true] {
+        before_v1();
+        let mut k = Kitchen::with(cards());
+        k.write("card", json!({"id": "a", "title": "One"}));
+        since_v1();
+        let home = appoint_home(&mut k.f);
+        let mut account = with_home_once_at(&k.f, &home, "https://home.example:443/").unwrap();
+        if gone {
+            moves_house(&mut k.f, &mut account, &home);
+        }
+        k.f.account = account;
+        if !gone {
+            // Its changes wait for that home, which nobody calls any more. The move doesn't.
+            delay_changes(&mut k.f, 3_600);
+        }
+        k.phone = member_session(&k.f, k.phone.identity().id());
+        Kitchen::tell(&mut k.phone, &k.records);
+        assert_eq!(k.values("card"), [json!({"title": "One"})]);
+
+        let mut new = Kitchen::with(cards());
+        let importer = new.f.host.identity(32);
+        let entry = |n: &str| json!({"namespace": n, "access": "write"});
+        let asked = json!({"records": [entry("kitchen"), entry("reading.books")]});
+        let mut granted = asked.clone();
+        granted["import"] = json!(true);
+        granted["expires"] = json!(colophon_core::v05::write::format_date(T0 + HOUR));
+        admit(&mut new.f, &importer, "Importer", "device", asked, granted);
+        new.phone = member_session(&new.f, &importer);
+        let without: Vec<String> = vec!["notes".into()];
+        let plan = k.phone.upgrade_plan(&[&k.phone], &without).unwrap();
+        for (namespace, batch) in new.phone.upgrade_batches(&plan).unwrap() {
+            assert!(!json!(batch).to_string().contains("home.example"));
+            write_as(&mut new.f, &mut new.phone, &namespace, colophon_core::imports::BATCH_KIND, json!(batch));
+        }
+        assert_eq!(new.values("card"), k.values("card"));
+        assert!(new.phone.homes().is_empty());
+        let check = k.phone.upgrade_check(&[&k.phone], &new.phone, &BTreeSet::new(), &without).unwrap();
+        assert!(check.same, "gone: {gone}: {:?}", serde_json::to_value(&check));
+    }
 }

@@ -13,6 +13,29 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
+/// JSON for a program, which a terminal may show too: what [`restyles`] names is written `\uXXXX`, as JSON reads it.
+pub fn json(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        if restyles(c) {
+            out.push_str(&escaped(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `c` as JSON escapes it: two escapes for a character past U+FFFF.
+fn escaped(c: char) -> String {
+    c.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")).collect()
+}
+
+/// A text someone else wrote, in a list: its further lines are set in, so none starts as an entry of the list does.
+pub fn set_in(text: &str) -> String {
+    text.split(['\n', '\r', '\u{2028}', '\u{2029}']).collect::<Vec<_>>().join("\n    ")
+}
+
 /// What a person calls a namespace (`LibraryFlowWords.part`).
 pub fn part(namespace: &str) -> String {
     match namespace {
@@ -109,6 +132,21 @@ pub fn day_text(iso: &str) -> String {
     colophon_core::v05::encoding::parse_date(iso).map_or_else(|| iso.to_string(), day)
 }
 
+/// This version can't read what a newer one wrote: since when, how old the copy here is, and
+/// what to do about it.
+pub fn not_following(since_ms: Option<i64>, as_of_ms: Option<i64>) -> String {
+    let since = since_ms.map_or("Now".into(), |at| format!("Since {}", when(at)));
+    let copy = match as_of_ms {
+        Some(at) => format!("What this computer shows is the library as of {}.", when(at)),
+        None => "What this computer shows may be old.".into(),
+    };
+    format!(
+        "{since}, this version of colophon ({}) can't read what a newer version wrote to the library. \
+         {copy} Install the newest colophon on this computer, then run `colophon sync`.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 /// How long a wait is: `3 days`, `2 hours`, `15 minutes`, `40 seconds`.
 pub fn span(secs: u64) -> String {
     let (n, unit) = match secs {
@@ -124,11 +162,11 @@ pub fn span(secs: u64) -> String {
 /// sentence of its own. Codes stay in `--json`; this is what a terminal shows.
 pub fn reason(code: &str) -> Option<&'static str> {
     Some(match code.trim_start_matches("refused:") {
-        "revoked" => "This key's access to the library was removed. Ask the person who keeps \
-                      the library to let it in again.",
+        "revoked" => "This key's access to the library was removed. To come back, \
+                      delete it with `colophon leave` and ask with a new one (`colophon request`).",
         "expired" | "ended" => "This key's access to the library has ended. Ask the person who \
-                      keeps the library to give it a later end (`colophon access <key> --expires 30d` \
-                      on their computer).",
+                      keeps the library to give it a later end (`colophon access <key> --until 30d` \
+                      on their computer), then run `colophon sync` here. It needs no new request.",
         "notGranted" => "This key isn't allowed to do that in this library.",
         "outOfScope" => "That isn't part of the access this key was given.",
         "budgetSpent" => "This key has used all the changes it was allowed. Ask the person who \
@@ -143,6 +181,14 @@ pub fn reason(code: &str) -> Option<&'static str> {
         "outdated" => "Someone else changed this record first. Read it again before deciding.",
         "invalidPayload" => "That isn't in the shape this part of the library takes.",
         "malformed" => "That isn't something this program can read.",
+        "notReadByAll" => "An app or device on this library is too old for this, or hasn't said that it can \
+                      read it. Open and update each of them, then try again.",
+        "noHomeToSay" => "This library has no home, so nothing can tell whether another app here is too old for \
+                      this. Give it a home with `colophon home add`, then try again.",
+        "noListYet" => "The library's home hasn't said today which apps follow the library. Run `colophon sync` \
+                      and try again. If that doesn't help, the home needs an update first.",
+        "firstIsYours" => "The first one is yours to make, in an app. After that it can be suggested.",
+        "proposeOnly" => "An agent can only suggest this. Somebody who keeps the library says yes to it.",
         "awaitingApproval" => "This key is still waiting to be let in.",
         "notJoined" => "This computer has no key for that library yet.",
         _ => return None,
@@ -199,6 +245,7 @@ fn civil(days: i64) -> (i64, i64, i64) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -212,6 +259,22 @@ mod tests {
         assert_eq!(name(&format!("a{}b", " ".repeat(150))), "a b");
         assert_eq!(name(&"x".repeat(200)).chars().count(), 60);
         assert_eq!(plain("one\ntwo\u{1b}[2K\r"), "one\ntwo\u{fffd}[2K\u{fffd}");
+    }
+
+    #[test]
+    fn printed_json_reads_the_same_and_holds_nothing_a_terminal_acts_on() {
+        let value = serde_json::json!({"label": "Pho\u{9b}2Kne\u{202e}\u{7f}\n Zoë 📱", "a\u{2066}b": [1]});
+        let printed = json(&value);
+        assert!(!printed.chars().any(restyles), "{printed}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&printed).unwrap(), value);
+        assert!(printed.contains("Zoë 📱"));
+        // None of them needs a pair today, so this is asked of the escape itself.
+        assert_eq!((escaped('\u{202e}'), escaped('📱')), ("\\u202e".into(), "\\ud83d\\udcf1".into()));
+    }
+
+    #[test]
+    fn a_text_in_a_list_starts_no_entry_of_its_own() {
+        assert_eq!(set_in("Hi\n2 May Ada: yes\rno"), "Hi\n    2 May Ada: yes\n    no");
     }
 
     #[test]

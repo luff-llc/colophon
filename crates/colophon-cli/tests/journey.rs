@@ -148,6 +148,7 @@ impl Rig {
             diag: Box::new(move |l| diag.borrow_mut().push(l.to_string())),
             confirm: None,
             answer: None,
+            touch: Box::new(colophon_cli::touch::ThisComputer::default()),
         }
     }
     fn cli(&self, argv: &[&str]) -> CliResult<Reply> {
@@ -224,6 +225,25 @@ fn run_action(
     action: impl support::Signed,
 ) -> colophon_core::v05::account::Finished {
     support::run(a, host, action)
+}
+
+#[test]
+fn a_read_after_the_access_ended_fails_and_says_so() {
+    let rig = Rig::new();
+    let join = [
+        "join", BASE, "--accept-unpinned", "--label", "Assistant", "--ask", "reading.books:write", "--as", "helper",
+    ];
+    let asked = rig.cli(&join).unwrap();
+    rig.later(10 * SEC);
+    rig.approve(asked.value["request"].as_str().unwrap(), "write");
+    rig.later(5 * SEC);
+    rig.ok(&join);
+    let read = ["--as", "helper", "read", NS];
+    rig.ok(&read);
+    // The access was given for seven days.
+    rig.later(8 * 24 * HOUR);
+    let ended = rig.cli(&read).unwrap_err();
+    assert_eq!((ended.reason(), ended.exit_code()), ("expired", 3), "{ended}");
 }
 
 #[test]
@@ -922,6 +942,7 @@ fn child_signs_then_dies() {
         diag: Box::new(|_| {}),
         confirm: None,
         answer: None,
+        touch: Box::new(colophon_cli::touch::ThisComputer::default()),
     };
     let d = colophon_cli::dir::select_member(std::path::Path::new(&root), Some("killed")).unwrap();
     let mut s = colophon_cli::host::Session::open(&env, d).unwrap();
@@ -1205,7 +1226,7 @@ fn a_bare_home_url_is_trusted_only_when_the_person_accepts() {
     for (answer, joined) in [(false, false), (true, true)] {
         let a = args::parse(&bare.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
         let mut env = rig.env();
-        env.confirm = Some(Box::new(move |_| answer));
+        env.confirm = Some(std::rc::Rc::new(std::cell::RefCell::new(move |_: &str| answer)));
         let r = run(&mut env, &a);
         assert_eq!(r.is_ok(), joined, "{answer}");
     }

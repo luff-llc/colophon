@@ -1,7 +1,7 @@
 // What only the owner may write: an app suggests it and the owner accepts, an owner's device is marked again once the key
 // that marked it is gone, and a library that keeps the older shared kinds goes on as it was.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { glue, init, keyIdOf, libraryApp, libraryAppCommand, LibraryCatalog, type MemoryMedium, type LibraryApp, WebCryptoKeyProvider } from '../src/session/index.js';
+import { glue, init, keyIdOf, libraryApp, libraryAppCommand, LeavesBehindError, LibraryCatalog, type MemoryMedium, type LibraryApp, WebCryptoKeyProvider } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { approveByCode, Device, RelayHome } from './support.ts';
@@ -28,7 +28,8 @@ test('an app suggests its own record, and the owner’s device accepts it', asyn
     }
   };
   const home = { endpoint: `${relay.base}/`, transport: relay.transport() };
-  const owner = await Device.make({ now: clock, namespaces: ['library', 'notes'],
+  // A device, which its home tells who follows the library: an app is not told, so its yes would name the guest.
+  const owner = await Device.make({ now: clock, memberKind: glue.AccountMemberKind.Device, namespaces: ['library', 'notes'],
     homes: [{ ...home, request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
   let guest: Device | undefined;
   try {
@@ -63,6 +64,39 @@ test('an app suggests its own record, and the owner’s device accepts it', asyn
     expect(await libraryApp(guest.session, 'reader')).toEqual(app);
     expect(await guest.session.suggestions('library')).toEqual([]);
   } finally { owner.close(); guest?.close(); }
+}, 120_000);
+
+test('a page that is not told who follows the library goes ahead once its person says so', async () => {
+  let now = Date.parse('2026-11-20T09:00:00Z');
+  const clock = (): number => now;
+  const relay = await RelayHome.make(host, `https://home.test/v1/accounts/page-${crypto.randomUUID().slice(0, 8)}`, clock);
+  const settle = async (device: Device): Promise<void> => { for (let n = 0; n < 3; n++) { now += 1000; await device.session.syncNow(); await relay.tick(); } };
+  const home = { endpoint: `${relay.base}/`, transport: relay.transport() };
+  const owner = await Device.make({ now: clock, namespaces: ['library', 'notes'],
+    homes: [{ ...home, request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+  const primary = Object.getOwnPropertyDescriptor(glue.Home.prototype, 'primary')!;
+  let guest: Device | undefined;
+  try {
+    await owner.session.create();
+    owner.session.stopSync();
+    await owner.session.ensureCatalog();
+    await settle(owner);
+    guest = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['library', 'notes'], homes: [home] });
+    await guest.session.restore();
+    guest.session.stopSync();
+    await approveByCode(guest.session, owner.session, '{"records":[{"access":"write","namespace":"library"}]}');
+    await settle(owner); await settle(guest); await settle(owner);
+
+    // Every version reads a mark that names the library's main home. Without one it asks for a newer version.
+    Object.defineProperty(glue.Home.prototype, 'primary', { ...primary, get: () => false });
+    const refused = await put(owner).then(() => undefined, (e: unknown) => e);
+    expect(refused).toBeInstanceOf(LeavesBehindError);
+    const { who } = refused as LeavesBehindError;
+    expect(who.map(w => w.id)).toEqual([guest.session.memberId!]);
+    expect(await libraryApp(owner.session, 'reader')).toBeUndefined();
+    await owner.session.perform(libraryAppCommand(app), owner.session.observedRevision, { leaveBehind: who });
+    expect(await libraryApp(owner.session, 'reader')).toEqual(app);
+  } finally { Object.defineProperty(glue.Home.prototype, 'primary', primary); owner.close(); guest?.close(); }
 }, 120_000);
 
 test('an owner’s device is marked again by the key that takes the first one’s place', async () => {

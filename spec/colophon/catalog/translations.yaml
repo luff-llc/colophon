@@ -1,0 +1,59 @@
+# Colophon installs translations and keeps them for every reader. The CLI has no command that applies
+# one, so these two controls are a test tool, scripts/translate-record.ts: both readers of
+# conformance/translation answer, and it fails where they differ.
+- id: translations.read
+  title: Read a record as another kind
+  summary: Both readers show one app’s record as another app’s kind.
+  surfaces: [library]
+  interactions: [{trigger: Read a record as another kind, result: Give the same record in the other kind}]
+  control:
+    inputs:
+      - {name: document, label: Translation, type: string}
+      - {name: from, label: Original kind, type: string}
+      - {name: to, label: Shown kind, type: string}
+      - {name: record, label: Record, type: string}
+    argv: [test-translate, read, {input: document}, {input: from}, {input: to}, {input: record}]
+    refusal: {exit: [3]}
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: []
+  accessibility: {label: Read a record as another kind, identifier: translations.read, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [core]
+  verify_requires: [journey]
+  platforms:
+    core: {status: implemented, source: [crates/colophon-translate/src/row.rs#read]}
+  acceptance:
+    - {given: An installed translation, when: Read a record as another kind, then: Give the same record in the other kind}
+
+- id: translations.write
+  title: Carry a change back
+  summary: Both readers turn a change in the other kind into a write to the original.
+  surfaces: [library]
+  interactions: [{trigger: Carry a change back, result: Give what to write and refuse a change that would not read back exactly}]
+  control:
+    inputs:
+      - {name: document, label: Translation, type: string}
+      - {name: from, label: Original kind, type: string}
+      - {name: to, label: Shown kind, type: string}
+      - {name: record, label: Record, type: string}
+      - {name: change, label: Change, type: string}
+    argv: [test-translate, write, {input: document}, {input: from}, {input: to}, {input: record}, {input: change}]
+    refusal: {exit: [3]}
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: []
+  accessibility: {label: Carry a change back, identifier: translations.write, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [core]
+  verify_requires: [journey]
+  platforms:
+    core: {status: implemented, source: [crates/colophon-translate/src/row.rs#write]}
+  acceptance:
+    - {given: A record read as another kind, when: Carry a change back, then: Give what to write and refuse a change that would not read back exactly}

@@ -102,7 +102,7 @@ pub(crate) fn check_transition_members(
     change: &serde_json::Map<String, serde_json::Value>,
     issued_ms: i64,
 ) -> Result<(), Failure> {
-    state::transition_members(s, change, s.seq() + 1, issued_ms).map(|_| ())
+    state::transition_members(s, change, s.seq() + 1, issued_ms, false).map(|_| ())
 }
 
 impl State {
@@ -175,7 +175,9 @@ pub struct Persisted {
 /// 28: what an owner's device wrote is closed when it stops being one, and writing that ran out by the
 /// next change of law.
 /// 29: an entry names the recording of the entry before it, and a device's own ends of sessions count.
-const CHECKPOINT_VERSION: u32 = 29;
+/// 30: a change of law may keep what a permission that stays had written.
+/// 32: what an entry keeps that is no change of law is asked about under the law before it.
+const CHECKPOINT_VERSION: u32 = 32;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()

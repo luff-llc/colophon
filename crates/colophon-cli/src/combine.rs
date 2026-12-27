@@ -769,7 +769,7 @@ impl LocalClose<'_> {
             }
             others.push((
                 step.signer().to_owned(),
-                self.source_key(step.signer())?.sign_raw(step.body()),
+                self.source_key(step.signer())?.sign_raw(step.body())?,
             ));
         }
         Ok(others)
@@ -812,7 +812,7 @@ impl CloseAsideHost for LocalClose<'_> {
             .iter()
             .map(|id| {
                 Ok(colophon_core::v05::write::SignatureResult {
-                    signature: self.source_key(id)?.sign_raw(&body),
+                    signature: self.source_key(id)?.sign_raw(&body)?,
                     assertion: None,
                 })
             })

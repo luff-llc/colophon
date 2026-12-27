@@ -35,6 +35,14 @@ internal object OwnRequest {
         return bytes
     }
 
+    /** Keeps `raw` as the request of `memberId`, in place of an earlier one. */
+    fun keep(raw: ByteArray, medium: RecordMedium, memberId: String) {
+        val stored = try { medium.read(path(memberId)) } catch (_: StorageException) { null }
+        if (stored != null && stored.contentEquals(raw)) return
+        medium.forget(path(memberId))
+        medium.write(listOf(MediumWrite(path(memberId), raw)))
+    }
+
     /** The account a request envelope names (its body's `account`), or null when it does not parse. */
     fun account(raw: ByteArray): String? = try {
         val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body") ?: null

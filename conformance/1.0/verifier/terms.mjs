@@ -3,16 +3,18 @@ import { isNamespace } from "./epochs.mjs";
 import { byCodePoint, canonical, isObject, need } from "./law.mjs";
 
 const LABEL = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
-export const HOST = `(?=[a-z0-9.-]{1,253}(/|$))${LABEL}(\\.${LABEL})*`;
+// A port is 1 to 65535 with no leading zero, and never 443, which https:// alone already says.
+const PORT = "(:(?!443(/|$))([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?";
+const HOST = `(?=[a-z0-9.-]{1,253}([:/]|$))${LABEL}(\\.${LABEL})*`;
 export const RP = new RegExp(`^${LABEL}(\\.${LABEL})*$`);
 // A path is written in one way, so that no server takes it for another one.
 const PATH = "(/(?!\\.\\.?(/|$))[A-Za-z0-9._~-]+)*/?";
-const AUDIENCE = new RegExp(`^(https://${HOST}${PATH}|urn:[A-Za-z0-9._:~-]+)$`);
+const AUDIENCE = new RegExp(`^(https://${HOST}${PORT}${PATH}|urn:[A-Za-z0-9._:~-]+)$`);
 export const isAudience = (a) => typeof a === "string" && a.length <= 512 && AUDIENCE.test(a);
 /** The address of a home, which its signed calls name. */
 export const isAddress = (a) => isAudience(a) && a.startsWith("https://");
 const PURPOSE = /^[A-Za-z0-9.:_/-]{1,128}$/;
-const RECORD_KIND = /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)*$/;
+const RECORD_KIND = /^(?=.{1,128}$)[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$/;
 export const isRecordKind = (name) => typeof name === "string" && RECORD_KIND.test(name);
 export const ACCESS = ["read", "propose", "write"];
 const TERMS = ["records", "services", "expires", "writes", "depth", "conditions", "serves", "import"];

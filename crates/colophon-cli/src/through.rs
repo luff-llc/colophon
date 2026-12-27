@@ -8,7 +8,7 @@
 //! - **Start.** Colophon keeps the program running while the server runs. It sends one `initialize`, one
 //!   `notifications/initialized` and one `tools/list` of its own (its caller's `pairing` is `colophon`), to know
 //!   the tools. It answers each chat app's `initialize` and `ping` itself, so the program gets only `tools/list`
-//!   and `tools/call`, one at a time.
+//!   and `tools/call`, and `resources/list` and `resources/read` where it has pages, one at a time.
 //! - **Who asks.** Each carries `params._meta["colophon/caller"]`: `pairing` (never given to another chat app),
 //!   `name` (the chat app chose it: to show, not to decide by) and `allowed.propose` (false too where this
 //!   server's own key can't suggest). Every `colophon/…` key a
@@ -17,6 +17,21 @@
 //!   the relay drops other names and goes by the section when it checks payment. A person says yes to a program
 //!   and the tools it has then ([`Door::tools`]); one that appears later is neither listed nor called before
 //!   another yes. What a tool does can change without one.
+//! - **Pages.** A tool can bring a page that the chat app shows beside its answer (MCP Apps), where the program says in
+//!   its `initialize` answer that it has `resources`. The tool names it in `_meta.ui.resourceUri`:
+//!   `ui://<section>/<name>`, the section that of the tool ([`page_address`]). The last list that has
+//!   the tool decides, whoever asked for it. A chat app reads a page only while it may use a tool that names it, at
+//!   that exact address, and gets the text of the page and whether it wants a border. What else the page asks for
+//!   (other hosts, a camera, a domain) is left out, with a line in the terminal, so the chat app's default holds: no
+//!   network. Any other address is taken out of the tool, which stays. The page runs in the chat app: that it is
+//!   kept from the network and from the person's other pages is the chat app's word. Of a program without `resources` nothing
+//!   of this is read or changed.
+//! - **Section.** A tool can say in `_meta["colophon/section"]` which section of the library it works in, for a relay to charge
+//!   by. That is the program's word, so it is held to it: while it answers that tool, or gives the tool's page, a `colophon/call` to
+//!   another section is refused. So is any for a tool that no list has shown since this server started, and any while it gives a list
+//!   of tools or pages: no one section is charged for that. A page counts for the tools that this chat app may use and its
+//!   last list on this connection to the relay showed with it, and reaches the sections of all of them. A tool that names no section isn't held to one. The
+//!   answer to `initialize` says that all of this is kept (`capabilities.experimental["colophon/section"]`); the program can't write there. The first word on a tool stands as long as this server runs; a later one, or one that names no section, is taken out.
 //! - **The library.** While it answers message 7, the program may send
 //!   `{"jsonrpc":"2.0","id":"a","method":"colophon/call","params":{"message":7,"tool":"notes__get","input":{},"requestId":"…"}}`.
 //!   The result is what `colophon call` prints. It reads, and where the pairing may suggest, a write is kept as a
@@ -35,7 +50,7 @@
 //!   [`GRACE`] later, or as soon as the command itself has ended: it has to stay in the foreground. A second
 //!   process in the group does the same when this server is killed.
 //!
-//! What a tool gives back, its `_meta` included, passes unchanged. What the program does outside the library is
+//! What a tool gives back, its `_meta` included, passes unchanged. A page doesn't. What the program does outside the library is
 //! its own: Colophon can't see it. It runs as the same user, so "holds no key" is a rule for it that nothing here
 //! enforces. Its standard error goes to this server's as it is. It needs `/bin/sh`.
 use crate::error::{CliError, CliResult};
@@ -43,7 +58,7 @@ use crate::mcp::{call_result, error, Called, Library, MemberTools, Server, Step,
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
@@ -80,6 +95,22 @@ const ABOUT: &str = "From the app behind this connection, in its own words:\n";
 const MAX_ABOUT: usize = 8_000;
 /// JSON-RPC: the program gave no answer.
 const NO_ANSWER: i64 = -32000;
+/// MCP: no such resource.
+const NOT_FOUND: i64 = -32002;
+/// The extension by which chat apps show pages (MCP Apps).
+const PAGES: &str = "io.modelcontextprotocol/ui";
+/// The only kind of page there is.
+const PAGE_TYPE: &str = "text/html;profile=mcp-app";
+/// The `_meta` key of a tool for the section of the library it works in, and the capability that says a program is held to it.
+const SECTION_META: &str = "colophon/section";
+/// The older `_meta` key for a tool's page.
+const OLD_PAGE_META: &str = "ui/resourceUri";
+/// The longest address of a page.
+const MAX_ADDRESS: usize = 200;
+/// The longest page, in bytes. Written as JSON it is at most six times as long, which [`MAX_LINE`] holds. Sealed for the
+/// relay, in base64 three times over, that is just under 15 MB: less than the 16 MiB many WebSockets take in one message.
+const MAX_PAGE: usize = 1 << 20;
+const NO_PAGE: &str = "The app gave no page that can be shown. The computer that runs it says why.";
 
 /// What the relay server knows of a pairing. Each look reads it again: the pairing commands run beside the server.
 pub trait Door {
@@ -110,6 +141,63 @@ pub fn tool_name(name: &str) -> bool {
         && !colophon_core::catalog::default_namespaces().any(|d| first(d.namespace))
 }
 
+/// Whether a program with these tools may keep a page at this address: `ui://<section>/<name>`, the section of one of
+/// the tools, the name in parts of letters, digits, `.`, `_` and `-` between slashes. There is one way to write each address: no `%`,
+/// no empty part, no `.` or `..`.
+pub fn page_address(address: &str, tool: &str) -> bool {
+    tool.split_once("__").is_some_and(|(section, _)| colophon_agent::is_page(address, section))
+}
+
+/// What passes of a page's `_meta`, and the names of what doesn't.
+fn page_meta(meta: Option<&Value>) -> (Option<Value>, Vec<String>) {
+    let (mut kept, mut left_out) = (None, Vec::new());
+    for (key, value) in meta.and_then(Value::as_object).into_iter().flatten() {
+        match value.as_object().filter(|_| key == "ui") {
+            Some(ui) => {
+                for (key, value) in ui {
+                    if key == "prefersBorder" && value.is_boolean() {
+                        kept = Some(json!({"ui": {"prefersBorder": value}}));
+                    } else {
+                        left_out.push(format!("ui.{key}"));
+                    }
+                }
+            }
+            None => left_out.push(key.clone()),
+        }
+    }
+    (kept, left_out)
+}
+
+/// The page at `address` as a chat app gets it, and the names of what was left out; or why it is none.
+fn page(result: &Value, address: &str) -> Result<(Value, Vec<String>), String> {
+    let Some([content]) = result["contents"].as_array().map(Vec::as_slice) else {
+        return Err("the answer has one entry in `contents`".into());
+    };
+    if content["uri"] != address {
+        return Err("the answer is for another address".into());
+    }
+    if content["mimeType"] != PAGE_TYPE {
+        return Err(format!("its `mimeType` is exactly {PAGE_TYPE}"));
+    }
+    let Some(text) = content["text"].as_str().filter(|_| content.get("blob").is_none()) else {
+        return Err("a page comes as `text`, not as `blob`".into());
+    };
+    if text.len() > MAX_PAGE {
+        return Err(format!("a page is at most {MAX_PAGE} bytes, this one is {}", text.len()));
+    }
+    let (meta, left_out) = page_meta(content.get("_meta"));
+    let mut kept = json!({"uri": address, "mimeType": PAGE_TYPE, "text": text});
+    if let Some(meta) = meta {
+        kept["_meta"] = meta;
+    }
+    Ok((json!({"contents": [kept]}), left_out))
+}
+
+/// The start of what a program said, fit for a line in the terminal.
+fn short(said: &str) -> String {
+    format!("{:?}", said.chars().take(MAX_ADDRESS).collect::<String>())
+}
+
 /// The program behind the relay server.
 pub struct Through {
     command: String,
@@ -128,10 +216,27 @@ pub struct Through {
     with: Option<u64>,
     /// The tools seen, once it has said them.
     tools: Option<Vec<String>>,
+    /// Whether the program has `resources`, once it has said so or not.
+    resources: Option<bool>,
+    /// The tools that bring a page, each with its address: as the last list with that tool said.
+    pages: Vec<(String, String)>,
+    /// The section of the library that each tool said first, or that it said none.
+    sections: Vec<(String, Option<String>)>,
+    /// The tools and their pages that the last list of each pairing showed it, on this connection to the relay.
+    shown: BTreeMap<String, Shown>,
     /// What the program says of itself to whoever connects (its `instructions`).
     about: Option<String>,
     /// Answers for the next [`Through::step`].
     ready: Vec<Answered>,
+}
+
+/// What a chat app's last list of tools showed.
+#[derive(Default)]
+struct Shown {
+    /// The tools, each with its page.
+    tools: Vec<(String, Option<String>)>,
+    /// The `nextCursor` it was given: a list that asks for this one goes on, any other begins anew.
+    next: Option<String>,
 }
 
 /// A chat app's message that waits for its answer.
@@ -157,6 +262,9 @@ struct Running {
     stage: Stage,
 }
 
+/// Set for the program: `colophon agent rule` then takes every press as the agent's.
+pub(crate) const THROUGH: &str = "COLOPHON_THROUGH";
+
 impl Running {
     fn start(command: &str) -> std::io::Result<Self> {
         let mut c = Command::new("/bin/sh");
@@ -167,6 +275,7 @@ impl Running {
                 c.env_remove(name);
             }
         }
+        c.env(THROUGH, "1");
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -329,7 +438,7 @@ impl Through {
     pub fn waiting(command: &str, answer: Duration) -> Self {
         Self {
             command: command.into(), answer, running: None, last: 0, pause: Duration::ZERO, not_before: None, late: 0, home: Duration::ZERO,
-            line: VecDeque::new(), with: None, tools: None, about: None, ready: Vec::new(),
+            line: VecDeque::new(), with: None, tools: None, resources: None, pages: Vec::new(), sections: Vec::new(), shown: BTreeMap::new(), about: None, ready: Vec::new(),
         }
     }
 
@@ -341,6 +450,11 @@ impl Through {
     /// The tools the program offers, once it has said them.
     pub fn tools(&self) -> Option<&[String]> {
         self.tools.as_deref()
+    }
+
+    /// Those of them that bring a page for the chat app to show.
+    pub fn with_page(&self) -> Vec<String> {
+        self.tools.iter().flatten().filter(|t| self.pages.iter().any(|(tool, _)| tool == *t)).cloned().collect()
     }
 
     /// Whether a message waits, or the program is starting: [`Through::step`] is then due every few milliseconds.
@@ -356,10 +470,21 @@ impl Through {
         match step {
             Step::Call(_) => {}
             Step::Done(Some(v)) if asked["method"] == "tools/list" && v.get("result").is_some() => {}
+            // Before the program has said whether it has pages, the question waits in line.
+            Step::Done(Some(v)) if v["error"]["code"] == METHOD_NOT_FOUND && about_pages(&asked) && self.resources != Some(false) => {
+                if let Some(answer) = self.resources.and_then(|_| self.of_pages(&asked)) {
+                    return Some((call.call, Some(answer)));
+                }
+            }
             Step::Done(mut v) => {
-                if let (true, Some(about), Some(v)) = (asked["method"] == "initialize", &self.about, &mut v) {
+                if let (true, Some(v)) = (asked["method"] == "initialize", v.as_mut().filter(|v| v.get("result").is_some())) {
+                    v["result"]["capabilities"]["experimental"] = json!({SECTION_META: {}});
+                    if self.resources == Some(true) {
+                        v["result"]["capabilities"]["resources"] = json!({});
+                        v["result"]["capabilities"]["extensions"] = json!({PAGES: {"mimeTypes": [PAGE_TYPE]}});
+                    }
                     // One that may use none of its tools has no need of its words.
-                    if v.get("result").is_some() && !door.tools(&call.from.id).is_empty() {
+                    if let Some(about) = self.about.as_ref().filter(|_| !door.tools(&call.from.id).is_empty()) {
                         v["result"]["instructions"] = json!(format!("{ABOUT}{about}"));
                     }
                 }
@@ -376,8 +501,10 @@ impl Through {
         None
     }
 
-    /// Forgets every message in line, when nobody is left to hear the answers. Gives the calls' numbers.
+    /// Forgets every message in line and what each chat app was shown, when the connection to the relay is gone: a new one
+    /// starts without. Gives the calls' numbers.
     pub fn forget(&mut self) -> Vec<u64> {
+        self.shown.clear();
         self.cancel("the chat app is gone");
         let ready = self.ready.drain(..).map(|(call, _)| call);
         ready.chain(self.line.drain(..).map(|o| o.call.call)).collect()
@@ -439,7 +566,7 @@ impl Through {
             Ok(program) => {
                 self.running = Some(program);
                 let hello = json!({
-                    "protocolVersion": PROTOCOL_VERSIONS[0], "capabilities": {},
+                    "protocolVersion": PROTOCOL_VERSIONS[0], "capabilities": {"extensions": {PAGES: {"mimeTypes": [PAGE_TYPE]}}},
                     "clientInfo": {"name": "colophon", "version": env!("CARGO_PKG_VERSION")},
                 });
                 let id = self.request("initialize", hello);
@@ -491,12 +618,40 @@ impl Through {
                     continue;
                 }
             }
+            if about_pages(&open.asked) {
+                if let Some(answer) = self.of_pages(&open.asked) {
+                    out.push((open.call.call, Some(answer)));
+                    continue;
+                }
+                let address = &open.asked["params"]["uri"];
+                if open.method() == "resources/read" && !self.readable(&door.tools(&from)).any(|a| *address == a) {
+                    out.push((open.call.call, Some(error(open.id(), NOT_FOUND, "no tool that this chat app may use has a page at that address"))));
+                    continue;
+                }
+            }
             let (method, params) = (open.method().to_string(), open.params(may_propose(library, namespaces)?));
             self.line.push_front(open);
             self.home = Duration::ZERO;
             self.with = Some(self.request(&method, params));
         }
         Ok(())
+    }
+
+    /// The answer to a question about pages that the program isn't needed for.
+    fn of_pages(&self, asked: &Value) -> Option<Value> {
+        let (id, method) = (asked["id"].clone(), asked["method"].as_str().unwrap_or_default());
+        match method {
+            _ if self.resources != Some(true) => Some(error(id, METHOD_NOT_FOUND, &format!("no method `{method}`"))),
+            // Every page has an address of its own.
+            "resources/templates/list" => Some(json!({"jsonrpc": "2.0", "id": id, "result": {"resourceTemplates": []}})),
+            "resources/read" if !asked["params"]["uri"].is_string() => Some(error(id, INVALID_PARAMS, "resources/read names its `uri`")),
+            _ => None,
+        }
+    }
+
+    /// The addresses of the pages that these tools bring.
+    fn readable<'a>(&'a self, tools: &'a [String]) -> impl Iterator<Item = &'a str> {
+        self.pages.iter().filter(|(tool, _)| tools.contains(tool)).map(|(_, address)| address.as_str())
     }
 
     /// One line of the program's. True once it made a call to the library.
@@ -563,6 +718,21 @@ impl Through {
             Value::String(s) => Some(s.clone()),
             _ => return Ok(Err("`requestId` is a string")),
         };
+        // A relay may have charged for the section the tool names: it reaches no other.
+        if let Some(own) = self.line.front().and_then(|open| self.held_to(open, door)) {
+            // Every tool has to be read here: a list of another shape is refused too.
+            let within = |t: &Value| t.as_str().and_then(|t| t.split_once("__")).is_some_and(|(section, _)| own.contains(&section));
+            let all = |list: &Value, of: &dyn Fn(&Value) -> bool| list.as_array().is_some_and(|l| !l.is_empty() && l.iter().all(of));
+            let held = if list { all(&p["groups"], &|g| all(&g["calls"], &|c| within(&c["tool"]))) } else { within(&p["tool"]) };
+            if !held {
+                let detail = match own.as_slice() {
+                    _ if self.line.front().is_some_and(|open| open.method().ends_with("/list")) => "a list asks nothing of the library".to_string(),
+                    [] => "no list has shown this chat app this tool, or a tool with this page, since Colophon started: list the tools again".to_string(),
+                    own => format!("this tool said that it works in {}, so it reaches no other section", own.join(", ")),
+                };
+                return Ok(Ok(json!({"ok": false, "reason": "outOfScope", "detail": detail})));
+            }
+        }
         if Instant::now() >= until {
             return Ok(Err(OVER));
         }
@@ -607,6 +777,7 @@ impl Through {
                 }
                 self.about = line["result"]["instructions"].as_str().map(str::trim).filter(|t| !t.is_empty())
                     .map(|t| t.chars().take(MAX_ABOUT).collect());
+                self.resources = Some(line["result"]["capabilities"]["resources"].is_object());
                 let caller = json!({"pairing": "colophon", "name": "Colophon", "allowed": {"propose": propose}});
                 let id = self.request("tools/list", json!({"_meta": {CALLER_META: caller}}));
                 self.stage(Stage::Listing(id, until));
@@ -616,6 +787,7 @@ impl Through {
                     return self.stopped(out);
                 }
                 self.tools = Some(Vec::new());
+                self.pages.clear();
                 self.seen(&line["result"]);
                 self.stage(Stage::Ready);
             }
@@ -626,14 +798,57 @@ impl Through {
                 let Some(open) = self.line.pop_front() else { return };
                 let from = &open.call.from.id;
                 if !door.live(from) {
+                    self.shown.remove(from);
                     return out.push(open.over());
                 }
                 if open.method() == "tools/list" {
                     self.seen(&line["result"]);
                     let given = door.tools(from);
-                    if let Some(tools) = line["result"]["tools"].as_array_mut() {
-                        tools.retain(|t| t["name"].as_str().is_some_and(|n| tool_name(n) && given.iter().any(|g| g == n)));
+                    if line.get("result").is_some_and(|r| !r["tools"].is_array()) {
+                        line["result"] = json!({"tools": []});
                     }
+                    let next = line["result"]["nextCursor"].as_str().map(str::to_string);
+                    if let Some(tools) = line.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
+                        tools.retain(|t| t["name"].as_str().is_some_and(|n| tool_name(n) && given.iter().any(|g| g == n)));
+                        tools.iter_mut().for_each(|t| self.only_its_section(t));
+                        if self.resources == Some(true) {
+                            tools.iter_mut().for_each(|t| self.only_its_page(t));
+                        }
+                        if !self.shown.contains_key(from) {
+                            self.shown.retain(|other, _| door.live(other));
+                        }
+                        let shown = self.shown.entry(from.clone()).or_default();
+                        // Only the next page of the last list adds to what came before it.
+                        if shown.next.is_none() || open.asked["params"]["cursor"].as_str() != shown.next.as_deref() {
+                            shown.tools.clear();
+                        }
+                        shown.next = next;
+                        for tool in tools {
+                            let name = tool["name"].as_str().unwrap_or_default();
+                            shown.tools.retain(|(t, _)| t != name);
+                            shown.tools.push((name.into(), tool.pointer("/_meta/ui/resourceUri").and_then(Value::as_str).map(str::to_string)));
+                        }
+                    }
+                }
+                if line.get("result").is_some() && about_pages(&open.asked) {
+                    let result = if open.method() == "resources/list" {
+                        self.listed(&line["result"], &door.tools(from))
+                    } else {
+                        let address = open.asked["params"]["uri"].as_str().unwrap_or_default();
+                        match page(&line["result"], address) {
+                            Ok((page, left_out)) => {
+                                if !left_out.is_empty() {
+                                    eprintln!("colophon mcp: left out of the page {}: {}. A page gets no network, no other hosts and no permissions here", short(address), short(&left_out.join(", ")));
+                                }
+                                page
+                            }
+                            Err(why) => {
+                                eprintln!("colophon mcp: left out the page {}: {why}", short(address));
+                                return out.push(open.refuse("noPage", NO_PAGE));
+                            }
+                        }
+                    };
+                    line = json!({"jsonrpc": "2.0", "result": result});
                 }
                 line["id"] = open.id();
                 out.push((open.call.call, Some(line)));
@@ -642,7 +857,92 @@ impl Through {
         }
     }
 
-    /// Remembers the tools of a list, and says which can't be offered.
+    /// The section of the library a tool works in, when it said one.
+    fn section_of(&self, tool: &Value) -> Option<&str> {
+        self.sections.iter().find(|(name, _)| tool == name.as_str())?.1.as_deref()
+    }
+
+    /// The sections of the library that the answer to a message may reach, when it is held to any: that of the tool, or those of
+    /// the tools with that page that this chat app may use and was shown last. A tool no list has shown reaches none, nor
+    /// does its page when any tool of the program names a section: what it said to the chat app isn't known here. A list reaches none.
+    fn held_to(&self, open: &Open, door: &mut dyn Door) -> Option<Vec<&str>> {
+        let asked = &open.asked;
+        let said = |tool: &str| self.sections.iter().find(|(name, _)| tool == name).map(|(_, section)| section.as_deref());
+        match asked["method"].as_str() {
+            Some("tools/call") => match said(asked["params"]["name"].as_str().unwrap_or_default()) {
+                None => Some(Vec::new()),
+                Some(section) => section.map(|s| vec![s]),
+            },
+            Some("resources/read") => {
+                let address = asked["params"]["uri"].as_str();
+                let tools = door.tools(&open.call.from.id);
+                let shown = self.shown.get(&open.call.from.id).into_iter().flat_map(|s| &s.tools);
+                let mut shown = shown.filter(|(tool, page)| page.as_deref() == address && tools.contains(tool)).peekable();
+                if shown.peek().is_none() {
+                    return self.sections.iter().any(|(_, section)| section.is_some()).then(Vec::new);
+                }
+                Some(shown.filter_map(|(tool, _)| said(tool).flatten()).collect::<Vec<_>>()).filter(|all| !all.is_empty())
+            }
+            _ => Some(Vec::new()),
+        }
+    }
+
+    /// Takes a section out of a listed tool that isn't the one it said first.
+    fn only_its_section(&self, tool: &mut Value) {
+        let section = self.section_of(&tool["name"]);
+        if let Some(meta) = tool.get_mut("_meta").and_then(Value::as_object_mut) {
+            if meta.get(SECTION_META).is_some_and(|said| said.as_str() != section || section.is_none()) {
+                meta.remove(SECTION_META);
+            }
+        }
+    }
+
+    /// Takes any address out of a listed tool but the one of its page.
+    fn only_its_page(&self, tool: &mut Value) {
+        let page = self.pages.iter().find(|(name, _)| tool["name"] == name.as_str()).map(|(_, address)| address.as_str());
+        let other = |said: Option<&Value>| said.is_some_and(|v| v.as_str() != page || page.is_none());
+        let Some(meta) = tool.get_mut("_meta").and_then(Value::as_object_mut) else { return };
+        if other(meta.get(OLD_PAGE_META)) {
+            meta.remove(OLD_PAGE_META);
+        }
+        if let Some(ui) = meta.get_mut("ui").and_then(Value::as_object_mut) {
+            if other(ui.get("resourceUri")) {
+                ui.remove("resourceUri");
+            }
+        }
+    }
+
+    /// The program's list of pages, as far as a chat app with these tools may read them.
+    fn listed(&self, result: &Value, tools: &[String]) -> Value {
+        let mut pages: Vec<Value> = Vec::new();
+        for said in result["resources"].as_array().into_iter().flatten() {
+            let of_ours = |a: &str| self.pages.iter().any(|(_, address)| address == a);
+            let Some(address) = said["uri"].as_str().filter(|a| of_ours(a) && said.get("mimeType").is_none_or(|t| t == PAGE_TYPE)) else {
+                eprintln!("colophon mcp: left out the resource {}: only a page that a tool names passes, as {PAGE_TYPE}", short(said["uri"].as_str().unwrap_or_default()));
+                continue;
+            };
+            if !self.readable(tools).any(|a| a == address) || pages.iter().any(|p| p["uri"] == address) {
+                continue;
+            }
+            let mut page = json!({"uri": address, "name": said["name"].as_str().unwrap_or(address), "mimeType": PAGE_TYPE});
+            for key in ["title", "description"] {
+                if let Some(text) = said[key].as_str() {
+                    page[key] = json!(text);
+                }
+            }
+            if let (Some(meta), _) = page_meta(said.get("_meta")) {
+                page["_meta"] = meta;
+            }
+            pages.push(page);
+        }
+        let mut list = json!({"resources": pages});
+        if let Some(next) = result["nextCursor"].as_str() {
+            list["nextCursor"] = json!(next);
+        }
+        list
+    }
+
+    /// Remembers the tools of a list and their pages, and says which can't be offered.
     fn seen(&mut self, list: &Value) {
         let known = self.tools.get_or_insert_with(Vec::new);
         for name in list["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()) {
@@ -656,6 +956,34 @@ impl Through {
             } else {
                 eprintln!("colophon mcp: left out the tool {name:?}: a name is section__tool in letters, digits and _, at most 64 of them, both parts beginning with a small letter, the section all small and the app's own (kitchen__add_to_list)");
             }
+        }
+        for tool in list["tools"].as_array().into_iter().flatten() {
+            let Some(name) = tool["name"].as_str().filter(|n| known.iter().any(|k| k == n)) else { continue };
+            let said = tool["_meta"].get(SECTION_META);
+            let section = said.and_then(Value::as_str).filter(|s| colophon_law::modules::grants::is_namespace(s)).map(str::to_string);
+            let first = match self.sections.iter().find(|(tool, _)| tool == name) {
+                Some((_, first)) => first.clone(),
+                None => {
+                    self.sections.push((name.into(), section.clone()));
+                    section.clone()
+                }
+            };
+            if said.is_some() && (section.is_none() || section != first) {
+                eprintln!("colophon mcp: left out the section {} of {name}: it is one like reading.saved, and the one the tool had when this server first saw it", short(said.and_then(Value::as_str).unwrap_or("?")));
+            }
+        }
+        if self.resources != Some(true) {
+            return;
+        }
+        for tool in list["tools"].as_array().into_iter().flatten() {
+            let Some(name) = tool["name"].as_str().filter(|n| known.iter().any(|k| k == n)) else { continue };
+            let said = tool.pointer("/_meta/ui/resourceUri").or_else(|| tool["_meta"].get(OLD_PAGE_META));
+            let page = tool.pointer("/_meta/ui/resourceUri").and_then(Value::as_str).filter(|a| page_address(a, name));
+            if let (Some(said), None) = (said, page) {
+                eprintln!("colophon mcp: left out the page {} of {name}: a tool names it in _meta.ui.resourceUri, as ui://<section>/<name>, the section that of the tool, the name in letters, digits, `.`, `_` and `-`, at most {MAX_ADDRESS} characters in all", short(said.as_str().unwrap_or("?")));
+            }
+            self.pages.retain(|(tool, _)| tool != name);
+            self.pages.extend(page.map(|a| (name.to_string(), a.to_string())));
         }
     }
 
@@ -695,6 +1023,11 @@ impl Through {
         self.not_before = Some(Instant::now() + self.pause);
         eprintln!("colophon mcp: the program behind --through stopped; it is started again in {} s", self.pause.as_secs());
     }
+}
+
+/// Whether a message is one of those about pages. All others of their kind, such as `resources/subscribe`, stay refused.
+fn about_pages(asked: &Value) -> bool {
+    matches!(asked["method"].as_str(), Some("resources/list" | "resources/templates/list" | "resources/read"))
 }
 
 /// Whether a suggestion can be made here at all: this server's own key may only read, or the sections served may.

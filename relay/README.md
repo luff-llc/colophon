@@ -19,24 +19,30 @@ the tests, but exchange between them (forwarding and candidate exchange) is expe
 
 ## Devices asking to join
 
-A home keeps an inbox of devices asking to join its library (`colophon_core::v05::inbox`), so
-a request no longer travels only as a QR code or copied text:
+A home keeps an inbox of devices and apps asking to join its library (`colophon_core::v05::inbox`;
+a browser asks as an app), so a request no longer travels only as a QR code or copied text:
 
-- `POST {base}/requests`, `Content-Type: application/json`, the device's signed request envelope
+- `POST {base}/requests`, `Content-Type: application/json`, the asker's signed request envelope
   (at most 16 KiB). Open: the envelope is signed by the key it names. 201 when new, 200 for the
-  same request again; 403 `otherLibrary` or `notADevice`, 409 `ended`, `stale` or
+  same request again; 403 `otherLibrary`, or `notADevice` for an agent's
+  or a server's request, 409 `ended`, `stale` or
   `fromTheFuture`, 429 `tooMany` (30 new requests an hour from one address), 507 `full`.
   It holds 32. When it is full, a request from an address with fewer takes the place of the oldest
   from the address with the most; between addresses with as many, only one held for 10 minutes goes.
-- `GET {base}/requests/<member ID>`: the asking device's answer, `{"state": "waiting" |
+  A home of an earlier version answers `notADevice` to an app too, and one without an inbox 404: a
+  browser then says that it can't be told of a refusal.
+- `GET {base}/requests/<member ID>`: the asking device's or app's answer, `{"state": "waiting" |
   "declined", "askedMs", "endsMs", "declinedMs"}`. Open; no label, terms or key.
 - `GET {base}/requests` and `POST {base}/requests/<member ID>/decline`: for the library's own
   keys (a controller holding `approve` or `control`) and devices only, each with a
   `colophon.home.read` call by its own key bound to the request (no links).
 
+A browser reaches the first two from a web app's origin only when that origin is in the relay's
+CORS list, as for the rest of the library.
+
 Every request ends a week after it was made, declined or not; a Don't Allow is never taken back
-by the same request sent again. Allowing is an ordinary grant: the inbox forgets a device once
-it is let in.
+by the same request sent again. Allowing is an ordinary grant: the inbox forgets a request once
+its device or app is let in. (An app's request that was scanned or pasted keeps no end.)
 
 A new device that has no library address yet uses the meeting place, `/v1/meetings/<id>` with
 `id` the SHA-256 hex of `colophon/meeting/1\n` and its short code: `PUT` `{"label"}` opens it
@@ -50,6 +56,47 @@ making room counts it by its /48, and an IPv4 address by its /24, which one cust
 request has the proxy's address, so everyone shares one limit and one sender can use it up. Someone who posts from dozens of
 unrelated networks can still keep a full inbox or meeting place full. Joining by a scanned or copied
 request needs neither.
+
+## Who follows the library
+
+A home notes how far each key and app has read (`colophon_core::v05::readers`), so that a device
+or agent that stopped following the library is seen, and so that the owner can be asked before a
+change somebody couldn't read:
+
+- Every answer under `/v1/libraries/` carries `Colophon-Reads: <n>`: this home reads that far
+  itself and keeps readers. An app answers it with its own `Colophon-Reads: <n>; <app>/<version>`,
+  and sends that only to a home that said so.
+- Each accepted call by a key's or device's own signature (no links) updates one row per signer and
+  app: the app's name and version, what it reads, the entry it had read to, the time, and since
+  when it has kept calling from there while the home held more. A refused, unsigned or repeated
+  call notes nothing. An open stream keeps the row of an up to date reader fresh.
+- `GET {base}/readers`: `{"since", "readers": [{"signer", "app", "version", "reads", "seq", "at",
+  "behindSince"?}]}`, for the same callers as `GET {base}/requests`. `since` is when this home
+  began keeping them: before it, nothing is known. At most 512 rows, the longest silent dropped.
+
+An app that asks to be let in sends the same header with `POST {base}/requests` and with a
+meeting's request. The home gives the number back beside the request as `reads` (`null` for an app
+that says nothing), so the person who answers can be told that the app is too old for the library.
+It is the app's own unsigned word.
+
+Before a library is made at a home, or a home is added to one, an app reads the header from any
+answer under `/v1/libraries/` (a 404 carries it too) and makes nothing at a home that reads less
+than the library asks.
+
+Each row is what an app said of itself in a header that no signature covers (only the call is signed),
+and the home passes it on: an app can say it reads more or less than it does, and a home can leave a
+row out or change it. So a row never proves anything, no change that takes access away waits for one,
+and a time ahead of the reader's own clock counts as not known. A change that is refused until this
+home is updated is refused on the same kind of word, which is why a person can still take access away
+without it.
+
+It is this home's word only: shown to the library's own keys and devices and used to ask a person,
+never to decide who has access. It holds app names and versions, so treat `readers.json` as private.
+New rows and changed places are written at once, the time of the last call at most every five
+minutes; a list that is lost or damaged begins again with a new `since`.
+
+Deploy homes before the apps that use this: an app can warn only about what a home has noted, and
+says what it reads only to a home that asks.
 
 ## Batch record reads
 
@@ -514,6 +561,7 @@ proposed 0.6 batch read to the 0.3 endpoints (`changes`, `records/...`).
 | --- | --- |
 | `GET {base}` | 200 as 0.3 plus `"home":{"member":"<ID>"}` |
 | `GET {base}/head` | 200 the latest head this home signed, after producing the due one (§13.3); 503 with `Retry-After: 1` when a head is due and cannot be signed yet (the clock has not passed the latest head's `issued`, or the history stops at a fork): the older head is never served in its place; 404 if none. Public. The same at `records/heads/<this home>.json`. |
+| `GET {base}/readers` | Who follows the library. See [Who follows the library](#who-follows-the-library). |
 | `POST {base}/records/batch` | Ordered per-path results under a single `colophon.home.read` call. See [Batch record reads](#batch-record-reads). |
 | `GET {base}/authority?after=&limit=` | 200 `{"entries","receipts","more"}`, 1–64 from `after + 1`, under 13.4; `receipts` holds the receipts of a successor genesis. At a fork: the prefix, then every candidate held from the fork's seq, in seq then digest order |
 | `POST {base}/authority` | `{"from","entries","receipts"}`: 200 `{"head","receipts"}`; 409 with the current head; 421 `{"endpoints"}` from a non-primary home; 422 `{"result"}`. No credential needed. |
@@ -613,6 +661,7 @@ manually removing a lock. Containers also use a [volume lease](../docs/self-host
 <dataDir>/<slot>/forward.json     home slots: what each other home has been sent
 <dataDir>/<slot>/alive.json       home slots: the serving lease's end (serving intervals, §13.1)
 <dataDir>/<slot>/routes.json      home slots: registered notice routes (includes private addresses)
+<dataDir>/<slot>/readers.json    home slots: who follows the library (app names and versions)
 <dataDir>/<slot>/notices.jsonl   home slots: durable queue of public notice metadata
 <dataDir>/<slot>/notice-commit.json  home slots: temporary journal for crash recovery of a queue append
 <dataDir>/<slot>/push.json       home slots with a push key: the last notice taken from the queue, and the pushes still to send

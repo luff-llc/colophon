@@ -210,7 +210,7 @@ colophon query <tool> [args]    # sugar for read tools; pages with --cursor/--li
 colophon sync                   # catch up once and exit
 colophon watch [<namespace>…] [--kinds <kind>,…]   # one JSON line per change, until interrupted
 colophon blob get <ref> [-o <file>]   # read a blob the grant covers
-colophon proposals [--mine]     # proposals and how each was resolved
+colophon proposals              # proposals this key can read, its own included, and how each was resolved
 colophon log [--mine]           # what this member wrote
 colophon leave                  # drop the key and replica; ask a device to revoke
 colophon mcp                    # serve the same tools over stdio (tools/list, tools/call)
@@ -271,10 +271,10 @@ An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> 
 command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.
 
 - Colophon keeps it running, and sends one `initialize`, `notifications/initialized` and one `tools/list` of its
-  own at each start. After that it passes on `tools/list` and `tools/call` only, one at a time, under message IDs
+  own at each start. After that it passes on `tools/list` and `tools/call` only (and what is about pages, below), one at a time, under message IDs
   of its own. It answers each chat app's `initialize` and `ping` itself, and gives the program's `instructions`
   (the first 8,000 characters) as the app's own words, to those that may use one of its tools. Answers pass unchanged, `_meta` included, except for the
-  tools left out below.
+  tools left out below and for pages.
 - Put what a chat app has to know in the descriptions of the tools: those always pass. The relay may put its own
   `instructions` in place of the program's. Ligature does so at `/mcp` and at an app's own address, and passes them on
   only at a library's own address (`/t/<library>/mcp`).
@@ -283,7 +283,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   `{"pairing": "…", "name": "Chat", "allowed": {"propose": true}}`. Keep state (an undo list, say) under
   `pairing`, never `name`, which the chat app chose. `propose` is true where that chat app may suggest and the
   server's own key can. The tools may differ for each caller. Colophon's own `tools/list` has the pairing
-  `colophon`: give it every tool, in one page. Refuse a message with no caller: it didn't come through here.
+  `colophon`: give it every tool, in one page. One that no list has shown since the server started gets nothing from the library. Refuse a message with no caller: it didn't come through here.
   Other `colophon/…` keys of a chat app are dropped, except `colophon/requestId`.
 - A tool's name is `section__tool`: the section in small letters and digits and the app's own (`kitchen__add_to_list`), the tool in
   letters, digits and `_`, each beginning with a small letter, 64 characters in all. Relays and chat apps take no others. Other names, and the shared sections (`library`, `notes`, `reading`, …), are left
@@ -292,6 +292,18 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   later, or a pairing approved before the server ran with `--through`, waits for
   `mcp-approve --tools <a,b> <pairing id>`; `mcp-pairings` lists what waits. What a known tool does can change
   without another yes.
+- A tool can bring a page that the chat app shows (MCP Apps). The program says `"resources": {}` in the capabilities of its `initialize`
+  answer, names the page in the tool's `_meta.ui.resourceUri` and answers `resources/read`. The address is `ui://<section>/<name>`: the
+  section of that tool, the name in letters, digits, `.`, `_` and `-`, with `/` between parts, 200 characters in all. Any
+  other address is taken out of the tool, and the tool stays. Name the same page to every caller: the last list decides. A chat app
+  can read a page only while it may use a tool that names it, and `resources/list` shows it no others. `mcp-approve` says which tools bring a
+  page. A tool that has a yes can bring another page later without a new one. A chat app that connects before the program
+  has started isn't told of pages until it connects again.
+- The answer has one entry in `contents`: the address asked for, the `mimeType` `text/html;profile=mcp-app` and the page as `text`, never `blob`,
+  at most 1 MiB. Of its `_meta` only `ui.prefersBorder` passes. `csp`, `permissions` and `domain` don't, so the chat app's default holds,
+  which gives the page no network: put everything into the page. What is left out is said in the terminal. The default is the chat app's to
+  keep. The relay has to pass `resources/list` and `resources/read` on, and take messages of the page's size: sealed, about two and a half
+  times the page, at most just under 16 MiB. A program that doesn't say `resources` is served as before, and what its tools name is left as it is.
 - For the library, the program asks back on the same pipe while it answers, naming the message by the `id` it got:
   `{"jsonrpc": "2.0", "id": "a", "method": "colophon/call", "params": {"message": 7, "tool": "notes__get", "input": {}, "requestId": "…"}}`
   (`input` and `requestId` may be left out). `tool` is the CLI's name, dots included. Chat apps get only the program's
@@ -346,7 +358,7 @@ and a chat app without a program with the tool `<section>__suggest`, offered whe
 - `requestId` is needed. The same request again suggests only the groups that are missing, also after a crash or a lost
   answer, and one that was answered is not asked again. Another title, or a chat app that has another name since, makes no
   other list. It costs the home nothing for what is there. The same ID with a
-  group changed or left out is refused as `conflict`, with the state of each group there is: take a new ID for what is left.
+  group changed or left out is refused as `conflict`, with the ID and state of each group there is, in whatever section: take a new ID for what is left.
 - The home gets one request for each new group, none for its calls, and one catch-up before. With `"published": false` the
   list is kept on this computer: ask again with the same ID to send it.
 - A list that can't be finished in time, or stops for another reason, is `{"ok": false, "reason", "list", "groups"}`
@@ -366,7 +378,83 @@ There `ColophonSession.suggestions` gives the name and the title fit to be shown
 change has the kind `colophon.suggest` too, with one child: an app that reads suggestions by their kind looks inside (`Suggestion.alone`). A list is answered once it is
 stored on that device, with no `published`: it goes to the homes with the next sync.
 
-### 5.2 Through a five-verb door
+### 5.2 The agent area, cards and showcases
+
+An app can say which of its controls an agent may use. That is its **agent area**: a document with named actions, each
+with the control the app lights up. The agent calls an action by name and never clicks. What saves, sends, approves, pays,
+shares, removes, declines, undoes or opens the app's own page is the person's to press. What an agent shows is a **card**, as data: the app draws it.
+
+The rules, the limits and the refusals are in the crate `colophon-agent`, and `conformance/area.json` there holds them as cases, with
+two areas and two showcases beside it. `cards.json` is the table of cards. Colophon owns all of these. An app brings its area and its showcase, and calls
+the rules through `agentRule` (Swift and Kotlin take and give JSON text, JavaScript values with types); it keeps no second copy. `colophon agent area`, `play` and `replay` check and
+show the documents, and `examples/agent-area` is a small app that uses them. This section says only what no check can.
+
+- **Wire every control through `press`**, the agent's calls and the person's own presses alike. On `ok` do what the control does, with
+  the `input` of the answer. Do nothing on any other answer. `by` is `person` only for a press the app itself saw on its own screen.
+- **A card in a chat app has no control that is only the person's.** A chat app can't show who pressed: a call from a card there and one
+  of its model look the same. So an area gives tools only for what an agent may do, and what a card there sends is a
+  suggestion (`does: suggest`), under the pairing's permission. For a program behind `--through`, `colophon agent rule` takes every press as the agent's, whatever `by` says, answers
+  no `accept`, and never replays an answer as the person's. That helps an honest program and stops no other: one that clears `COLOPHON_THROUGH`, or uses an SDK, says `agent` itself, and
+  nothing here can check it. What holds whatever a program says is the library's side: through a chat app it can only suggest. The person answers it in the app. A chat app that may save (`mcp-approve --save`) can
+  report a yes to one change (§5.1), but never to one that can't be undone. That answer names the chat app (`heard`, from the pairing), and a replay says `reported` and
+  `by: agent`, never that the person took it. Show it so: "Chat says you said yes". `replay` says `person` only of an answer that a member who is no agent wrote: pass the `answer`
+  records with their `author` (`updated.author`), and `agents`: the IDs of all `agent` records, the request's `by`, and every member the library lists that was let in as an
+  agent or a program, also without an `agent` record. One that is missing there counts as the person. Without `author` or `agents` every yes is `reported`. An agent and
+  a person who share one key look the same, so give the agent its own.
+- **The page of an area** goes only to the actions that open a card (`card: true`), or to those that look where no action says so: a chat app
+  may open a page anew at each call of a tool that names one. The open card calls a look action itself to see what the agent changed.
+- **A whole list in one press**: an input of the type `list` says in `of` what each item has, and in `most` how many there may be (at most 200). A press holds 256 KiB in
+  all; more goes in several. What is wrong in an item is named by its place (`links.3.url`, the first item is 0). A web address has the type `address`, up to 8,192 characters.
+  The rule checks how it is written; whether to open it is the app's to judge.
+- **The section of the library** (`library: reading.saved`) says where the area's records are, since the names of its tools can't have a dot. Each tool carries
+  it as `_meta["colophon/section"]`, and a relay may charge by it in place of the section in the name; a page costs what the tools of this chat app that name it
+  cost, all of them where they work in different sections. It is the program's own
+  word, so Colophon holds it to that behind `--through`: while the program answers such a tool or gives its page, its `colophon/call` reaches that section only, and the first
+  section a tool names stands while the server runs. It gives no access: what a chat app may read or suggest is its pairing's. A tool that never asks the library can name
+  any section, so a relay that asks a person shows it as "the app says", and takes it only from the device's list of tools.
+  A server that holds the program to all this says so in its `initialize` answer, `capabilities.experimental["colophon/section"]`, which the program can't write. Without it a
+  relay goes by the section in the name. The mark is the same for every chat app as long as a connection of the device lasts. It speaks only of tools that name a section. Any other tool may reach
+  everything that the pairing may, whatever the section in its name. The last `tools/list` of a chat app counts, its next page (with the `cursor` it was given) adds to it,
+  a list with any other cursor begins anew, and both sides start without any at each new connection of the device. Until the chat app has listed its tools again, a page
+  of a program that names sections gets nothing from the library; the page itself still opens. Chat apps often list once, so when a device connects anew a
+  relay tells them that the list changed (`notifications/tools/list_changed`) or ends their sessions. One that keeps no session lists for the chat itself, as that chat's pairing
+  and to the last `cursor`, before it passes on the next call or page: the last list given to a pairing counts, whoever asked for it. In every case a relay passes on no tool or
+  page that isn't in that list, and no page while a list of that chat is unanswered, or the list could change between the charge and the page. While the program gives a list of tools or pages, it gets nothing from the library either.
+  What a program kept from an earlier answer is its own: nothing here can take that back.
+- **A card whose server keeps nothing** is fine, for a person who has no library yet. The call that opens the card holds the whole list, and the card keeps it. When something is
+  ticked, the card tells the chat app all that is ticked now (`ui/update-model-context`: the last one replaces those before). Such an area has the
+  action that opens the card and no `draft` that changes an open one: to change the list the agent opens a new card. What the card says there comes
+  from a page, so nobody may take it for the person's press.
+- **What the person typed** is never refused by `press` for its length or its characters, only for being no text or over 256 KiB with the rest (`large`): the app's own
+  rules judge it, and say what is wrong. An agent's text has the limits of its tool.
+- **On a web page** only `event.isTrusted` of the `click` or the key press tells a person from a script: a form's `submit` and a box's `change` are trusted too when a
+  script called `click()` or `requestSubmit()`. A program that drives the browser from outside looks like the person, and nothing here can tell.
+- **Opening the app's own page** (`does: open`) is the person's. In a chat app the card does it without a tool (`ui/open-link`). Put what it hands over after a `#` in the
+  address, which browsers don't send to a server, and let the page ask before it saves: anyone can make such an address.
+- **In a chat app's card** use a button, not a form, which the chat app's frame may not let a page send. In `ui/message`, `content` is a list of blocks.
+- **Light up the control** whose identifier is `control` while the action runs, and say in words that the agent did it. The identifier is
+  the one the app gives its accessibility tools. Use it for that control only, and keep it when the label changes.
+- **`does` is the app's word.** Colophon checks that an agent gets no action that says `save`. It can't check that a `draft` saves nothing.
+- **A player shows "Sample"** all the time a showcase is on the screen (`sample` is true), and never beside real records without it. A showcase
+  is played from its frames: the app calls no control of its own for it, and writes nothing.
+- **Showing a replay**: `state` says what became of a change now, and `there` that it holds though nobody said yes. `control` is where the app shows
+  such a change, not something the agent pressed. With `from: session` the frames are the app's own notes, which no record confirms: say so.
+- **A card of changes** shows every field that every part writes, with what was there before. The label is the agent's words and may say something else, so it never stands
+  alone. A `condition` stands apart from the quote. A part marked `quiet` may be one line such as "and a note", which names its kind. Only the app's own program sets `quiet`,
+  never a model. An item has one at most, and it only makes a new record. When `leftOut` isn't empty, the card says that there is more.
+- **What can't be undone** (`lasting`, of an item and of each part) is read from the app's kinds, not from what a change says of itself, so pass all of `kinds`, to `take`, `putBack` and `undo` too. An item best holds one
+  such change: if the library refuses a second, the first stays. The card says
+  "can't be undone" at the item before the yes, and no Undo is shown after it: show Undo only where `replay` says `undo`.
+- **Give `touch`** (the agent's brief has it, and it may stand alone) to `changesCard` and `accept`: what the agent isn't meant to write is then left out, as `notCovered`. What is of a
+  kind the app doesn't have always is. That holds for a `quiet` part too: when your program adds one, add its kind to the `touch` you give here.
+- **After `accept`** nothing is written yet. For each place, in the order of its answer, `take` with the records as they are by then, and write an `answer`. The same yes
+  again finds nothing left to write. What wasn't ticked waits: it isn't declined. Two that can't both be made, such as two numbers for the same thing, are refused as `clash`,
+  with the lower one's place: say so, and let the person choose. On `moved` or `changed` draw the card again.
+- **After an Undo** the offer waits again: give the `answer` as it is (`undone`), and it is on the card, not ticked. A replay says `undone` where the person took it back, and `gone` when it no longer fits.
+  Whether it can be ticked now is for `changesCard` to say.
+  Only the person takes it again, in the app: refuse a yes to it that a chat app or an agent reports.
+
+### 5.3 Through a five-verb door
 
 Some agent connections offer a small fixed set of verbs for every source (`sources`, `find`,
 `read`, `add`, `ask`), where a source contributes nouns and never new verbs. A Colophon account
@@ -378,7 +466,7 @@ vocabulary. Each tool spec carries the door verb it answers to:
 | `sources` | The namespaces the caller's terms cover, with access level and expiry. |
 | `find` | Paged queries (`books`, `items`, …). |
 | `read` | Single-object queries (`book`, `note`, …) and blob reads. |
-| `add` | Kinds that create an object (`addBook`, `capture`, `addNote`, `recommend`, …). |
+| `add` | Kinds that create an object (`addBook`, `capture`, `addNote`, …). |
 | `ask` | Request kinds (§3.3 rule 3), where the caller is entitled to ask. |
 
 Kinds that change existing state (`setPlan`, `setState`, `editBook`) have no verb among the five.
@@ -448,7 +536,7 @@ The table describes the tools and agent policy for [reading.books](domains/readi
 
 | Tool | Agent policy | Notes |
 | --- | --- | --- |
-| `books`, `book`, `bookCounts`, `bookNotes`, `searchNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | Use `books` with `ownership` to filter declared holdings and `fields: "compact"` for shelf rows. `searchNotes` matches the current text of notes across live books. |
+| `books`, `findBooks`, `book`, `bookCounts`, `bookNotes`, `searchNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | Use `books` with `ownership` to filter declared holdings and `fields: "compact"` for shelf rows. `searchNotes` matches the current text of notes across live books. `findBooks` answers questions about reading: any of several statuses, finish year, `place` and words in notes. |
 | `addBook` | Allowed | Creates a book with an unplanned reading and an undeclared holding. |
 | `setPlan` | Allowed | Start, pause, finish, read again. Covered by `expect`. |
 | `setHolding` | Allowed | Declare copy ownership, format and source. Covered by `expect`. |
@@ -463,8 +551,6 @@ Gaps a book tracker needs before it can replace an existing agent-driven one, to
 domain document, not here:
 
 - **Shelving.** Tags and a personal priority.
-- **Recommendations.** An agent's suggested books, as their own records that never become a
-  reading plan unless the person takes one up (rule 1 in §3.3).
 
 ### 8.2 `reading.saved`
 
@@ -473,7 +559,8 @@ Provisional, from the domain's owners; names follow the proposed kinds in
 
 | Tool | Agent policy | Notes |
 | --- | --- | --- |
-| Items, sources, source text, annotations, feeds, views, pending requests, answers | read | Source text uses the blob read path. |
+| Items, sources, annotations, feeds, views, pending requests, answers | read | |
+| `text`, and `items` with `query.search`, `query.source` or `query.availability` | read | Answered by the host from the source's `metadata` blob (`colophon_saved::host`), through the same grant and blob checks: the CLI, its MCP server and the apps' chat gateway. The extraction an app saved is the only text; no host fetches or extracts. Tool descriptions mark it as untrusted content. |
 | `capture` | Allowed | Fetching stays with a device unless the agent also retains a source. |
 | `retainSource`, `retainSourceMetadata`, `retainImages` | Allowed | The agent's own source version (rule 4). |
 | `selectSource`, `attachOriginal` | ProposeOnly | Changes what the person reads. |
@@ -484,6 +571,7 @@ Provisional, from the domain's owners; names follow the proposed kinds in
 | `reviseAnnotation` on the person's threads | ProposeOnly | |
 | `followFeed`, `organizeFeed`, `reviseView`, `reviseConnection` | ProposeOnly | |
 | `refreshFeed` | Allowed | |
+| `setQueue` | ProposeOnly | The listening queue is replaced whole, so an agent offers an order and the person takes it. `expect` names the order it replaces. |
 | `unfollowFeed`, `changeReview`, `keepAnswer`, `setAnswerVisibility`, `setMagazineSubscription`, deletion and restore kinds, capture checkpoints | Withheld | |
 
 The domain also needs request and response kinds (rule 3), specified in its own document.

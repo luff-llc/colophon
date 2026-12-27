@@ -1,9 +1,9 @@
-# Known issues in 0.6.0
+# Known issues
 
-What 0.5.0 does not do as a protocol is [spec §21.1](../spec/colophon-0.5.md#211-what-050-does-not-do),
-and the freeze conditions still open are in [§21](../spec/colophon-0.5.md#21-conformance-and-freeze).
-This page lists the implementation gaps beside them: none changes a format, and each is closed
-in 0.5.x or in a host.
+What the protocol itself does not do is in [§21.1 of the 0.5 specification](../spec/colophon-0.5.md#211-what-050-does-not-do),
+and what is open or judged by only one reader in the 1.0 format is in
+[its format list](../conformance/1.0/format.json) (`open`, `oneReader`). This page lists the gaps in the
+implementations beside them. None changes a format.
 
 ## Sessions
 
@@ -53,6 +53,27 @@ in 0.5.x or in a host.
     request's own terms;
   - the JS session did not load a member's engine when there was nothing to unlock, so a revoked
     member reopening cold came out `failed` instead of `denied`.
+
+## Older builds in a library
+
+A change that some devices couldn't read now waits for a person ([session.md](session.md#devices-that-cant-follow)). What stays:
+
+- **Homes come first.** Only a home that keeps readers can say who follows. Until a library's home runs this version, every
+  other device is named as one that may not follow, and the packed storage format is not written.
+- **Builds that say nothing count as level 0**, the level of 0.7.0. Those that already read further are named too, until
+  their app is updated or they have read a change that proves it (development builds after 0.7.0 read level 1). A build
+  older than 0.7.0 may stop at a change that asks nothing of 0.7.0, and no one is told beforehand.
+- **For a week after an app is updated** its earlier version, which gave no name, still shows beside it: apps on a device
+  can share one key, so the two can't be told apart sooner.
+- **The Swift session packs nothing yet**, also when every member reads packs: an app from before that may share the folder and
+  be on no list. The next two are for a host that does pack.
+- **Packing waits 30 days** after a home starts to keep readers, and for every device that called in the last 30 days.
+- **Packing waits for every member too.** A device or agent that is still in the library but on no home's list keeps the
+  packed format off until it calls or is removed, and so does a list older than 24 hours.
+- **A listed device silent for 30 days** holds up neither packing nor what an app writes by itself. It may have to be updated
+  when it returns.
+- **Stuck is seen only from signed calls.** An older build that stops before it signs one shows as away, or as needing an
+  update when the change it stopped at asks for one.
 
 ## Storage folder
 

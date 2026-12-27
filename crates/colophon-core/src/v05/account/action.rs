@@ -32,6 +32,7 @@ use colophon_law::rules::Answer;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
+use crate::v05::readers::{self, Asks};
 use crate::v05::records::{EpochKeys, HeldRecord, Level};
 use crate::v05::slots::{PrfInput, PrfRequest, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
@@ -70,6 +71,8 @@ pub struct ActionInfo {
     pub heads: Vec<(String, String)>,
     /// What the action is, for display.
     pub name: String,
+    /// Of a change written again ([`Account::unsent_changes`]): its old ID and the new one.
+    pub again: Option<Box<(String, String)>>,
 }
 
 fn member_add(request: &[u8], terms: Value) -> Value {
@@ -137,6 +140,20 @@ pub struct PendingAction {
     /// The entry it was prepared on.
     on: Option<String>,
     info: ActionInfo,
+    /// A person chose to leave behind whoever can't read this change (`super::super::readers`).
+    pub(crate) leaves_behind: bool,
+    /// The members and homes this ends, and whether a change of law is one that only takes
+    /// ([`State::only_takes`](crate::v05::history::State)).
+    pub(crate) ends: BTreeSet<String>,
+    pub(crate) takes: bool,
+    /// Nobody asked for this just now: what is due after someone's access ended ([`Account::begin_upkeep`]).
+    pub(crate) unasked: bool,
+    /// The section in which this accepts the first suggestion of several records.
+    pub(crate) first_group_in: Option<String>,
+    /// What showing the record this writes asks of every app on the library ([`crate::v05::readers`]); 0 for almost
+    /// every one. Above 0 it is finished only once the engine has found that they all read it (`read_by_all`), else with why not.
+    pub(crate) asks_readers: u32,
+    pub(crate) read_by_all: std::result::Result<(), readers::Unread>,
     stage: Stage,
 }
 enum Stage {
@@ -262,7 +279,7 @@ pub(super) enum Keeps {
     /// What the waiting change says, now put in force.
     Proposal(String),
     /// The rows the change itself carries.
-    Listed { removed: Vec<Value>, retained: Vec<Value>, laws: usize },
+    Listed { removed: Vec<Value>, retained: Vec<Value>, laws: usize, after: Option<Box<crate::v05::history::State>> },
 }
 
 impl std::fmt::Debug for PendingAction {
@@ -298,6 +315,21 @@ impl PendingAction {
         }
     }
 
+    /// Note which change this writes again.
+    pub(super) fn writes_again(&mut self, old: &str) -> Result<()> {
+        let new = self.record_id().ok_or_else(|| Failure::Unavailable("the write has no ID".into()))?;
+        self.info.again = Some(Box::new((old.to_owned(), new)));
+        Ok(())
+    }
+
+    /// The ID of the record a write makes.
+    fn record_id(&self) -> Option<String> {
+        let Stage::Sign(stage) = &self.stage else { return None };
+        let Work::Operation(write) = &stage.work else { return None };
+        let name = write.path().rsplit('/').next()?;
+        Some(name.strip_suffix(".json")?.split_once('-')?.1.to_owned())
+    }
+
     pub(crate) fn makes_an_entry(&self) -> bool {
         matches!(&self.stage, Stage::Sign(stage) if matches!(stage.work, Work::Batch(..) | Work::Signed(..)))
     }
@@ -328,6 +360,38 @@ impl PendingAction {
     /// The account this action is for.
     pub fn account(&self) -> &AccountId {
         &self.account
+    }
+    /// What the history entries this action writes ask of their readers (`readers::needs`): 0
+    /// for a record or a call, and while PRF assertions are still needed.
+    pub fn needs(&self) -> u32 {
+        let asked = self.entries_to_sign().map(|b| crate::v05::readers::needs(&b));
+        asked.max().unwrap_or(0)
+    }
+    /// What this action asks of whoever reads the library, for [`readers`](crate::v05::readers).
+    pub(crate) fn asks(&self) -> Asks {
+        let mut asks = Asks { need: self.needs(), ends: self.ends.clone(), unasked: self.unasked, ..Asks::default() };
+        asks.takes = asks.need > 0
+            && self.entries_to_sign().all(|b| match b["kind"].as_str().unwrap_or_default() {
+                "revoke" | "endSessions" | "rekey" | "suspend" => true,
+                "law" => self.takes || b["operation"] == "end" || b["operation"] == "leave",
+                _ => false,
+            });
+        asks.ends.extend(self.entries_to_sign().filter(|b| b["kind"] == "revoke").filter_map(|b| b["member"].as_str().map(str::to_owned)));
+        asks
+    }
+    fn entries_to_sign(&self) -> impl Iterator<Item = Value> + '_ {
+        self.steps()
+            .iter()
+            .filter_map(|s| serde_json::from_slice::<Value>(s.body()).ok())
+            .filter(|b| {
+                b["protocol"] == crate::v05::history::law::PROTOCOL
+                    || b["protocol"] == crate::v05::history::BEFORE_V1
+            })
+    }
+    /// Finish this action even though some members can't read what it writes, or, where it only
+    /// takes access away, a home can't. Only for a person who was shown them (`Engine::left_behind`).
+    pub fn leave_behind(&mut self) {
+        self.leaves_behind = true;
     }
 }
 
@@ -420,6 +484,13 @@ impl Account {
     fn pending_for(&self, name: &str, work: Work, steps: Vec<SigningStep>) -> PendingAction {
         PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
+            ends: BTreeSet::new(),
+            takes: false,
+            unasked: false,
+            first_group_in: None,
+            asks_readers: 0,
+            read_by_all: Err(readers::Unread::TooOld),
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -751,6 +822,15 @@ impl Account {
         signers: &[String],
         seed: [u8; 32],
     ) -> Result<Option<PendingAction>> {
+        let mut due = self.due(signers, seed)?;
+        // New keys after a removal wait for nobody's say, and for no home's.
+        if let Some(action) = &mut due {
+            action.unasked = true;
+        }
+        Ok(due)
+    }
+
+    fn due(&self, signers: &[String], seed: [u8; 32]) -> Result<Option<PendingAction>> {
         let st = self.d.auth.state();
         if self.require_writable().is_err() || self.d.auth.vault_retiring() {
             return Ok(None);
@@ -1120,6 +1200,13 @@ impl Account {
         };
         let action = PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
+            ends: BTreeSet::new(),
+            takes: false,
+            unasked: false,
+            first_group_in: None,
+            asks_readers: 0,
+            read_by_all: Err(readers::Unread::TooOld),
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -1593,14 +1680,10 @@ impl Account {
             )?;
         }
         let declared = self.d.auth.kinds(namespace).is_some();
-        if let Some(module) = self.modules().module(namespace).filter(|_| !declared) {
-            if let Some(spec) = module.operation_spec(kind) {
-                require(
-                    module.validate_input(&spec.input_schema, &payload),
-                    "the payload does not match the operation schema",
-                )?;
-            }
+        if level == Level::Write && !declared && self.d.facts_only_suggested(namespace, kind, &payload, &me) {
+            return Ok(Err(crate::model::Denial::new("proposeOnly", readers::ONLY_SUGGESTED)));
         }
+        self.check_module_form(namespace, kind, &payload)?;
         let latest = self.d.auth.latest_epoch(namespace);
         if latest == 0
             || self
@@ -1660,11 +1743,26 @@ impl Account {
             }
             self.d.check_suggestion(namespace, &payload, &me)?;
         }
+        let mut first_group = false;
+        let mut asks_readers = self.d.asks_of_readers(namespace, kind, &payload);
+        if level == Level::Propose && asks_readers > 0 {
+            // A suggestion shows nowhere as fact, and the yes to it is what waits. But an app from before the rule asks nobody
+            // when it takes the yes, and an agent can't tell whether one is there. So the first such record is never a suggestion.
+            if !self.d.holds_what_asks(namespace, asks_readers) {
+                return Ok(Err(crate::model::Denial::new("firstIsYours", readers::NOT_SUGGESTED_FIRST)));
+            }
+            asks_readers = 0;
+        }
         if kind == "colophon.accept" {
             let targets =
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
                     .ok_or_else(|| malformed("invalid proposal targets"))?;
+            if self.d.accepts_only_suggested(namespace, &targets, &me) {
+                return Ok(Err(crate::model::Denial::new("proposeOnly", readers::ONLY_SUGGESTED)));
+            }
             self.d.check_acceptance(namespace, &targets, &me)?;
+            first_group = self.d.first_group(namespace, &targets);
+            asks_readers = self.d.acceptance_asks(namespace, &targets);
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1696,11 +1794,18 @@ impl Account {
             },
         )?;
         let steps = vec![prepared.step().clone()];
-        Ok(Ok(self.pending_for(
-            "write",
-            Work::Operation(Box::new(prepared)),
-            steps,
-        )))
+        let mut action = self.pending_for("write", Work::Operation(Box::new(prepared)), steps);
+        action.first_group_in = first_group.then(|| namespace.to_owned());
+        action.asks_readers = asks_readers;
+        Ok(Ok(action))
+    }
+
+    /// The form a module asks of an operation of its own.
+    pub(super) fn check_module_form(&self, namespace: &str, kind: &str, payload: &Value) -> Result<()> {
+        let declared = self.d.auth.kinds(namespace).is_some();
+        let module = self.modules().module(namespace).filter(|_| !declared);
+        let Some((module, spec)) = module.and_then(|m| Some((m, m.operation_spec(kind)?))) else { return Ok(()) };
+        require(module.validate_input(&spec.input_schema, payload), "the payload does not match the operation schema")
     }
 
     /// What a module asks of an operation of its own before it is signed, asked of a suggestion's child.
@@ -1738,6 +1843,12 @@ impl Account {
     /// Where a child can't be, its row is the last and says why in `refused`: `outdated` names what changed.
     pub fn review_suggestion(&self, namespace: &str, id: &str) -> Result<Vec<Value>> {
         self.d.review_suggestion(namespace, id, self.identity().id())
+    }
+
+    /// Whether a version of `member` that doesn't show accepted suggestions of several records would show `namespace`
+    /// wrongly. `noted`: a home knows its version, so what the member did before says nothing more.
+    pub(crate) fn may_miss_groups(&self, namespace: &str, member: &str, noted: bool) -> bool {
+        self.d.reads_section(namespace, member) && (noted || !self.d.makes_groups(member))
     }
 
     /// Propose a record (§11.6): admitted like a write, folded only if accepted.
@@ -1778,10 +1889,17 @@ impl Account {
         )
         .map_err(|e| self.or_linked_elsewhere(e, &me))?;
         if accept {
+            // Asked here, where the modules are known; the fold passes over such a yes.
+            if self.d.accepts_only_suggested(namespace, proposals, &me) {
+                return Err(Failure::Rule(format!("proposeOnly: {}", readers::ONLY_SUGGESTED)));
+            }
             self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }
         let steps = vec![prepared.step().clone()];
-        Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
+        let mut action = self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps);
+        action.first_group_in = (accept && self.d.first_group(namespace, proposals)).then(|| namespace.to_owned());
+        action.asks_readers = if accept { self.d.acceptance_asks(namespace, proposals) } else { 0 };
+        Ok(action)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1836,11 +1954,14 @@ impl Account {
     /// holds: possession, audience, window, the signer's and every link's standing now, and that
     /// it is for `purpose` (another purpose is `refused:outOfScope`). `replay` is the service's
     /// own store: a call it has seen is refused. A key of the library may call by its law.
+    /// `call_origins` names, per relying party, where the service takes a passkey's or security
+    /// key's calls from; from anywhere else they are `refused:origin`.
     pub fn check_call(
         &self,
         envelope: &[u8],
         audience: &str,
         purpose: &str,
+        call_origins: &std::collections::BTreeMap<String, Vec<String>>,
         replay: &mut dyn crate::v05::replay::ReplayStore,
     ) -> Result<crate::v05::calls::VerifiedCall> {
         use crate::v05::calls::{verify_call_parsed, CallConfig, ParsedCall};
@@ -1856,7 +1977,7 @@ impl Account {
         let config = CallConfig {
             now_ms: self.now_ms,
             audiences: &audiences,
-            call_origins: &Default::default(),
+            call_origins,
             controller_purposes: &purposes,
             home_endpoints: &[],
         };
@@ -2043,7 +2164,9 @@ impl Account {
     fn check_keeps(&self, keeps: Option<&Keeps>) -> Result<()> {
         match keeps {
             Some(Keeps::Proposal(id)) => self.keeps_all(id),
-            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop),
+            Some(Keeps::Listed { removed, retained, laws, after }) => {
+                self.keeps(removed, retained, *laws, after.as_deref()).map(drop)
+            }
             None => Ok(()),
         }
     }
@@ -2075,7 +2198,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, stage, on } = action;
+        let PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, asks_readers, read_by_all, stage, on } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -2085,7 +2208,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage), on })
+        Ok(PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, asks_readers, read_by_all, stage: Stage::Sign(stage), on })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,
@@ -2107,6 +2230,9 @@ impl Account {
         // it records nothing once stopped; the entry that makes a raise final is recorded while the
         // account is not yet stopped).
         self.refuse_stale(&action)?;
+        if let (1.., Err(why)) = (action.asks_readers, action.read_by_all) {
+            return Err(unavailable(why.why()));
+        }
         let info = action.info;
         let Stage::Sign(stage) = action.stage else {
             return Err(malformed("the PRF assertions have not been provided"));

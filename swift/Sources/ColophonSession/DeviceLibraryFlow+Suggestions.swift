@@ -34,9 +34,11 @@ extension DeviceLibraryFlow {
 
     public func answer(_ suggestions: [LibrarySuggestion], accept: Bool) async -> [LibrarySuggestion.ID: SuggestionAnswer] {
         var answers: [LibrarySuggestion.ID: SuggestionAnswer] = [:]
-        await manage { session in
+        // Nothing is thrown: each row has its own answer.
+        try? await alone { session in
             let context = session.context
             var signed: [LibrarySuggestion] = []
+            var asking: [LibrarySuggestion] = [], left: [LibraryLeftBehind] = []
             // An app's registration is answered with the row that offers the app as a default.
             let twins = Set(suggestions.compactMap(\.registrationID))
             for suggestion in suggestions where !twins.contains(suggestion.id) && answers[suggestion.id] == nil
@@ -51,8 +53,14 @@ extension DeviceLibraryFlow {
                     }
                 } catch {
                     answers[suggestion.id] = .notAnswered(failed(error))
+                    guard case SessionError.leavesBehind(let who) = error else { continue }
+                    asking.append(suggestion)
+                    left += who.filter { one in !left.contains { $0.id == one.id } }
                 }
             }
+            // One question for all that wait for the person's word (`leavingBehind`); a yes answers those again.
+            let again = asking
+            _ = asks(SessionError.leavesBehind(left), toRun: { [weak self] in _ = await self?.answer(again, accept: accept) })
             guard !signed.isEmpty else { return }
             for suggestion in signed { answers[suggestion.id] = .unconfirmed }
             for (id, answer) in await confirmed(signed, accept: accept, in: session, context: context) ?? [:] {
@@ -67,7 +75,7 @@ extension DeviceLibraryFlow {
     }
 
     private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
-        await manage { session in
+        await manage { [self] session in
             let context = session.context
             guard try await sign(suggestion, accept: accept, in: session) else { throw SessionError.destinationChanged }
             switch await confirmed([suggestion], accept: accept, in: session, context: context)?[suggestion.id] {
@@ -84,8 +92,9 @@ extension DeviceLibraryFlow {
         let observed = session.observedRevision
         let waiting = try await session.suggestions(in: suggestion.namespace)
         let current = await Self.review(waiting, session: session)
-        guard current.contains(suggestion), self.session === session else { return false }
-        if accept, !suggestion.canAccept { throw SessionError.notReady }
+        // What it is about, and whether it may be accepted, is read from the library now, never from the caller's copy.
+        guard let now = current.first(where: { $0.id == suggestion.id }), now == suggestion, self.session === session else { return false }
+        if accept, !now.canAccept { throw SessionError.notReady }
         let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
         try await session.resolve(selected, accept: accept, observed: observed)
         return true
@@ -142,7 +151,7 @@ extension DeviceLibraryFlow {
             let suggester = names[item.proposer].flatMap { $0.isEmpty ? nil : $0 } ?? LibraryFlowWords.Suggestions.unknownSuggester
             let from = item.chatApp.map { LibraryFlowWords.Suggestions.chatApp($0.callsItself, through: suggester) } ?? suggester
             var row = LibrarySuggestion(id: item.id, namespace: item.namespace, from: from,
-                                        kind: item.kind, line: line(of: item.payload))
+                                        kind: item.kind, line: await describe(item, in: session) ?? line(of: item.payload))
             row.reviewContext = session.observedRevision.context
             if item.namespace == "reading.books" {
                 await row.reviewBook(item, in: session)
@@ -150,17 +159,21 @@ extension DeviceLibraryFlow {
             if item.namespace == "library", item.kind == "app" {
                 row.line = "The suggested app is unavailable."
                 if let app = try? JSONDecoder().decode(LibraryApp.self, from: item.payload),
-                   !app.name.isEmpty, !app.link.isEmpty, app.id == item.proposer {
+                   !app.name.isEmpty, app.opens, app.id == item.proposer {
                     do {
                         let existing = try await session.libraryApp(id: app.id)
-                        row.destination = existing ?? app
+                        row.destination = app
+                        row.replaces = existing
+                        row.destinationIsClaimed = existing != app
                         if let existing, existing != app, existing.name == app.name, existing.publisher == app.publisher {
                             // The same app with a new way in: say it changed, never show the link itself.
-                            row.line = "\(app.name) by \(app.publisher) changed how it opens items"
+                            row.line = "\(LibraryFlowWords.Suggestions.known(app)) changed how it opens items"
                         } else if let existing, existing != app {
-                            row.line = "Open items with \(app.name) by \(app.publisher) instead of \(existing.name) by \(existing.publisher)"
+                            row.line = "\(LibraryFlowWords.Suggestions.known(existing)) now calls itself \(LibraryFlowWords.Suggestions.quoted(app))"
+                        } else if existing == app {
+                            row.line = "Use \(LibraryFlowWords.Suggestions.known(app)) to open items"
                         } else {
-                            row.line = "Use \(app.name) by \(app.publisher) to open items"
+                            row.line = "Use \(LibraryFlowWords.Suggestions.claimed(app)) to open items"
                         }
                     } catch {
                         // A failed lookup cannot be treated as a new registration.
@@ -177,12 +190,13 @@ extension DeviceLibraryFlow {
                     if id == item.proposer, item.chatApp == nil, let group = groups[id], group.count == 2,
                        let registration = group.first(where: { $0.kind == "app" }),
                        let offered = try? JSONDecoder().decode(LibraryApp.self, from: registration.payload),
-                       offered.id == id, !offered.name.isEmpty, !offered.link.isEmpty,
+                       offered.id == id, !offered.name.isEmpty, offered.opens,
                        existing == nil || existing == offered {
                         row.registrationID = registration.id
                         row.destination = offered
+                        row.destinationIsClaimed = existing == nil
                         paired.insert(registration.id)
-                    } else if let existing, !existing.name.isEmpty, !existing.link.isEmpty {
+                    } else if let existing, !existing.name.isEmpty, existing.opens {
                         row.destination = existing
                     }
                 } catch {
@@ -190,8 +204,8 @@ extension DeviceLibraryFlow {
                 }
                 let subject = LibraryFlowWords.part(part)
                 if let app = row.destination {
-                    let action = row.registrationID == nil ? "Open" : "Add this app and open"
-                    row.line = "\(action) \(subject) with \(app.name) by \(app.publisher)"
+                    row.line = row.destinationIsClaimed ? "Add \(LibraryFlowWords.Suggestions.claimed(app)), and open \(subject) with it"
+                        : "Open \(subject) with \(LibraryFlowWords.Suggestions.known(app))"
                 } else {
                     row.line = "The suggested app for \(subject) is unavailable."
                 }
@@ -199,6 +213,87 @@ extension DeviceLibraryFlow {
             rows.append(row)
         }
         return rows.filter { !paired.contains($0.id) }
+    }
+
+    /// The change in words, with the title of the thing it changes as the library has it now. Nil when the kind has no
+    /// words of its own (`SuggestionLine`).
+    private static func describe(_ suggestion: Suggestion, in session: ColophonSession) async -> String? {
+        typealias Fields = SuggestionLine.Fields
+        let namespace = suggestion.namespace, saved = namespace == "reading.saved"
+        guard saved || SuggestionLine.table[namespace] != nil,
+              let fields = try? JSONDecoder().decode(Fields.self, from: suggestion.payload) else { return nil }
+        func read(_ name: String, _ arguments: [String: String]) async throws -> Fields {
+            let data = try await session.query(namespace: namespace, name: name, arguments: JSONEncoder().encode(arguments))
+            return try JSONDecoder().decode(DomainQueryResult<Fields>.self, from: data).get()
+        }
+        func target(_ name: String, _ id: String) async -> SuggestionLine.Target {
+            do {
+                let value = try await read(name, ["id": id])
+                // `item` and `show` hold the thing under their own name; the others are the thing.
+                if case .object(let thing)? = value[name] { return .found(thing) }
+                return .found(value)
+            } catch DomainQueryFailure.deleted { return .deleted } catch { return .missing }
+        }
+        var line = SuggestionLine(kind: suggestion.kind, fields: fields)
+        if let (field, query) = SuggestionLine.reference(namespace, suggestion.kind), let id = SuggestionLine.string(fields[field]) {
+            line.target = await target(query, id)
+        } else if saved, ["unfollowFeed", "organizeFeed", "refreshFeed"].contains(suggestion.kind),
+                  let id = SuggestionLine.string(fields["id"]) {
+            line.target = await feed(id, in: session)
+        } else if namespace == "listening.podcasts", suggestion.kind == "queue", let now = await upNext(in: session) {
+            line.queue = now.episodes
+            line.queueHead = now.head
+            if case .array(let wanted)? = fields["episodes"] {
+                let added = wanted.compactMap(SuggestionLine.string).filter { !now.episodes.contains($0) }
+                if added.count == 1 { line.target = await target("getEpisode", added[0]) }
+            }
+        } else if saved, suggestion.kind == "setQueue", let now = try? await read("queue", [:]), case .array(let items)? = now["items"] {
+            let queue = items.compactMap { item -> String? in
+                guard case .object(let row) = item else { return nil }
+                return SuggestionLine.string(row["id"])
+            }
+            line.queue = queue
+            line.queueHead = now["revision"] ?? .null
+            if case .array(let wanted)? = fields["items"] {
+                let added = wanted.compactMap(SuggestionLine.string).filter { !queue.contains($0) }
+                if added.count == 1 { line.target = await target("item", added[0]) }
+            }
+        }
+        return saved ? line.saved() : line.other(namespace)
+    }
+
+    /// The episodes in Up Next now, read page by page, and the change that made it so. Nil when it can't be read whole.
+    private static func upNext(in session: ColophonSession) async -> (episodes: [String], head: DomainJSON)? {
+        var episodes: [String] = [], cursor: String?
+        while !Task.isCancelled {
+            var arguments: SuggestionLine.Fields = ["limit": .number(100)]
+            if let cursor { arguments["cursor"] = .string(cursor) }
+            guard let data = try? await session.query(namespace: "listening.podcasts", name: "queue", arguments: JSONEncoder().encode(arguments)),
+                  let value = try? JSONDecoder().decode(DomainQueryResult<SuggestionLine.Fields>.self, from: data).get(),
+                  case .object(let page)? = value["page"], case .array(let rows)? = page["rows"] else { return nil }
+            episodes += rows.compactMap { row -> String? in
+                guard case .object(let episode) = row else { return nil }
+                return SuggestionLine.string(episode["id"])
+            }
+            guard let next = SuggestionLine.string(page["next"]) else { return (episodes, value["head"] ?? .null) }
+            cursor = next
+        }
+        return nil
+    }
+
+    /// There is no query for one feed: the followed feeds are read page by page until it is found.
+    private static func feed(_ id: String, in session: ColophonSession) async -> SuggestionLine.Target {
+        var cursor: String?
+        repeat {
+            var arguments: SuggestionLine.Fields = ["limit": .number(100)]
+            if let cursor { arguments["cursor"] = .string(cursor) }
+            guard let data = try? await session.query(namespace: "reading.saved", name: "feeds", arguments: JSONEncoder().encode(arguments)),
+                  let page = try? JSONDecoder().decode(DomainQueryResult<DomainPage<SuggestionLine.Fields>>.self, from: data).get()
+            else { return .missing }
+            if let feed = page.rows.first(where: { $0["id"] == .string(id) }) { return .found(feed) }
+            cursor = page.next
+        } while cursor != nil && !Task.isCancelled
+        return .missing
     }
 
     /// The first text a payload carries under a common name, cut to one short line.

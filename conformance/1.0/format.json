@@ -1,5 +1,6 @@
 {
   "format": "1.0",
+  "reads": 7,
   "state": "candidate",
   "open": [],
   "markers": {
@@ -12,11 +13,13 @@
     "colophon-law/key/v1": "signed",
     "colophon-law/v1": "signed",
     "colophon/agent/1": "local",
+    "colophon/area/1": "local",
     "colophon/authority/5": "earlier",
     "colophon/authority/6": "signed",
     "colophon/blob/1": "carried",
     "colophon/call/5": "signed",
     "colophon/caller/1": "local",
+    "colophon/card/1": "local",
     "colophon/chat-sign-in/1": "derived",
     "colophon/combine/1": "signed",
     "colophon/copy/1": "signed",
@@ -49,13 +52,14 @@
     "colophon/reading.saved/source/1": "derived",
     "colophon/receipt/5": "signed",
     "colophon/recovery/3": "derived",
-    "colophon/request-check/1": "derived",
+    "colophon/request-check/2": "derived",
     "colophon/request/5": "signed",
     "colophon/rule/1": "carried",
     "colophon/session-frame/6": "derived",
     "colophon/session-key/6": "derived",
     "colophon/session/5": "signed",
     "colophon/session/6": "signed",
+    "colophon/showcase/1": "local",
     "colophon/suggest-child/1": "derived",
     "colophon/suggest-list/1": "derived",
     "colophon/suggest-record/1": "derived",
@@ -540,7 +544,9 @@
     "row": ["member", "namespace", "level", "digests", "heads"],
     "levels": ["write", "propose", "owner"],
     "heads": 16,
-    "digests": 15405
+    "digests": 15405,
+    "stays": "In a change of law, retained may also have a row for a permission that stays and that the new law gives only where a rule says yes. It closes nothing: what it names stays, and the rest is asked about under the rules in force.",
+    "otherEntries": "What an entry keeps that is no change of law, in retained or in removed, stays only if the law before that entry allowed it, rules and all, asked at the record's own date. So does what was written before a permission ran out that a change of law gives again."
   },
   "import": {
     "output": "colophon/import-output/1",
@@ -667,12 +673,12 @@
     }
   },
   "requestCheck": {
-    "label": "colophon/request-check/1",
+    "label": "colophon/request-check/2",
     "of": [
       "label",
-      "library",
-      "member.signing"
+      "request"
     ],
+    "request": "The exact bytes the asking device sent, with its signature: a request to join, or a request to add a key with its proof. Both devices read the same bytes; a request with any byte changed is another request.",
     "bits": 60,
     "groups": [
       4,
@@ -682,19 +688,24 @@
     "alphabet": "23456789ABCDEFGHJKLMNPQRSTUVWXYZ",
     "values": [
       {
-        "library": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
-        "signing": "BJLGmie2CiHPn8co4z48rbJgKTtzRnKarwk3KD8dwhmXtwLK4uADyZySz8KYw1YwCkNpGiW+smoCg/wJ9O+VHI8=",
-        "check": "Z7DD 2Z4C 3MY8"
+        "why": "a request to join",
+        "request": "eyJib2R5IjoiZXlKaFkyTnZkVzUwSWpvaU16RTFZekV6WVdVM04ySmtPR0psTm1VNU5HWmtZV0l4WkRJNU1qZzJZVEEwWldRNU1qZG1ZemMxT1dJMllUazFaRFE0WmpnMlpqZzNOVE0xTlRNNFpDSXNJbU55WldGMFpXUWlPaUl5TURJMkxURXhMVEV4VkRBNE9qQXdPakF3V2lJc0ltdHBibVFpT2lKa1pYWnBZMlVpTENKc1lXSmxiQ0k2SWxCb2IyNWxJaXdpYldWdFltVnlJanA3SW1GbmNtVmxiV1Z1ZENJNklrSkljVU5PVERsallsQmxPVmd5YUd4M1FqSTVXblZQUWtsQlYzaEphMVYwWlVwWFNFbHhiMmhvZG5GcmQxaEtZWE13ZGpGRk1qQTVOVm9yUVhCVWRsb3ZXR2hoVWpKU2IxVkVVMmR2UkcxcVFpdEVRbWsxVVQwaUxDSnphV2R1YVc1bklqb2lRa2MzYVU5dWRtSndjRFpGUkRWTWJUbG1WbWhSZW14M1NIbFNNemwyYm5WNVFWRm5ORWhUY1VGYVJHNXNZV000Y0haQmVrc3dWMXBuVkhCWFFXUktZbGQwVkhWYVoyTlpWVVpQUms1WllrOUZlRXN3YmswMFBTSjlMQ0p3Y205MGIyTnZiQ0k2SW1OdmJHOXdhRzl1TDNKbGNYVmxjM1F2TlNJc0luUmxjbTF6SWpwN0luSmxZMjl5WkhNaU9sdDdJbUZqWTJWemN5STZJbmR5YVhSbElpd2libUZ0WlhOd1lXTmxJam9pYm05MFpYTWlmVjE5ZlE9PSIsInNpZ25hdHVyZSI6ImR0VW1FWmExb2xiek9xOTg3UUEzcklWd1laYjBXdlVtVG1SYmNnNW5tcTRRZVhiVGNwUzFGWC9JZVN2Y0ZmNkp6L0J5ZWFIQ0E1eTNtSDc4ZFpvUWpRPT0ifQ==",
+        "check": "AKHV 6MAB 4JSB"
       },
       {
-        "library": "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
-        "signing": "BJLGmie2CiHPn8co4z48rbJgKTtzRnKarwk3KD8dwhmXtwLK4uADyZySz8KYw1YwCkNpGiW+smoCg/wJ9O+VHI8=",
-        "check": "332M WUMK YYVC"
+        "why": "the same request, its signature written in the other valid form",
+        "request": "eyJib2R5IjoiZXlKaFkyTnZkVzUwSWpvaU16RTFZekV6WVdVM04ySmtPR0psTm1VNU5HWmtZV0l4WkRJNU1qZzJZVEEwWldRNU1qZG1ZemMxT1dJMllUazFaRFE0WmpnMlpqZzNOVE0xTlRNNFpDSXNJbU55WldGMFpXUWlPaUl5TURJMkxURXhMVEV4VkRBNE9qQXdPakF3V2lJc0ltdHBibVFpT2lKa1pYWnBZMlVpTENKc1lXSmxiQ0k2SWxCb2IyNWxJaXdpYldWdFltVnlJanA3SW1GbmNtVmxiV1Z1ZENJNklrSkljVU5PVERsallsQmxPVmd5YUd4M1FqSTVXblZQUWtsQlYzaEphMVYwWlVwWFNFbHhiMmhvZG5GcmQxaEtZWE13ZGpGRk1qQTVOVm9yUVhCVWRsb3ZXR2hoVWpKU2IxVkVVMmR2UkcxcVFpdEVRbWsxVVQwaUxDSnphV2R1YVc1bklqb2lRa2MzYVU5dWRtSndjRFpGUkRWTWJUbG1WbWhSZW14M1NIbFNNemwyYm5WNVFWRm5ORWhUY1VGYVJHNXNZV000Y0haQmVrc3dWMXBuVkhCWFFXUktZbGQwVkhWYVoyTlpWVVpQUms1WllrOUZlRXN3YmswMFBTSjlMQ0p3Y205MGIyTnZiQ0k2SW1OdmJHOXdhRzl1TDNKbGNYVmxjM1F2TlNJc0luUmxjbTF6SWpwN0luSmxZMjl5WkhNaU9sdDdJbUZqWTJWemN5STZJbmR5YVhSbElpd2libUZ0WlhOd1lXTmxJam9pYm05MFpYTWlmVjE5ZlE9PSIsInNpZ25hdHVyZSI6ImR0VW1FWmExb2xiek9xOTg3UUEzcklWd1laYjBXdlVtVG1SYmNnNW5tcTd2aG9rcmpXdEs2NEEzaHRRajZnRjE3UGFJTkFWVm11ZzhJVXZHaHNrVXhBPT0ifQ==",
+        "check": "KW25 NR38 5LPQ"
       },
       {
-        "library": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
-        "signing": "BPA51hVtCtJuyDJNb4HIqyuZw+c+FmxfbFrpZNqHRrR3QmdtJ67CXwFQle1aGPJdCMIjY7X8AwiRr85UDaS5i0c=",
-        "check": "UVYN HXZY E3BX"
+        "why": "a request to add a key, with its proof",
+        "request": "eyJrZXlSZXF1ZXN0IjoxLCJhY2NvdW50IjoiMzExNTNjMTNhNTczYmQ4ZmU2ZTk0ZmRhYjFkMjkyODZhMDRlZDkyN2ZjNzU5Yjk1YTVkNDhmODZmODc1MzU1MyIsImNvbnRyb2xsZXIiOnsia2V5Ijp7ImZvcm0iOiJyYXciLCJzaWduaW5nIjoiQklNRjZqQUJaejVOanV2YUdmMFQrc254NTFmM3Bybm0rVkxUSWZybG11WGNuQXBVNDRIMjlValZueVh5S2hDb0crQUhaNUo0aXRMc2c4WXpRMlpkdDZFPSIsImFncmVlbWVudCI6IkJBeVFIVUk4Z3h5b1hpZkhQQ1k3b1RKeUc3blhxRXhQQTRDeXBuVnYxZ0V6SElod0kwM3NoNFVFd1hRVVQ2U3hTMmFtVVdrV0J0Z1hQbFc5TitPQlZwND0ifSwibGFiZWwiOiJMYXB0b3AiLCJyb2xlcyI6WyJhcHByb3ZlIiwiY29udHJvbCJdfSwicHJvb2YiOiIzcFRvNGpkZmNhYTlReE5xUTNIZGpMMHh5S3dVcS9qcTE2aGhnSHJGRjlPTGhicXBBVWpUY1VZZVZrMXJIWnc0aE91dDZkcUxVVE04bGRFVCtxQ0hKdz09In0=",
+        "check": "FLY7 QUAP MXVC"
+      },
+      {
+        "why": "that request to add a key, with spaces and line breaks between its parts",
+        "request": "ewogImtleVJlcXVlc3QiOiAxLAogImFjY291bnQiOiAiMzExNTNjMTNhNTczYmQ4ZmU2ZTk0ZmRhYjFkMjkyODZhMDRlZDkyN2ZjNzU5Yjk1YTVkNDhmODZmODc1MzU1MyIsCiAiY29udHJvbGxlciI6IHsKICAia2V5IjogewogICAiZm9ybSI6ICJyYXciLAogICAic2lnbmluZyI6ICJCSU1GNmpBQlp6NU5qdXZhR2YwVCtzbng1MWYzcHJubStWTFRJZnJsbXVYY25BcFU0NEgyOVVqVm55WHlLaENvRytBSFo1SjRpdExzZzhZelEyWmR0NkU9IiwKICAgImFncmVlbWVudCI6ICJCQXlRSFVJOGd4eW9YaWZIUENZN29USnlHN25YcUV4UEE0Q3lwblZ2MWdFekhJaHdJMDNzaDRVRXdYUVVUNlN4UzJhbVVXa1dCdGdYUGxXOU4rT0JWcDQ9IgogIH0sCiAgImxhYmVsIjogIkxhcHRvcCIsCiAgInJvbGVzIjogWwogICAiYXBwcm92ZSIsCiAgICJjb250cm9sIgogIF0KIH0sCiAicHJvb2YiOiAiM3BUbzRqZGZjYWE5UXhOcVEzSGRqTDB4eUt3VXEvanExNmhoZ0hyRkY5T0xoYnFwQVVqVGNVWWVWazFySFp3NGhPdXQ2ZHFMVVRNOGxkRVQrcUNISnc9PSIKfQo=",
+        "check": "VYND N4UR 52PW"
       }
     ]
   },
@@ -727,7 +738,7 @@
       "oneFirstEntry": "Entries with no first one, or with several: which library they are.",
       "recordsUnderAGrant": "Terms with `records` that an approver gives under its own grant.",
       "rules": "What a rule says. The second reader has no engine: it takes the answers a case lists. The answers of `cedar/4` are in its own cases, judged by one engine.",
-      "sectionsWithoutKinds": "The records of a section without declared kinds, which one of the built-in parts reads: books, notes, saved links, podcasts and the rest.",
+      "sectionsWithoutKinds": "The records of a section without declared kinds, which one of the built-in parts reads: books, notes, saved links, podcasts and the rest. Which records and which acceptances of a suggestion count there is the rule of that part, and is not frozen. A part may name kinds that only a device or an app may state and anyone else may only suggest. What decides is the kind in the signed request of the member that signs the record or the acceptance: any kind but `device` and `app` may only suggest, an unknown one included, and a signer that is no member is taken for one of those. A reader that knows the rule counts neither such a record nor such an acceptance signed by one of them, and the suggestion stays open. Where a suggestion or an import batch carries such a kind among others, it is taken whole: none of what they accept or bring in with it counts. An acceptance that names several suggestions still counts for the others. A reader that does not know the rule counts them all. The records are admitted and stored alike by both.",
       "takeBack": "What `colophon.takeBack` does to the records of an import.",
       "terms": "A member's terms with `conditions`, `writes`, `depth` or, for a section, `kinds`: what they let it do."
     },

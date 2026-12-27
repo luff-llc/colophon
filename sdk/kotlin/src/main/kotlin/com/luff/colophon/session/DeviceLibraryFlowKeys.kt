@@ -1,0 +1,298 @@
+package com.luff.colophon.session
+
+import com.luff.colophon.AccountMember
+import com.luff.colophon.AccountMemberKind
+import com.luff.colophon.Controller
+import com.luff.colophon.ControllerRole
+import com.luff.colophon.ControllerSpec
+import com.luff.colophon.SignForm
+import com.luff.colophon.accountControllerJson
+import com.luff.colophon.accountNewKeyStatement
+import java.io.File
+import java.util.Base64
+import kotlin.coroutines.cancellation.CancellationException
+
+// This app's own key as a key of the library, and replacing a passkey or security key: the twins of Swift's
+// `DeviceLibraryFlow+Keys.swift`. The public calls are `DeviceLibraryFlow`'s; each runs there as one step.
+
+/** Whether key [id] is in force, changes the library's keys and opens the library alone. */
+internal fun SessionState.opensAlone(id: String?): Boolean = id != null && setOf(id) in libraryOwnerSlots &&
+    libraryKeys.any { it.id == id && ControllerRole.CONTROL in it.roles && !it.provisional && !it.suspended }
+
+/** Whether a change adding key [id] was signed: it waits, or the key is in the library. */
+internal fun ColophonSession.hasSigned(id: String): Boolean =
+    libraryKeys.any { it.id == id } || notices.addsKey(id)
+
+/** When this change can take effect; null while no home recorded it and its earliest time has passed. */
+internal fun WaitingChange.knownEnd(nowMs: Long): Long? = dueMs.takeIf { recorded || it > nowMs }
+
+// MARK: The passkey this app holds
+
+/** Whether this app holds the library's passkey and it is still one of its keys. Keys not read yet take nothing away. */
+private fun DeviceLibraryFlow.holdsPasskey(st: SessionState): Boolean {
+    val id = app.notes.read()?.passkey ?: return false
+    return descriptorFile.isFile && (st.libraryKeys.isEmpty() || st.opensAlone(id))
+}
+
+internal fun DeviceLibraryFlow.canChangeKeys(st: SessionState): Boolean = st.opensAlone(deviceOwnerId) || holdsPasskey(st)
+
+/** Whether the passkey this app noted is no key of the library any more. */
+internal fun DeviceLibraryFlow.passkeyIsGone(st: SessionState): Boolean {
+    if (!st.phase.usable || st.libraryKeys.isEmpty()) return false
+    val note = runCatching { app.notes.read() }.getOrNull() ?: return false
+    return note.passkey != null && note.account == st.libraryId && st.libraryKeys.none { it.id == note.passkey } && newestPasskey(st) != null
+}
+
+private fun DeviceLibraryFlow.newestPasskey(st: SessionState): Controller? =
+    st.libraryKeys.filter { it.form == SignForm.WEBAUTHN && it.key.rp == settings.relyingParty && st.opensAlone(it.id) }.maxByOrNull { it.addedSeq }
+
+/**
+ * Another app or device replaced the library's passkey: this app takes the one the verified history names now, so its
+ * owner steps and the apps it answers don't ask for a passkey that is gone.
+ */
+internal suspend fun DeviceLibraryFlow.followPasskey(session: ColophonSession) {
+    val st = session.state.value
+    if (!passkeyIsGone(st)) return
+    val note = app.notes.read() ?: return
+    val current = newestPasskey(st) ?: return
+    val descriptor = OwnerPasskey.of(current.key)?.registrationDescriptor() ?: return
+    if (descriptorFile.isFile) {
+        storeDescriptor(descriptor)
+        session.worker.useLibraryOwner(passkeys.restore(descriptor))
+    }
+    app.notes.write(note.copy(passkey = current.id))
+    chooseSigner(session)
+}
+
+/** Why this device can't let another in: its own key still waits, or it has none. Null when it can. */
+internal fun DeviceLibraryFlow.whyCannotLetIn(st: SessionState): LibraryFlowNotice? {
+    if (canChangeKeys(st)) return null
+    val change = st.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == deviceOwnerId } } ?: return LibraryFlowNotice.CannotLetIn
+    return LibraryFlowNotice.WaitsForKeyChange(change.knownEnd(settings.now()))
+}
+
+// MARK: Make This Device a Key
+
+/** How this app's own key can become a key of the library; null when it is one, or when its change waits. */
+internal fun DeviceLibraryFlow.becomeKey(st: SessionState): BecomeKey? {
+    val own = deviceOwnerId ?: return null
+    if (!st.phase.usable || st.libraryKeys.isEmpty() || st.opensAlone(own)) return null
+    if (st.notices.waiting.any { change -> change.addsKeys.any { it.id == own } }) return null
+    if (holdsPasskey(st)) return BecomeKey.WithPasskey
+    val others = st.libraryKeys.filter {
+        it.id != own && it.form != SignForm.WEBAUTHN && ControllerRole.CONTROL in it.roles && !it.provisional && !it.suspended
+    }
+    val now = settings.now()
+    others.firstOrNull { isComputerKey(it, st, now) }?.let { return BecomeKey.AtComputer(computerName(holderDevice(it, st, now)?.label ?: "")) }
+    val name = others.firstOrNull()?.let { computerName(holderDevice(it, st, now)?.label ?: "") } ?: UNNAMED_COMPUTER
+    return BecomeKey.NotYet(if (name == UNNAMED_COMPUTER) "your other device" else name)
+}
+
+internal suspend fun DeviceLibraryFlow.becomeKeyNow() {
+    val session = openSession()
+    ownKeyAsked = true
+    when (val way = becomeKey(session.state.value)) {
+        null -> {}
+        BecomeKey.WithPasskey -> addOwnKey(session)
+        is BecomeKey.AtComputer ->
+            approvalAsked.value = LibraryKeyApproval(way.computer, "colophon keys add ${keyRequestLine(session)}")
+        is BecomeKey.NotYet -> say(LibraryFlowNotice.KeyFromDeviceNotYet(way.device))
+    }
+}
+
+/** The passkey agrees to this app's own key, which then opens the library by itself and signs until the library is opened again. */
+private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
+    // Where changes wait, a passkey can't finish one: a home takes its signature only for reading the history.
+    delayEnd(session)?.let { return say(LibraryFlowNotice.ChangeNeedsProposal(it)) }
+    val own = KeyCustody.keyId(deviceOwner)
+    if (!holdsPasskey(session.state.value)) throw SessionError.OwnerRequired()
+    session.worker.useLibraryOwner(passkeys.restore(descriptorFile.readBytes()))
+    val label = ownKeyLabel(session, own)
+    val outcome = try {
+        session.appointHomes(listOf(), AdditionalController(deviceOwner, label, ColophonDevice.OWNER_ROLES, holder = session.memberId))
+    } catch (e: Exception) { stillOpen(session); throw e }
+    if (outcome is HomesAppointment.Done) {
+        if (session.homes.isNotEmpty() && !session.syncNow()) say(LibraryFlowNotice.NotSyncing)
+        becameKey(session)
+    } else say(LibraryFlowNotice.KeyWaiting(label, session.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }?.knownEnd(settings.now())))
+    refreshDates(session)
+}
+
+/** A key prompt that failed or was closed ends the step, not the open library: read its state again. */
+private suspend fun stillOpen(session: ColophonSession) {
+    try { session.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+}
+
+/** Says that this app's own key is a key of the library, and signs with it from now on where the person asked for that here. */
+internal suspend fun DeviceLibraryFlow.becameKey(session: ColophonSession) {
+    approvalAsked.value = null
+    if (ownKeyAsked) ownKeySigns = true
+    chooseSigner(session)
+    if (notice.value == null) say(LibraryFlowNotice.BecameKey)
+}
+
+/**
+ * The line a computer with the library's key takes (`colophon keys add <line>`): this app's own key, asking to change
+ * keys, let devices in and recover, with its proof. The key names this app's member as its holder, so Devices shows which
+ * device holds it, and removing the device removes the key.
+ */
+private suspend fun DeviceLibraryFlow.keyRequestLine(session: ColophonSession): String {
+    val account = session.libraryId ?: throw SessionError.NotReady()
+    val label = ownKeyLabel(session, KeyCustody.keyId(deviceOwner))
+    val controller = accountControllerJson(ControllerSpec(deviceOwner.keyDescriptor(), label, ColophonDevice.OWNER_ROLES,
+        verification = false, holder = session.memberId, audiences = listOf()))
+    // The change of law carries this proof: `keys add` refuses a request without it, and any proof by another key.
+    val proof = deviceOwner.sign(accountNewKeyStatement(account, controller))
+    return P256.base64url(Json.write(mapOf("keyRequest" to 1, "account" to account, "controller" to Json.parse(controller),
+        "proof" to Base64.getEncoder().encodeToString(proof))).toByteArray())
+}
+
+internal suspend fun DeviceLibraryFlow.checkKeysNow() {
+    val session = openSession()
+    val own = deviceOwnerId ?: return
+    val synced = session.homes.isEmpty() || session.syncNow()
+    val st = session.state.value
+    val waiting = st.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }
+    when {
+        st.opensAlone(own) -> {
+            ownKeyAsked = true
+            ownKeySigns = true
+            if (ownKeyIsKey == false) becameKey(session) else { approvalAsked.value = null; chooseSigner(session) }
+        }
+        waiting != null -> say(LibraryFlowNotice.KeyWaiting(waiting.addsKeys.first { it.id == own }.label, waiting.knownEnd(settings.now())))
+        !synced -> say(LibraryFlowNotice.HomeNotAnswering)
+    }
+    refreshDates(session)
+}
+
+/** The name this app's key has in the library, or gets: this app's own name there ("Tawny on Pixel 9"). */
+private fun DeviceLibraryFlow.ownKeyLabel(session: ColophonSession, own: String): String {
+    val st = session.state.value
+    return st.libraryKeys.firstOrNull { it.id == own }?.label
+        ?: st.notices.waiting.firstNotNullOfOrNull { change -> change.addsKeys.firstOrNull { it.id == own }?.label }
+        ?: st.members.firstOrNull { it.id == st.memberId }?.label ?: app.memberLabel
+}
+
+// MARK: Replace a key
+
+internal suspend fun DeviceLibraryFlow.replaceKeyNow(id: String) {
+    val session = openSession()
+    val note = app.notes.read() ?: throw SessionError.DestinationChanged()
+    val account = session.libraryId ?: throw SessionError.NotReady()
+    val old = session.libraryKeys.firstOrNull { it.id == id && !it.provisional } ?: throw SessionError.InvalidCommand()
+    val rp = old.key.rp
+    if (old.form != SignForm.WEBAUTHN || rp == null) return say(LibraryFlowNotice.NotAvailableYet)
+    if (note.home == null) return say(LibraryFlowNotice.NeedsHomeFirst)
+    val kind = if (rp == settings.relyingParty) LibraryKey.Kind.PASSKEY else LibraryKey.Kind.SECURITY_KEY
+    if (addsAnother(session, kind)) return say(LibraryFlowNotice.KeyPending)
+    val held = waitingKey()?.takeIf { it.kind == kind }
+    // A key already signed for as a key of its own, or as another key's replacement, is finished as that first.
+    if (held != null && held.replacing != id && session.hasSigned(held.id) && !session.state.value.opensAlone(held.id))
+        return say(LibraryFlowNotice.KeyPending)
+    // What the library's rules hold back or refuse is said before a key is made.
+    val goesOn = held?.replacing == id && session.hasSigned(held.id)
+    if (!goesOn) delayEnd(session)?.let { return say(LibraryFlowNotice.ChangeNeedsProposal(it)) }
+    if (session.libraryOwnerSlots.any { id !in it }) session.previewAct("key.remove", Json.write(mapOf("key" to id)))
+    val pending = File(app.privateDirectory, if (kind == LibraryKey.Kind.SECURITY_KEY) "library-securitykey-$account.pending" else "library-passkey-$account.pending")
+    fun restored(descriptor: ByteArray) = if (kind == LibraryKey.Kind.PASSKEY) passkeys.restore(descriptor) else passkeys.restoreAny(descriptor)
+    if (pending.isFile) {
+        val kept = KeyCustody.keyId(restored(pending.readBytes()))
+        // A registration left behind by a key that is already in is no new key, unless it is this replacement's own.
+        if (session.libraryKeys.any { it.id == kept } && !(held?.id == kept && held.replacing == id)) pending.delete()
+    }
+    val name = held?.takeIf { it.replacing == id }?.name ?: if (kind == LibraryKey.Kind.PASSKEY) passkeyName() else old.label
+    val descriptor = try {
+        registeredOnce(pending) {
+            if (kind == LibraryKey.Kind.PASSKEY) passkeys.register(account, name).descriptor
+            else passkeys.registerSecurityKey(account, name, rp).descriptor
+        }
+    } catch (_: UnsupportedOperationException) { return say(LibraryFlowNotice.NotAvailableYet) }
+    val key = restored(descriptor)
+    val newId = KeyCustody.keyId(key)
+    if (newId == id) throw SessionError.InvalidCommand()
+    storeWaitingKey(DeviceLibraryFlow.WaitingKey(newId, name, kind, replacing = id))
+    val outcome = try { session.appointHomes(listOf(), AdditionalController(key, name, ColophonDevice.OWNER_ROLES)) }
+        catch (e: Exception) {
+            stillOpen(session)
+            // Nothing was signed: no key is being added. Its registration is kept for the next try.
+            if (!session.hasSigned(newId)) waitingKeyFile.delete()
+            throw e
+        }
+    if (outcome !is HomesAppointment.Done) {
+        say(LibraryFlowNotice.KeyWaiting(name, session.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == newId } }?.knownEnd(settings.now())))
+        return refreshDates(session)
+    }
+    try {
+        // The old key goes only once the new one opens the library alone.
+        if (!session.state.value.opensAlone(newId)) throw SessionError.NotReady()
+        // It takes the old one's place in this app first. The old one can't sign its own removal.
+        if (kind == LibraryKey.Kind.PASSKEY && (note.passkey == null || note.passkey == id)) {
+            storeDescriptor(descriptor)
+            app.notes.write(note.copy(passkey = newId))
+        }
+        if (signingKeyId == id) session.worker.useLibraryOwner(key)
+        chooseSigner(session)
+        session.removeLibraryKey(id, listOf(key) + ownerKeys(session, setOf(id, newId)))
+    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+        stillOpen(session)
+        say(LibraryFlowNotice.ReplacementUnfinished)
+        refreshDates(session)
+        // The person is asked about the old key's removal ([DeviceLibraryFlow.leavingBehind]); going ahead goes on from here.
+        if (e is SessionError.LeavesBehind) throw e
+        return
+    }
+    val synced = session.syncNow()
+    if (session.libraryKeys.any { it.id == id }) say(LibraryFlowNotice.ReplacementUnfinished)
+    else {
+        pending.delete()
+        waitingKeyFile.delete()
+        if (!synced) say(LibraryFlowNotice.NotSyncing)
+    }
+    refreshDates(session)
+}
+
+// MARK: Whose key it is
+
+private const val UNNAMED_COMPUTER = "the computer that made your library"
+
+/**
+ * A computer by its own name: "MacBook", never a tool's "MacBook's device". A label that is only a tool's default names no
+ * computer, so it is [UNNAMED_COMPUTER].
+ */
+private fun computerName(label: String): String {
+    var name = label.trim()
+    listOf("’s device", "'s device", "’s computer", "'s computer", "’s", "'s").firstOrNull { name.endsWith(it, ignoreCase = true) }
+        ?.let { name = name.dropLast(it.length).trim() }
+    val generic = setOf("", "owner", "device", "key", "library key", "colophon", "computer", "this computer")
+    return if (name.lowercase() in generic) UNNAMED_COMPUTER else name
+}
+
+/**
+ * The device of the library that holds [key]: the one the key names as its holder, else the one whose name the key carries
+ * (or whose name is the key's with "'s device", as `colophon create` names its own), else the library's one other device.
+ */
+private fun holderDevice(key: Controller, st: SessionState, nowMs: Long): AccountMember? {
+    val devices = st.members.filter { m ->
+        m.kind == AccountMemberKind.DEVICE && m.id != st.memberId && m.revokedAt == null && !m.provisional &&
+            m.grant?.import != true && (m.expiresMs?.let { it >= nowMs } ?: true)
+    }
+    val label = key.label.trim()
+    return devices.firstOrNull { it.id == key.holder }
+        ?: devices.firstOrNull { it.label.trim() == label }
+        ?: devices.firstOrNull { it.label.trim() in toolDeviceLabels(label) }
+        ?: devices.singleOrNull()
+}
+
+private fun toolDeviceLabels(keyLabel: String) = listOf("$keyLabel's device", "$keyLabel’s device")
+
+/**
+ * Whether [key] is a computer's (the `colophon` tool's), where a person runs a command, rather than another device with
+ * the app. Only from what the tool writes: it names the device it makes "<key's label>'s device", and its key names no
+ * holder and keeps its default label ("Owner").
+ */
+private fun isComputerKey(key: Controller, st: SessionState, nowMs: Long): Boolean {
+    val label = key.label.trim()
+    val device = holderDevice(key, st, nowMs)?.label?.trim() ?: return key.holder == null && label.equals("owner", ignoreCase = true)
+    return toolDeviceLabels(label).any { it.equals(device, ignoreCase = true) } ||
+        device.endsWith("'s device", ignoreCase = true) || device.endsWith("’s device", ignoreCase = true)
+}

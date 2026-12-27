@@ -108,6 +108,8 @@ fn copy_text(v: &Value) -> Option<String> {
 }
 
 pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -> CliResult<Reply> {
+    // The MCP server's `copy` tool comes here without a command line of its own.
+    let _preview = crate::host::Preview::begin(opts.dry_run || crate::host::Preview::active());
     if opts.gc || opts.delete.is_some() {
         if opts.from.is_some()
             || opts.expires.is_some()
@@ -278,6 +280,8 @@ fn with_resume_hint(
 }
 
 fn synced_plan(env: &mut Env, source: &mut Session) -> CliResult<CopyPlan> {
+    // A copy only reads its source.
+    let _reading = crate::host::Reading::begin(true);
     source.sync_import(env).map_err(source_error)?;
     let (plan, left_out) = plan_beside(env, source).map_err(source_error)?;
     for name in left_out {

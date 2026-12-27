@@ -316,12 +316,18 @@ pub struct StateFile {
     pub last_sync_ms: Option<i64>,
     /// The home asked us not to call before then.
     pub backoff_until_ms: Option<i64>,
+    /// Since when this version can't read what a newer one wrote to the library; none while it follows.
+    #[serde(default)]
+    pub not_following_ms: Option<i64>,
     /// The newest change `colophon changes` has shown (spec §17.5's marker).
     #[serde(default)]
     pub shown_seq: u64,
     /// The changes that came second the person has answered (`Account::answer_came_second`).
     #[serde(default)]
     pub answered_second: std::collections::BTreeSet<String>,
+    /// How many times a home brought changes of each part, whichever command fetched them (`colophon sync --watch`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub arrived: std::collections::BTreeMap<String, u64>,
 }
 
 /// Refused changes a key or device remembers, the newest.

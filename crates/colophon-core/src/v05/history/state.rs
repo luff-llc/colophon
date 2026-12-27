@@ -40,7 +40,8 @@ impl From<Failure> for Outcome {
 }
 type Step<T> = std::result::Result<T, Outcome>;
 
-/// A law closed this writing permission with a signed list, or opened it again (None).
+/// A law closed this writing permission with a signed list, changed the rules it is used under
+/// with one, or opened it again (None).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct WriteChange {
     pub(super) seq: u64,
@@ -54,6 +55,24 @@ pub(super) struct WriteChange {
     /// The permission had run out by itself, at this time, before the change.
     #[serde(default)]
     pub(super) until_ms: Option<i64>,
+    /// The permission stayed: under other rules, with what is named here kept.
+    #[serde(default)]
+    pub(super) stays: bool,
+    /// The law and its rules as they were before the entry are asked about what it keeps
+    /// ([`State::as_before`]).
+    #[serde(default)]
+    pub(super) asks: bool,
+}
+impl WriteChange {
+    /// Whether it closed the permission.
+    pub(super) fn closes(&self) -> bool {
+        !self.stays && self.digests.is_some()
+    }
+    /// Whether it lists this record itself.
+    pub(super) fn names(&self, digest: &str) -> bool {
+        let digests = self.digests.as_deref().unwrap_or_default();
+        digests.binary_search_by(|d| d.as_str().cmp(digest)).is_ok()
+    }
 }
 
 /// A member (§9) and, for a home, its status.
@@ -315,8 +334,15 @@ impl CombinedLibrary {
     pub(crate) const KIND: &str = "library.combined";
 
     pub(crate) fn check_address(address: &str) -> Result<()> {
+        Self::check_recorded_address(address, true)
+    }
+
+    /// The same of a record in a history that is of a 1.0 library (`v1`) or an older one, whose homes had
+    /// more addresses ([`crate::v05::terms::older_address`]).
+    fn check_recorded_address(address: &str, v1: bool) -> Result<()> {
+        use crate::v05::terms::{older_address, valid_address};
         crate::v05::require(
-            crate::v05::terms::valid_address(address),
+            if v1 { valid_address(address) } else { older_address(address) },
             "the kept library needs an HTTPS home address",
         )
     }
@@ -410,6 +436,9 @@ pub struct State {
     /// `vetoed` or a resolved fork can still displace it.
     #[serde(default)]
     pub(crate) raises: Vec<u64>,
+    /// What stood before each entry that keeps only what the law then allowed, by its seq.
+    #[serde(default)]
+    pub(super) before: BTreeMap<u64, super::law::Before>,
 }
 
 mod keyring_history {
@@ -558,15 +587,16 @@ impl State {
         self.law_in_force() == &frozen
     }
 
-    pub(crate) fn combined_history_reader(&self, id: &str, now_ms: i64) -> Option<&MemberRecord> {
+    /// The member that may still read the history of a library that was combined into another, until its terms end.
+    pub(crate) fn combined_history_reader(&self, id: &str, now_ms: i64) -> std::result::Result<&MemberRecord, NotCurrent> {
         if !self.combined_frozen() || !self.combined_history_readers.contains(id) {
-            return None;
+            return Err(NotCurrent::Revoked);
         }
-        self.members
-            .iter()
-            .rev()
-            .find(|m| m.request.member_id() == id)
-            .filter(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
+        let member = self.members.iter().rev().find(|m| m.request.member_id() == id).ok_or(NotCurrent::Absent)?;
+        if member.expires_ms.is_some_and(|end| now_ms > end) {
+            return Err(NotCurrent::Expired);
+        }
+        Ok(member)
     }
 
     pub(crate) fn check_combined_signers(&self, signers: &[String], asked: impl Into<Asked>) -> Result<()> {
@@ -1161,7 +1191,10 @@ impl State {
                     .find(|m| m.request.member_id() == id)
                     .ok_or(NotCurrent::Absent)?;
                 if m.revoked_seq.is_some() || !self.member_granted_at(id, false, at_ms) {
-                    return Err(NotCurrent::Revoked);
+                    // An end that the law sets is an end as the terms' own is. `Revoked` is left for a removal: a
+                    // member that can't fetch the history has only its home's word for which of the two it is.
+                    let ended = self.member_ran_out(id, at_ms);
+                    return Err(if ended { NotCurrent::Expired } else { NotCurrent::Revoked });
                 }
                 if m.provisional.is_some() {
                     return Err(NotCurrent::Provisional);
@@ -1219,11 +1252,11 @@ pub enum Principal<'a> {
 pub enum NotCurrent {
     /// Not in the keyring or member table.
     Absent,
-    /// Revoked.
+    /// Revoked, or without the grant that let it in.
     Revoked,
     /// Added by an activation that is not final.
     Provisional,
-    /// Expired at the instant judged.
+    /// Past its end at the instant judged: its terms' or one that the law sets.
     Expired,
     /// Suspended (§8.7).
     Suspended,
@@ -1605,6 +1638,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         excused: BTreeSet::new(),
         points,
         resolved: Vec::new(),
+        before: BTreeMap::new(),
         raises: Vec::new(),
     })
 }
@@ -2539,7 +2573,7 @@ pub(super) fn apply_delta(s: &State, t: &TCheck, act_seq: u64) -> Result<State> 
     overrides.insert("slots".into(), Value::Array(slots));
     let raw_keyring = k.rebuild(&raw, &overrides);
     // Homes.
-    let (new_members, mut unknown) = transition_members(s, &t.change, act_seq, t.issued_ms)?;
+    let (new_members, mut unknown) = transition_members(s, &t.change, act_seq, t.issued_ms, true)?;
     if !new_members.is_empty() {
         changed = true;
     }
@@ -2785,12 +2819,14 @@ fn record_points(n: &mut State) {
 /// ([`crate::v05::members::parse_transition_grant`]) against every point and key ID any
 /// principal has used, including the members added before it by the same change. Returns them
 /// with their unknown content (§2.3), which the caller reports after its own checks. The write
-/// side runs the same function before it asks anyone to sign.
+/// side runs the same function before it asks anyone to sign, and a home before it takes one: only
+/// what a history has `recorded` is read by the rule for older addresses.
 pub(crate) fn transition_members(
     s: &State,
     change: &Map<String, Value>,
     act_seq: u64,
     issued_ms: i64,
+    recorded: bool,
 ) -> Result<(Vec<MemberRecord>, crate::v05::Unknown)> {
     let mut known = s.points.clone();
     let mut members = Vec::new();
@@ -2811,6 +2847,7 @@ pub(crate) fn transition_members(
             &known,
             issued_ms,
             home,
+            s.is_v1() || !recorded,
         )?;
         unknown.0.extend(u.0);
         for p in [&request.signing, &request.agreement] {
@@ -3359,6 +3396,8 @@ fn finish_entry(previous: &State, n: &mut State, e: &Entry) -> Step<()> {
 }
 
 fn record_entry(n: &mut State, e: &Entry) {
+    // A new kind or law operation is raised in `readers` in the change that adds it here.
+    debug_assert!(crate::v05::readers::needs(&e.env.value) <= crate::v05::readers::READS);
     n.digests.push(e.env.digest.clone());
     n.issued.push(e.issued);
     let ids = match n.keyring_at.last() {
@@ -4312,7 +4351,7 @@ fn immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
                 epochs: Some(&s.epochs),
                 complete: true,
             };
-            let g = Grant::parse(fields, ctx)?;
+            let g = Grant::parse_recorded(fields, ctx, s.is_v1())?;
             unknown.0.extend(g.unknown.0.iter().cloned());
             unknown.check()?;
             if g.terms.serves_home() || g.terms.import() {
@@ -4588,7 +4627,7 @@ pub(super) fn other_immediate(s: &State, e: &Entry, signers: &[String], mut unde
             let (at, at_ms) = fields.date("at")?;
             let label = fields.opt_string("label")?;
             fields.finish_closed()?;
-            CombinedLibrary::check_address(&address)?;
+            CombinedLibrary::check_recorded_address(&address, s.is_v1())?;
             CombinedLibrary::check_label(label.as_deref(), s.is_v1())?;
             crate::v05::require(
                 &into != s.account(),
@@ -5315,6 +5354,7 @@ pub(super) fn admission_transition(s: &State, bytes: &[u8]) -> Result<TCheck> {
     if s.recorded.contains(&t.digest) {
         return Err(malformed("transition is already recorded"));
     }
+    transition_members(s, &t.change, s.seq() + 1, t.issued_ms, false)?;
     apply_delta(s, &t, s.seq() + 1)?;
     Ok(t)
 }

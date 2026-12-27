@@ -294,6 +294,7 @@ fn another_device_asks_to_become_a_key() {
     e.diag = Box::new(move |l| heard.borrow_mut().push(l.to_string()));
     let lines = said.clone();
     let me = phone.id();
+    let check = colophon_core::v05::pairing::request_check(&URL_SAFE_NO_PAD.decode(&request).unwrap());
     e.answer = Some(Box::new(move |_| {
         let text = lines.borrow().join("\n");
         let line = text
@@ -322,6 +323,18 @@ fn another_device_asks_to_become_a_key() {
     }));
     let preview = run(&owner, p, &["keys", "add", &request, "--dry-run"]).unwrap();
     assert_eq!(preview["dryRun"], true);
+    // On a terminal the person is asked whether the device shows the same check.
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let mut asking = env(&owner, p);
+    let question = heard.clone();
+    asking.confirm = Some(std::rc::Rc::new(std::cell::RefCell::new(move |q: &str| {
+        question.borrow_mut().push_str(q);
+        false
+    })));
+    let no = colophon_cli::commands::run(&mut asking, &args::parse(&strs(&["keys", "add", &request])).unwrap());
+    drop(asking);
+    assert!(matches!(&no, Err(colophon_cli::error::CliError::Usage(why)) if why == "nothing changed"), "{no:?}");
+    assert!(heard.borrow().contains(&format!("Does the device show {check}, ")), "{}", heard.borrow());
     let added = colophon_cli::commands::run(
         &mut e,
         &args::parse(&strs(&["keys", "add", &request, "--yes"])).unwrap(),
@@ -335,6 +348,98 @@ fn another_device_asks_to_become_a_key() {
     assert_eq!(again["done"], true, "{again}");
     let third = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
     assert_eq!(third["done"], true, "{third}");
+
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Access given a later end comes back to a member that was past its old one: renewed after the
+/// end, and renewed before it while the member's computer was off.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn access_renewed_after_its_end_comes_back() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-access-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let p = relay.port;
+    let owner = tmp.join("owner");
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = run(&owner, p, &["create", "--home", ORIGIN]);
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    let made = made.unwrap();
+    let address = [made["account"].as_str().unwrap()];
+    let home = format!("{ORIGIN}/v1/libraries/{}", address[0]);
+    let article = |id: &str| format!(r#"{{"id":"{id}","url":"https://example.com/{id}","title":"{id}"}}"#);
+
+    // Long enough to set all of them up on a slow machine; the test waits for the end itself.
+    let end = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+    let left = || end.duration_since(std::time::SystemTime::now()).expect("set up before the end");
+    let agents: Vec<_> = ["Late", "Off", "Gone", "Short", "Dropped"].iter().map(|name| {
+        let dir = tmp.join(name);
+        let line = run(&dir, p, &["request", "--account", address[0], "--home", &home, "--label", name, "--write", "reading.saved"]).unwrap();
+        let line = line["request"].as_str().unwrap_or_else(|| panic!("{line}")).to_string();
+        let until = if *name == "Short" { "1d".to_string() } else { format!("{}s", left().as_secs()) };
+        let member = run(&owner, p, &["approve", &line, "--expires", &until, "--yes"]).unwrap()["approved"].as_str().unwrap().to_string();
+        if *name == "Short" {
+            // An end earlier than its terms give is the library's rule.
+            run(&owner, p, &["access", &member, "--until", &format!("{}s", left().as_secs()), "--yes"]).unwrap();
+        }
+        run(&dir, p, &["sync"]).unwrap();
+        run(&dir, p, &["write", "reading.saved", "capture", &article(name)]).unwrap();
+        (dir, member)
+    }).collect();
+    let [late, off, gone, short, dropped] = agents.as_slice() else { unreachable!() };
+    // In time, while its computer is off.
+    run(&owner, p, &["access", &off.1, "--until", "90d", "--yes"]).unwrap();
+    // A change of law that drops its grant while its time still runs is a removal.
+    let mut law = run(&owner, p, &["law", "show"]).unwrap()["law"].clone();
+    law["grants"].as_array_mut().unwrap().retain(|g| g["id"] != dropped.1.as_str());
+    let file = tmp.join("dropped.json");
+    std::fs::write(&file, law.to_string()).unwrap();
+    run(&owner, p, &["law", "adopt", file.to_str().unwrap(), "--yes"]).unwrap();
+    let told = |dir: &Path, command: &[&str]| match run(dir, p, command) {
+        Err(e) => (e.reason().to_string(), e.detail().to_string()),
+        Ok(v) => (v["reason"].as_str().unwrap_or_default().to_string(), v["detail"].as_str().unwrap_or_default().to_string()),
+    };
+    let (reason, detail) = told(&dropped.0, &["sync"]);
+    assert_eq!(reason, "revoked", "{detail}");
+    std::thread::sleep(left() + std::time::Duration::from_secs(2));
+    // Removed after its end, which only its home knows.
+    run(&owner, p, &["revoke", &gone.1]).unwrap();
+    // Their home knows more than they do (the other one's renewal), but nothing of a later end for them.
+    for dir in [&late.0, &short.0] {
+        for command in [&["sync"][..], &["read", "reading.saved"], &["write", "reading.saved", "capture", &article("no")]] {
+            let (reason, detail) = told(dir, command);
+            assert_eq!(reason, "expired", "{command:?}: {detail}");
+            assert!(detail.contains("--until 30d") && detail.contains("colophon sync"), "{command:?}: {detail}");
+        }
+    }
+    let (reason, detail) = told(&gone.0, &["sync"]);
+    assert_eq!(reason, "revoked", "{detail}");
+    assert!(detail.contains("colophon leave"), "{detail}");
+    // What it is told to do then works.
+    run(&gone.0, p, &["leave", "--yes"]).unwrap();
+    let anew = run(&gone.0, p, &["request", "--account", address[0], "--home", &home, "--label", "Gone", "--write", "reading.saved"]).unwrap();
+    run(&owner, p, &["approve", anew["request"].as_str().unwrap(), "--yes"]).unwrap();
+    run(&gone.0, p, &["sync"]).unwrap();
+    assert_eq!(run(&gone.0, p, &["write", "reading.saved", "capture", &article("anew")]).unwrap()["ok"], true);
+    // Asking again is not the way back in, and the owner is told what is.
+    let again = run(&late.0, p, &["request", "--account", address[0], "--home", &home, "--label", "Late", "--write", "reading.saved"]).unwrap();
+    let refused = run(&owner, p, &["approve", again["request"].as_str().unwrap(), "--yes"]).unwrap_err();
+    assert_eq!(refused.reason(), "conflict", "{refused}");
+    assert!(refused.detail().contains(&format!("colophon access {} --until 30d", &late.1[..16])), "{refused}");
+
+    for (_, member) in [late, short] {
+        let given = run(&owner, p, &["access", member, "--until", "90d", "--yes"]).unwrap();
+        assert_eq!(given["changed"], true, "{given}");
+    }
+    for (dir, _) in [late, off, short] {
+        assert_eq!(run(dir, p, &["sync"]).unwrap()["ok"], true);
+        let wrote = run(dir, p, &["write", "reading.saved", "capture", &article("after")]).unwrap();
+        assert_eq!(wrote["ok"], true, "{wrote}");
+        let read = run(dir, p, &["read", "reading.saved"]).unwrap().to_string();
+        assert!(read.contains("https://example.com/after"), "{read}");
+    }
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);

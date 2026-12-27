@@ -1,6 +1,7 @@
 // Unit tests of the session layer under Bun: the rules the other SDKs' checks found broken, each shown not to be here.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -10,9 +11,11 @@ import {
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RecordMedium, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
+import { librarySyncStatus } from '../src/session/sync-status.js';
 import { libraryAddress, parseAddress } from '../src/session/address.js';
 import { keyIdOf } from '../src/session/keys.js';
 import { decodeSavedHeader, encodeSavedHeader, SavedStateCache, SessionJournal } from '../src/session/private.js';
+import wasmInit from '../dist/wasm/colophon_wasm.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
@@ -358,6 +361,47 @@ describe('private state', () => {
     expect(await new SavedStateCache(store).load(j.account)).toBeUndefined();
     expect(await store.list('saved-')).toEqual([]);
   });
+
+  test('a damaged saved header reaches no other file of the store', async () => {
+    const account = 'a'.repeat(64), other = `saved-${'b'.repeat(64)}-x.part`;
+    for (const file of ['session.json', other, `saved-${account}.bin`]) {
+      const store = new MemoryPrivateStore();
+      await store.write('session.json', bytes('journal')); await store.write(other, bytes('other'));
+      await store.write(`saved-${account}.bin`, encodeSavedHeader({ verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', file }] }));
+      const cache = new SavedStateCache(store);
+      expect(await cache.load(account)).toBeUndefined();
+      await cache.save(account, { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }], kept: [] });
+      expect([await store.read('session.json'), await store.read(other)]).toEqual([bytes('journal'), bytes('other')]);
+      expect((await cache.load(account))?.parts).toEqual([{ namespace: 'notes', bytes: bytes('p') }]);
+    }
+  });
+
+  test('opening a file store removes what a stopped write left a day ago, and nothing else', async () => {
+    const directory = temporary(), store = new FilePrivateStore(directory);
+    await store.write('session.json', bytes('journal'));
+    const left = (id: string) => `.saved-x.bin.${id}.tmp`;
+    const yesterday = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    const old = left(crypto.randomUUID()), running = left(crypto.randomUUID()), folder = left(crypto.randomUUID()), link = left(crypto.randomUUID());
+    const near = ['.notes.tmp', left(crypto.randomUUID()).slice(1), left(crypto.randomUUID().toUpperCase().replace(/^./, 'A'))];
+    for (const name of [old, running, ...near]) writeFileSync(join(directory, name), 'part');
+    mkdirSync(join(directory, folder));
+    symlinkSync(join(directory, 'session.json'), join(directory, link));
+    for (const name of [old, folder, ...near, 'session.json']) utimesSync(join(directory, name), yesterday, yesterday);
+    lutimesSync(join(directory, link), yesterday, yesterday);
+    new FilePrivateStore(directory);
+    expect(readdirSync(directory).sort()).toEqual([running, folder, link, ...near, 'session.json'].sort());
+    expect(readFileSync(join(directory, 'session.json'), 'utf8')).toBe('journal');
+  });
+  test('a write whose unfinished file is taken away fails and leaves the earlier file', async () => {
+    const directory = temporary(), store = new FilePrivateStore(directory);
+    await store.write('session.json', bytes('journal'));
+    const fsync = spyOn(fs, 'fsyncSync').mockImplementation(() => {
+      for (const name of readdirSync(directory)) if (name.endsWith('.tmp')) rmSync(join(directory, name));
+    });
+    try { await expect(store.write('session.json', bytes('later'))).rejects.toBeInstanceOf(StorageError); } finally { fsync.mockRestore(); }
+    expect(readdirSync(directory)).toEqual(['session.json']);
+    expect(readFileSync(join(directory, 'session.json'), 'utf8')).toBe('journal');
+  });
 });
 
 describe('the engine boundary', () => {
@@ -485,15 +529,81 @@ describe('a session without a home', () => {
     again.close();
   });
 
+  describe('an engine that ends leaves nothing it opened in the wasm memory', () => {
+    /** How often `what` is in the module's memory: live, or in a freed block nobody wiped. */
+    const found = async (what: Uint8Array): Promise<number> => {
+      const all = new Uint8Array((await wasmInit()).memory.buffer);
+      let n = 0;
+      for (let at = all.indexOf(what[0]!); at >= 0; at = all.indexOf(what[0]!, at + 1)) if (what.every((b, i) => all[at + i] === b)) n++;
+      return n;
+    };
+    const opened = async (medium?: RecordMedium) => {
+      const secrets = new MemoryDeviceSecrets(), privateStore = new MemoryPrivateStore();
+      const member = await WebCryptoKeyProvider.generate(), owner = await WebCryptoKeyProvider.generate();
+      const make = () => Device.make({ secrets, privateStore, member, owner, ...(medium ? { medium } : {}) });
+      const device = await make();
+      await device.session.create();
+      // The end of the text: an allocator that only frees overwrites the start of a block with its own links.
+      const tail = crypto.randomUUID();
+      await note(device.session, 'plaintext that is long enough to have a middle and an end ' + tail);
+      const key = await secrets.key(device.session.libraryId!);
+      const deviceKey = key.lend(k => k.slice());
+      key.close();
+      return { device, make, left: async () => [await found(bytes(tail)), await found(deviceKey)] };
+    };
+
+    for (const [how, end] of [['lock', (d: Device) => { d.session.lock(); }], ['close', (d: Device) => { d.close(); }]] as const) {
+      test(`${how}: neither plaintext nor the device key, and no record judged again`, async () => {
+        const { device, left } = await opened();
+        // The control: while the session is open both are there to be found.
+        expect((await left()).every(n => n > 0)).toBe(true);
+        let rebuilt = 0;
+        const lock = glue.AccountEngine.prototype.lock;
+        glue.AccountEngine.prototype.lock = function () { rebuilt++; return lock.call(this); };
+        try { end(device); } finally { glue.AccountEngine.prototype.lock = lock; }
+        expect(rebuilt).toBe(0);
+        expect(await left()).toEqual([0, 0]);
+        device.close();
+      });
+    }
+
+    test('a lock that arrives while the engine reads the medium frees it when that call returns', async () => {
+      class Interrupting extends MemoryMedium {
+        during: (() => void) | undefined;
+        override read(path: string): Uint8Array { const f = this.during; this.during = undefined; f?.(); return super.read(path); }
+      }
+      const medium = new Interrupting();
+      const { device, make, left } = await opened(medium);
+      await device.session.flushCheckpoint();
+      device.close();
+      const again = await make();
+      await again.session.restore();
+      expect(await admitted(again.session)).toBe(1);
+      const engine = again.session.worker.engineForTests()!;
+      expect((await left()).every(n => n > 0)).toBe(true);
+      let inside = false;
+      const said: unknown[] = [], report = console.error;
+      console.error = (...words: unknown[]) => { said.push(words); };
+      medium.during = () => { inside = true; engine.lock(); };
+      try { engine.run(e => e.verify_batch(100n)).free(); } finally { console.error = report; }
+      expect(said).toEqual([]);
+      expect(inside).toBe(true);
+      expect(engine.isLocked).toBe(true);
+      expect(() => engine.run(() => 0)).toThrow();
+      expect(await left()).toEqual([0, 0]);
+      again.close();
+    });
+  });
+
   test('a waiting change goes in without what came late only when that is asked', async () => {
     const device = await Device.make();
     await device.session.create();
     const worker = device.session.worker;
     const asked: (boolean | undefined)[] = [];
-    worker.enactChange = (_id, _keeping, _signal, asSigned) => { asked.push(asSigned); return worker.currentSnapshot(); };
+    worker.enactChange = (_id, _signal, options) => { asked.push(options?.asSigned); return worker.currentSnapshot(); };
     await device.session.enactChange('change');
-    await device.session.enactChange('change', [], true);
-    expect(asked).toEqual([false, true]);
+    await device.session.enactChange('change', { asSigned: true });
+    expect(asked).toEqual([undefined, true]);
     device.close();
   });
 
@@ -539,7 +649,7 @@ describe('a session without a home', () => {
 
       const third = await add('Third');
       offline = true;
-      await session.enactChange(third, [], true);
+      await session.enactChange(third, { asSigned: true });
       expect(session.notices.waiting.length).toBe(0);
     } finally { device.close(); }
   }, 60_000);
@@ -1015,6 +1125,39 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
     return kind === glue.ExchangeStepKind.Waiting;
   };
 
+  test('a creation stopped as the library is written is finished, or starts afresh, at the next launch', async () => {
+    for (const stopped of ['before the library', 'after the library'] as const) {
+      const member = await WebCryptoKeyProvider.generate(); const owner = await WebCryptoKeyProvider.generate();
+      const secrets = new MemoryDeviceSecrets(); const medium = new MemoryMedium(); const privateStore = new MemoryPrivateStore();
+      const write = medium.write.bind(medium);
+      let closed = false;
+      medium.write = async writes => {
+        if (closed) throw new Error('the page is closed');
+        if (stopped === 'after the library') await write(writes);
+        closed = true;
+        throw new Error('the page is closed');
+      };
+      // The page is gone: nothing it would still write is kept.
+      const keep = privateStore.update.bind(privateStore), put = privateStore.write.bind(privateStore);
+      privateStore.update = async (name, decide) => { if (closed) throw new Error('the page is closed'); return keep(name, decide); };
+      privateStore.write = async (name, value) => { if (closed) throw new Error('the page is closed'); return put(name, value); };
+      const first = await Device.make({ medium, member, owner, secrets, privateStore });
+      await first.session.create();
+      expect([stopped, first.session.phase.kind]).toEqual([stopped, 'failed']);
+      first.close();
+      medium.write = write; privateStore.update = keep; privateStore.write = put;
+
+      const next = await Device.make({ medium, member, owner, secrets, privateStore });
+      await next.session.restore();
+      expect([stopped, next.session.phase.kind]).toEqual([stopped, stopped === 'after the library' ? 'failed' : 'noLibrary']);
+      if (stopped === 'after the library') await next.session.retry(); else await next.session.create();
+      next.session.stopSync();
+      expect([stopped, next.session.phase.kind, next.session.state.setupPending]).toEqual([stopped, 'ready', false]);
+      await note(next.session, 'after setup');
+      next.close();
+    }
+  }, 60_000);
+
   test('a creation whose home setup fails is finished by retry: no account is left that nobody can enter', async () => {
     for (const failAt of ['home request', 'member request'] as const) {
       const relay = await RelayHome.make(host, `https://home.test/v1/accounts/setup-${crypto.randomUUID().slice(0, 8)}`);
@@ -1066,6 +1209,7 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
       expect(await device.session.syncNow()).toBe(false);
       expect(device.session.homeFaults.map(f => [f.fault.kind, f.fault.feed])).toEqual([[glue.ExchangeFaultKind.NoProgress, 'authority']]);
       expect(device.session.state.syncState).toEqual({ kind: 'error', reason });
+      expect(librarySyncStatus(device.session.state, true)).toEqual({ kind: reason === HomeWords.cannotRead ? 'updateNeeded' : 'notAccepted', lastMs: last! });
       expect(device.session.state.lastSyncedMs).toBe(last!);
     }
     mode.value = 'pass';

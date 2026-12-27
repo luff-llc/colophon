@@ -1,9 +1,10 @@
-//! A home's inbox of devices asking to join its library, and the short-code meeting place a new
+//! A home's inbox of devices and apps asking to join its library, and the short-code meeting place a new
 //! device uses before it knows which library it asks for.
 //!
 //! Neither is protocol state. A device's request to join (a `colophon/request/5` envelope, signed
 //! by the asking key, §9.1) used to travel only as a QR code or copied text. A home may also keep
-//! it, so the library's devices see it appear and a "no" reaches the asking device:
+//! it, so the library's devices see it appear and a "no" reaches the asking device. An app's
+//! request is kept the same way (a browser asks as an app); an agent's or a server's is not:
 //!
 //! - **The inbox** (one per library slot): `POST {base}/requests` with the request's envelope
 //!   (open: the envelope proves itself), `GET {base}/requests/<member ID>` for the asking device
@@ -119,11 +120,12 @@ fn makes_room<'a>(
 pub enum InboxRefusal {
     /// The body is larger than [`INBOX_REQUEST_BYTES`].
     TooLarge,
-    /// Not a signed device request (shape, signature, unknown content).
+    /// Not a signed request to join (shape, signature, unknown content).
     NotARequest(String),
     /// A request to join another library than this one.
     OtherLibrary,
-    /// An app's, agent's or server's request: those are let in from their own line, not here.
+    /// An agent's or server's request: those are let in from their own line, not here. (Older
+    /// homes answer it to an app's request as well.)
     NotADevice,
     /// The request's end has passed: the device asks again with a new one.
     Ended,
@@ -186,8 +188,8 @@ impl InboxRefusal {
     }
 }
 
-/// A device's request, checked as the inbox and the meeting place take it: a well-formed,
-/// self-signed `colophon/request/5` for `account`, from a device, made no later than the home's
+/// A request to join, checked as the inbox and the meeting place take it: a well-formed,
+/// self-signed `colophon/request/5` for `account`, from a device or an app, made no later than the home's
 /// clock allows and not yet ended.
 pub fn check_join_request(account: &str, raw: &[u8], now_ms: i64) -> Result<Request, InboxRefusal> {
     if raw.len() > INBOX_REQUEST_BYTES {
@@ -202,13 +204,11 @@ pub fn check_join_request(account: &str, raw: &[u8], now_ms: i64) -> Result<Requ
     if request.account.as_str() != account {
         return Err(InboxRefusal::OtherLibrary);
     }
-    if !matches!(request.kind, MemberKind::Device) {
-        return Err(InboxRefusal::NotADevice);
-    }
+    let ends_ms = request.inbox_ends_ms().ok_or(InboxRefusal::NotADevice)?;
     if request.created_ms > now_ms.saturating_add(INBOX_CLOCK_SKEW_MS) {
         return Err(InboxRefusal::FromTheFuture);
     }
-    if request.join_ended(now_ms) {
+    if now_ms >= ends_ms {
         return Err(InboxRefusal::Ended);
     }
     Ok(request)
@@ -218,7 +218,7 @@ pub fn check_join_request(account: &str, raw: &[u8], now_ms: i64) -> Result<Requ
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxEntry {
-    /// The asking device's member ID (its key ID).
+    /// The asking device's or app's member ID (its key ID).
     pub id: String,
     /// The request envelope, standard base64.
     pub request: String,
@@ -231,6 +231,10 @@ pub struct InboxEntry {
     /// When one of the library's keys or devices answered "Don't Allow".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined_ms: Option<i64>,
+    /// What the app that posted it said it reads ([`super::readers::HEADER`]). The app's own
+    /// word beside its signed request, to warn the person who lets it in and for nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<u32>,
     /// Whom its caller counts with ([`crowd_mark`]).
     #[serde(default)]
     crowd: String,
@@ -322,7 +326,7 @@ impl Inbox {
             .find(|e| e.id == id && e.ends_ms > now_ms)
     }
 
-    /// Take a device's request to join `account` (the slot's library), posted by `caller` (its
+    /// Take a device's or an app's request to join `account` (the slot's library), posted by `caller` (its
     /// network address, as the host counts requests by). See [`check_join_request`].
     pub fn post(
         &mut self,
@@ -335,7 +339,7 @@ impl Inbox {
         self.prune(now_ms);
         let id = request.member_id();
         let encoded = encode_base64(raw);
-        let ends_ms = request.join_ends_ms().unwrap_or(now_ms);
+        let ends_ms = request.inbox_ends_ms().unwrap_or(now_ms);
         let crowd = crowd_mark(caller);
         let caller = caller_mark(caller);
         let mut entry = InboxEntry {
@@ -345,6 +349,7 @@ impl Inbox {
             posted_ms: now_ms,
             ends_ms,
             declined_ms: None,
+            reads: None,
             crowd: crowd.clone(),
         };
         let held = self.entries.iter().position(|e| e.id == id);
@@ -383,6 +388,12 @@ impl Inbox {
                 Ok(Posted::New)
             }
         }
+    }
+
+    /// What the app that posts the request of `id` says it reads. True when that is new.
+    pub fn said(&mut self, id: &str, reads: Option<u32>) -> bool {
+        let entry = self.entries.iter_mut().find(|e| e.id == id);
+        entry.is_some_and(|e| std::mem::replace(&mut e.reads, reads) != reads)
     }
 
     /// "Don't Allow": the request stays until its end, so the asking device reads when it was
@@ -522,6 +533,9 @@ pub struct Meeting {
     /// The new device's request for the answered library, standard base64, once sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// What the app that sent it said it reads, as [`InboxEntry::reads`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<u32>,
     /// Whom its caller counts with ([`crowd_mark`]).
     #[serde(default)]
     crowd: String,
@@ -532,7 +546,7 @@ impl Meeting {
     pub fn view(&self) -> serde_json::Value {
         serde_json::json!({
             "label": self.label, "openedMs": self.opened_ms, "endsMs": self.ends_ms,
-            "answer": self.answer, "request": self.request,
+            "answer": self.answer, "request": self.request, "reads": self.reads,
         })
     }
 }
@@ -623,6 +637,7 @@ impl Meetings {
             ends_ms: now_ms.saturating_add(MEETING_LIFETIME_MS),
             answer: None,
             request: None,
+            reads: None,
             crowd,
         };
         Ok(self.meetings.entry(id.to_string()).or_insert(meeting))
@@ -686,6 +701,12 @@ impl Meetings {
             None => meeting.request = Some(encoded),
         }
         Ok(meeting)
+    }
+    /// What the app that delivers the request says it reads.
+    pub fn said(&mut self, id: &str, reads: Option<u32>) {
+        if let Some(m) = self.meetings.get_mut(id) {
+            m.reads = reads;
+        }
     }
     /// The new device stops asking: its meeting closes. Closing one that is gone is fine.
     pub fn close(&mut self, id: &str) {

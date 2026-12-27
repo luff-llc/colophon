@@ -12,7 +12,14 @@ function openDatabase(factory: IDBFactory | undefined, name: string, stores: rea
       if (open.transaction) upgrade?.(open.transaction);
     };
     let gaveUp = false, waiting: ReturnType<typeof setTimeout> | undefined;
-    open.onsuccess = () => { clearTimeout(waiting); if (gaveUp) open.result.close(); else resolve(open.result); };
+    open.onsuccess = () => {
+      clearTimeout(waiting);
+      const db = open.result;
+      // Another tab deletes it, or a later page needs another version: it is closed here at once. Its store answers nothing
+      // from then on, and never opens it again, which would make an empty one.
+      db.onversionchange = () => db.close();
+      if (gaveUp) db.close(); else resolve(db);
+    };
     open.onerror = () => { clearTimeout(waiting); reject(StorageError.unavailable(open.error?.message ?? 'IndexedDB failed to open', open.error)); };
     // A tab that still has an earlier version open closes it when it is told; the open goes on by itself then.
     open.onblocked = () => { waiting = setTimeout(() => { gaveUp = true; reject(StorageError.unavailable('IndexedDB is blocked by another tab')); }, 3000); };

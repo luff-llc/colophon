@@ -15,6 +15,11 @@ class TestPasskey(val rp: String = "id.example.com", val credential: ByteArray =
     private val signing = P256.point(key.public as ECPublicKey)
     private val assertions = AtomicInteger()
     val assertCount: Int get() = assertions.get()
+    private val changes = AtomicInteger()
+    /** How often it signed as a key of the library, for a change to it. The reads of [authenticator] don't count. */
+    val changeCount: Int get() = changes.get()
+    /** What the platform kept with it when it was made: a library's passkey carries the library's ID. */
+    @Volatile var userHandle: ByteArray? = null
     override val form: SignForm get() = SignForm.WEBAUTHN
     override val supportsPrf: Boolean get() = true
     override suspend fun publicKeys() = KeyPublicPoints(signing.copyOf(), ByteArray(0))
@@ -23,7 +28,10 @@ class TestPasskey(val rp: String = "id.example.com", val credential: ByteArray =
     override suspend fun keyDescriptor() = KeyDescriptorView(SignForm.WEBAUTHN, signing.copyOf(), null, rp, credential.copyOf(), listOf(), listOf())
     private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b)
     private fun prfOutput(salt: ByteArray) = SecretBytes.adopt(sha("test-prf".toByteArray() + salt))
-    override suspend fun assert(challenge: String, prfSalt: ByteArray?): KeyAssertion = assertFrom("https://$rp", challenge, prfSalt)
+    override suspend fun assert(challenge: String, prfSalt: ByteArray?): KeyAssertion {
+        changes.incrementAndGet()
+        return assertFrom("https://$rp", challenge, prfSalt)
+    }
     private fun assertFrom(origin: String, challenge: String, prfSalt: ByteArray?): KeyAssertion {
         assertions.incrementAndGet()
         val clientData = "{\"challenge\":\"$challenge\",\"origin\":\"$origin\",\"type\":\"webauthn.get\"}".toByteArray()
@@ -42,7 +50,7 @@ class TestPasskey(val rp: String = "id.example.com", val credential: ByteArray =
         override suspend fun get(challenge: String, credential: ByteArray?): PasskeyGet {
             if (credential != null && !credential.contentEquals(this@TestPasskey.credential)) throw KeyCustodyException.Unsupported()
             val a = assertFrom(origin, challenge, null)
-            return PasskeyGet(this@TestPasskey.credential.copyOf(), a.signature, a.authenticatorData, a.clientData)
+            return PasskeyGet(this@TestPasskey.credential.copyOf(), a.signature, a.authenticatorData, a.clientData, userHandle)
         }
     }
 }

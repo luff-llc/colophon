@@ -847,8 +847,8 @@ rule names (for an entry, the state before it, and expiry at its `issued`):
   final (§8.7), is not suspended (§8.7) unless signing what a suspended key may sign, and holds a
   role the rule allows (a `sign`-only controller signs calls only, §6.1);
 - a **member** is current when it is in the member table, not revoked, not provisional (added by an
-  activation that is not final) and not expired at the entry's `issued` (for a call, at the
-  verifier's clock, §12.3);
+  activation that is not final), granted by the library's law, and not past its end, its terms' or
+  the law's, at the entry's `issued` (for a call, at the verifier's clock, §12.3);
 - a **home** is current as §8.7 and §13.1 say (appointed by a final activation, its revocation not
   final) and is a current member besides. A home's term (its grant's `expires`) bounds what it may serve
   and whether its head is accepted for a call or decides a conflict (§13.3, §8.6), never its
@@ -1362,8 +1362,8 @@ authority entry except its own `endSessions`, and only while it is a current pri
 
 | Field | Rule |
 | --- | --- |
-| `records` | 1–64 entries, distinct namespaces. `access` `read`, `propose` or `write`; `write` ⊃ `propose` ⊃ `read`. Optional `kinds`: 1–64 distinct kinds (1–128 bytes of `A–Z a–z 0–9 . _ -`). |
-| `services` | 1–64 entries, distinct audiences. `audience`: an `https://` URL (host by the `rp` grammar, optional path, no port, query, fragment or user information) or a `urn:` URI, 1–512 printable ASCII bytes (§2.2). `purposes`: `["*"]` or 1–64 distinct names of 1–128 bytes of `A–Z a–z 0–9 . _ : / -`. |
+| `records` | 1–64 entries, distinct namespaces. `access` `read`, `propose` or `write`; `write` ⊃ `propose` ⊃ `read`. Optional `kinds`: 1–64 distinct kinds (1–128 bytes of `A–Z a–z 0–9 . _ -`; each part between dots starts with a letter, a digit or `_`). |
+| `services` | 1–64 entries, distinct audiences. `audience`: an `https://` URL (host by the `rp` grammar, optional port, optional path, no query, fragment or user information; the port is 1–65535 with no leading zero and is never 443, which `https://` alone already says) or a `urn:` URI, 1–512 printable ASCII bytes (§2.2). `purposes`: `["*"]` or 1–64 distinct names of 1–128 bytes of `A–Z a–z 0–9 . _ : / -`. |
 | `expires` | Inclusive last moment, a §2.2 date. Absent: no expiry. |
 | `writes` | Most admitted records, counted as 0.3 §5 counts `writeBudget`. |
 | `depth` | 0–4 links may follow. Absent 0. |
@@ -1681,7 +1681,14 @@ A verifier MUST, in order (the pipeline of §1):
        for its `rp`, else `refused:origin`.
    - **A member:** it must be present, not revoked, and not added by an activation with no
      `final` in the history the verifier holds, else `refused:revoked`, and not expired at the verifier's clock (`expires` is the last
-     valid moment), else `refused:expired`.
+     valid moment), else `refused:expired`. An end that the library's law sets, in the member's own
+     grant or in the one it came in through, is an end too; without such a grant, or once it was
+     changed or taken away, the member is `refused:revoked`. A member that can't fetch the history has
+     only this word to tell an end from a removal. It is given before the key is checked (step 6), so
+     whoever knows an account and a member ID can learn from it which of the two that member is. The
+     same words answer a member that may still read a library combined into another, there and when it
+     joins at a head. A home that has accepted a call may still answer `refused:revoked` when the
+     member's standing ends before the answer, such as a stream, opens; the next call gets the right word.
 6. **Chain.** First the bindings, for every link from the member outward: it verifies under the
    previous key and has this `account` and `from`; then the acting `key` equals the last link's
    `to.signing` (no links: the member's key). Any failure: `badSignature`. Then, link by link:
@@ -1704,7 +1711,7 @@ A verifier MUST, in order (the pipeline of §1):
 9. Otherwise `ok`, recorded in the replay store as §12.4 says.
 
 **The signer's own check.** A host judges every call it builds by these steps before it sends
-it, with a replay store of its own, and sends nothing that fails. Three things differ, and nothing
+it, with a replay store of its own, and sends nothing that fails. These things differ, and nothing
 else. The first two are for a call to a home whose fresh head it holds and verifies but that names
 an entry beyond its own history (the signer is behind that home):
 - Step 4: such a head counts as covering through the signer's highest held seq, not refused
@@ -1719,8 +1726,12 @@ an entry beyond its own history (the signer is behind that home):
 - Likewise a host that holds no history and asks with a WebAuthn controller's key (§13.4, "A
   device with a passkey") may sign `colophon.history.read`, and nothing else, as that
   controller, naming as `asOf` the entry it was given or the genesis `(1, account ID)`.
+- Step 5: a member whose time ran out in the history it holds, by its terms or by the law, and that
+  was not removed there, may still sign `GET /authority` to a home it is behind, with its own key and
+  no links (it may have been given a later end it has not fetched). The home, which holds the
+  history, decides. It may sign nothing else, and nothing to a home it is not behind.
 
-A signer that holds its own revocation, expiry, ended session or removal builds nothing. A
+Otherwise a signer that holds its own revocation, expiry, ended session or removal builds nothing. A
 verifier, and so a home, never applies this leniency: it fetches first (step 4).
 
 ### 12.4 Replay store
@@ -2750,7 +2761,7 @@ account set up that way may fail to make progress. What 0.5.0 does not do is lis
 | Records (§11.5) | `newerFormat` (an unknown condition result); refused `notGranted`, `expired`, `revoked`, `wrongEpoch`, `clockJump`, `budgetSpent`, `outOfScope`, `invalidPayload`, `duplicateID`, `wrongFormat`, `budgetScopeUnavailable`; held `revokedBackdated`, `authorityBehind`, `unavailable` |
 | Evidence (§8.6, §15.1) | equivocation evidence; `malformed` entries after a final entry |
 | Transitions (§8.7) | pending, due, vetoed, activated (provisional or final), void |
-| Calls (§12.3) | `refused:audience`, `refused:window`, `refused:replay`, `refused:conflict`, `refused:fork`, `refused:revoked` (also for a member no grant names, §20), `refused:expired`, `refused:ended`, `refused:notNarrower`, `refused:outOfScope`, `refused:origin`; `unavailable` (no history, too few fresh heads, or a stopped reader) |
+| Calls (§12.3) | `refused:audience`, `refused:window`, `refused:replay`, `refused:conflict`, `refused:fork`, `refused:revoked` (also for a member no grant names, §20), `refused:expired` (also for an end that the law sets), `refused:ended`, `refused:notNarrower`, `refused:outOfScope`, `refused:origin`; `unavailable` (no history, too few fresh heads, or a stopped reader) |
 | Homes, reserved (§14) | `refused:overQuota`, `refused:noEntitlement`, `refused:closed`, `refused:notProvisioned`, `refused:subscriptionLapsed`; any other `refused:` from a home refuses that request only and is shown raw |
 | Heads (§13.3) | `refused:fork`, `refused:rollback`; `unavailable` |
 | Succession (§15) | `refused:fork`; unverified claim |

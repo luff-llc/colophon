@@ -124,11 +124,12 @@ code made from it. Exactly three pairings approve:
    `pairing:invalidRequest`, another account `pairing:wrongAccount`; each counts as a failure). It carries no nonces and cannot move the seed.
 3. **The request carried by someone else**: a home's meeting place, its list of requests, a message. That is
    never a scan. `AccountPairing.relayed_request(account, request, limiter, now_ms)` is at the code: `digits()`
-   is the request's check, twelve characters such as `K7QF 9M2T XC4D`, and `confirm()` or `reject` ends it as
+   is the request's check, twelve characters such as `K7QF 9M2T XC4D` made from the exact bytes of the request, its
+   signature with them (`requestCheck` in `conformance/1.0/format.json`), and `confirm()` or `reject` ends it as
    for the six digits. The joining device shows `account_request_check(request)` of the request it sent, and
    opens the library only once the person says the two are the same.
    A sentence that quotes the asker's name takes it from `account_shown_name(name)`, between “ and ”: the asker chose it. A name that shows nothing
-   comes back as `(no name)`.
+   comes back as `(no name)`. `account_labels_read_alike(a, b)` says whether a person would take two names for the same one.
    `account_request_is_plain(request)` says beforehand whether pairing would refuse the request's words.
 
 `begin_approve(request, terms_json, signers, pairing, entropy)` and `begin_grant_transition(change_json,
@@ -372,7 +373,7 @@ Which objects hold secrets or locks, and when each is released:
 
 | Object | Holds | Released when |
 | --- | --- | --- |
-| `AccountEngine` | The vault seed and epoch keys once unlocked, the device key, the opened plaintext; one lock. | `lock()` overwrites the keys and the opened plaintext; the object itself is freed when dropped. **Call `lock()` before dropping** whenever the session ends with secrets open: dropping erases the core's keys too (best effort), but only `lock` also clears the opened plaintext at a moment you choose. |
+| `AccountEngine` | The vault seed and epoch keys once unlocked, the device key, the opened plaintext; one lock. | `lock()` overwrites the keys and the opened plaintext; the object itself is freed when dropped. **Swift and Kotlin: call `lock()` before dropping** whenever the session ends with secrets open: dropping erases the core's keys too (best effort), but only `lock` also clears the opened plaintext at a moment you choose. **JavaScript: call `.free()`**, which is that moment (below). |
 | `AccountAction`, `AccountLiveWrite` | A prepared action's retained state (entropy-derived seeds and bodies). | The call that finishes or consumes it, or its drop. A prepared action does not finish after `lock`: `Locked`, and the action is not consumed. Prepare again on a new engine. |
 | `AccountCreation` | The new vault seed until `take_result` (until `open_engine`, which hands it to the engine, or drop; or a failed step, which ends it). The creation parameters erase the seeds they held when they drop. | `take_result`, a failed step, or drop. |
 | `AccountBlobWriter` | An epoch key. | `finish`, or drop. |
@@ -382,8 +383,13 @@ Which objects hold secrets or locks, and when each is released:
   frees the object at no fixed time, and the secrets stay until then.
 * **Swift:** an object is freed when its last reference goes (ARC). Hold it no longer than the session.
 * **JavaScript:** a wasm-bindgen object is freed by `.free()`; without it a `FinalizationRegistry` frees it
-  at no fixed time (not at all on some runtimes). Call `.free()` on every object you are done with, and
-  `lock()` before it for an engine. After `.free()` the object is dead: using it throws a plain `Error`.
+  at no fixed time (not at all on some runtimes). Call `.free()` on every object you are done with. For an
+  engine that is enough: there is one thread and one owner, so `.free()` drops it at once and the allocator (§4)
+  zeroes its keys, opened plaintext and folded state. `lock()` before it would judge every held record again for a
+  history nobody will read, which on a large library costs more than opening it. An engine cannot be freed
+  during one of its own calls (from the medium it reads through): free it when that call returns. The session
+  layer does all of this wherever it ends an engine: a lock, a close, leaving, and an engine it discards after a
+  fault. After `.free()` the object is dead: using it throws a plain `Error`.
 * **Web records are consumed when passed to a call.** A record or a list of records passed **by value** to
   an export (a `SavedState`, a `ListedPath[]`, a `CreateParams`, a `Signature[]`, or an `AuthorityObjects`) is moved into Rust: the JS object is dead after the call and
   using it again throws. Build a new one per call. Every getter of a record field that is a list or bytes
