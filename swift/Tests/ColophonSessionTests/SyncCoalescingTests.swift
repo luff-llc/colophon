@@ -116,6 +116,46 @@ import ColophonSavedKit
         #expect(try await SavedStore(session: session).load(ItemsQuery(limit: 10)).get().total == 1)
     }
 
+    /// A sync that brought something is followed by one more, which brings nothing and asks for none. Past the CPU a minute
+    /// allows, that one waits too, so syncs that follow one another never run without a limit.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aSyncThatBringsSomethingIsFollowedByOneMoreAtMost(pastTheBudget: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = SimHome(), medium = CountingMedium(hints: false)
+        let member = SoftwareKeys(), owner = SoftwareKeys()
+        var configuration = SessionConfiguration(memberLabel: "Device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: root.appendingPathComponent("a"), keys: member, ownerController: owner, homes: [try appointing(home)],
+            createWithoutHome: false, deviceSecrets: MemoryDeviceSecrets())
+        configuration.scheduler = LibraryScheduler(allowance: .seconds(pastTheBudget ? -1 : 3_600))
+        let session = ColophonSession(configuration: configuration)
+        var passes = 0
+        session.onPass = { passes += 1 }
+        defer { session.onPass = nil; session.stopSync() }
+        // What a sync asked for during its run reaches the scheduler by the next drain.
+        func quiet() async {
+            var before: Int
+            repeat { before = passes; await session.drainSync() } while passes != before
+        }
+        await session.create()
+        try #require(session.phase == .ready, "\(session.phase) \(session.lastError ?? "")")
+        // The same member in another process writes to the folder, which sends no hint: only a sync brings it.
+        let other = ColophonSession(configuration: .init(memberLabel: "Device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: root.appendingPathComponent("b"), keys: member, ownerController: owner, createWithoutHome: true,
+            deviceSecrets: MemoryDeviceSecrets()))
+        defer { other.stopSync() }
+        await other.restore()
+        try #require(other.phase == .ready, "\(other.phase) \(other.lastError ?? "")")
+        await quiet()
+        try await other.perform(try .saveLink(id: "elsewhere", url: URL(string: "https://example.org/e")!, title: "E"), observed: other.observedRevision)
+
+        let before = passes, revision = session.revision
+        session.requestSync()
+        await quiet()
+        #expect(session.revision != revision, "the sync brought the record")
+        #expect(passes - before == (pastTheBudget ? 1 : 2))
+    }
+
     /// A record the engine could not read when it was listed is not covered by the folder mark: the next hint, with the
     /// folder unchanged, reconciles and reads it.
     @Test(.timeLimit(.minutes(1)))
