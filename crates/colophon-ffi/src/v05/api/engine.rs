@@ -270,7 +270,7 @@ macro_rules! write_json {
 }
 
 pub(crate) enum Prepared {
-    Action(colophon_core::v05::account::PendingAction),
+    Action(Box<colophon_core::v05::account::PendingAction>),
     Denied(colophon_core::model::Denial),
 }
 /// A law entry's change: `{"operation": "amend"|"propose"|"proposeRecovery", "law": {…}}`,
@@ -476,7 +476,7 @@ fn law_draft(draft_json: &str) -> R<colophon_law::Law> {
 }
 
 fn done(p: colophon_core::v05::Result<colophon_core::v05::account::PendingAction>) -> R<Prepared> {
-    Ok(Prepared::Action(p?))
+    Ok(Prepared::Action(Box::new(p?)))
 }
 pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account::Identity> {
     use colophon_core::v05::account::Identity;
@@ -814,7 +814,7 @@ impl AccountEngine {
         let r = self.run(|e| f(e, &entropy));
         wipe(&mut entropy);
         Ok(match r? {
-            Prepared::Action(p) => AccountAction::ready(p, self.owner, kind),
+            Prepared::Action(p) => AccountAction::ready(*p, self.owner, kind),
             Prepared::Denied(d) => AccountAction::denied(&d, self.owner, kind),
         })
     }
@@ -1295,7 +1295,7 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         let p = json(&payload_json, "payload")?;
         Ok(match e.begin_write(&namespace, &kind, p, Level::Write, sd[0])? {
-            Ok(a) => Prepared::Action(a),
+            Ok(a) => Prepared::Action(Box::new(a)),
             Err(d) => Prepared::Denied(d),
         })
     }
@@ -1307,7 +1307,7 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         let p = json(&payload_json, "payload")?;
         Ok(match e.begin_write_claimed(&namespace, &kind, p, Level::Write, Some(claimed_ms), sd[0])? {
-            Ok(a) => Prepared::Action(a),
+            Ok(a) => Prepared::Action(Box::new(a)),
             Err(d) => Prepared::Denied(d),
         })
     }
@@ -1316,7 +1316,7 @@ begin_methods! {
         let sd = seeds32(s, 1)?;
         let p = json(&payload_json, "payload")?;
         Ok(match e.begin_write(&namespace, &kind, p, Level::Propose, sd[0])? {
-            Ok(a) => Prepared::Action(a),
+            Ok(a) => Prepared::Action(Box::new(a)),
             Err(d) => Prepared::Denied(d),
         })
     }
@@ -1329,7 +1329,7 @@ begin_methods! {
     fn begin_take_back(namespace: String, source_library: String) Write |e, s| {
         let seed = seeds32(s, 1)?[0];
         Ok(match e.begin_take_back(&namespace, &source_library, seed)? {
-            Ok(action) => Prepared::Action(action),
+            Ok(action) => Prepared::Action(Box::new(action)),
             Err(denial) => Prepared::Denied(denial),
         })
     }
@@ -1340,7 +1340,7 @@ begin_methods! {
         let b: colophon_core::imports::ImportBatch = serde_json::from_value(v)
             .map_err(|_| AccountError::bad("not an import batch"))?;
         Ok(match e.begin_import(&namespace, &b, sd[0])? {
-            Ok(a) => Prepared::Action(a),
+            Ok(a) => Prepared::Action(Box::new(a)),
             Err(d) => Prepared::Denied(d),
         })
     }
@@ -1990,6 +1990,65 @@ impl AccountEngine {
     /// what the key was given since the entry was last written is added to it.
     pub fn law_app_json(&self, nonce: String) -> Result<Option<String>, AccountError> {
         self.run_early(|e| Ok(e.account().law_app(&nonce)?.map(|v| v.to_string())))
+    }
+    /// Name the app this engine runs in (its name and version), for homes that keep who follows
+    /// the library. Set once, right after the engine opens.
+    pub fn set_app(&self, app: String, version: String) -> Result<(), AccountError> {
+        self.run_early(|e| {
+            e.set_app(&app, &version);
+            Ok(())
+        })
+    }
+    /// Everyone in the library its homes have noted, newest call first: an array of `{"id",
+    /// "key", "label", "app", "version", "lastMs", "behind", "sinceMs", "follows"}`, `follows`
+    /// one of `current`, `away`, `stuck` and `needsUpdate`. Empty until a home has said.
+    pub fn readers_json(&self) -> Result<String, AccountError> {
+        self.run_early(|e| Ok(serde_json::json!(e.readers()).to_string()))
+    }
+    /// Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
+    /// "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
+    /// action's `leave_behind` when they go ahead; finishing is refused otherwise
+    /// (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead. For an action
+    /// that only takes access away these are the homes that can't read it (`"home": true`) and no one
+    /// else, and what `begin_upkeep` starts names nobody.
+    pub fn left_behind_json(&self, action: &AccountAction) -> Result<String, AccountError> {
+        self.run_early(|e| {
+            let st = action.st.lock()?;
+            let left = st
+                .pending
+                .as_ref()
+                .map(|p| e.left_behind(p))
+                .unwrap_or_default();
+            Ok(serde_json::json!(left).to_string())
+        })
+    }
+    /// The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+    /// `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+    /// takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+    /// have the same name.
+    pub fn homes_behind(&self, action: &AccountAction) -> Result<Vec<Home>, AccountError> {
+        self.run_early(|e| {
+            let st = action.st.lock()?;
+            let behind = st.pending.as_ref().map(|p| e.homes_behind(p)).unwrap_or_default();
+            Ok(behind.iter().map(cv::home).collect())
+        })
+    }
+    /// What a home about to keep this library, or a device about to be let in, has to read. Compare
+    /// it with `account_reads_of` what that one says.
+    pub fn library_needs(&self) -> Result<u32, AccountError> {
+        self.run_early(|e| Ok(e.library_needs()))
+    }
+    /// Whether every member of the library, device or agent, reads the packed storage format, by
+    /// lists its homes gave in the last 24 hours. False while one is on no list.
+    pub fn may_pack(&self) -> Result<bool, AccountError> {
+        self.run_early(|e| Ok(e.may_pack()))
+    }
+    /// Since when this engine has got no further though a home has more of the history
+    /// (milliseconds), or none. Only on evidence that this version is too old: an entry the library's
+    /// keys signed that it can't read, or a home's list with an app that reads more and got further.
+    /// Say so after an hour: a newer version of the app helps.
+    pub fn cannot_follow_since(&self) -> Result<Option<i64>, AccountError> {
+        self.run_early(|e| Ok(e.cannot_follow().map(|c| c.since_ms)))
     }
     /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
     pub fn law_graph_json(&self) -> Result<String, AccountError> {

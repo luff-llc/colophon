@@ -100,6 +100,44 @@
     "bug": false,
     "quiet": false,
     "reason": {
+      "code": "cannotFollow",
+      "sinceMs": 1800000000000
+    },
+    "stillWorks": "everything",
+    "wayOn": {
+      "kind": "update"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "appAccessEnded",
+      "removed": true,
+      "sinceMs": 1800000000000
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "askKeyHolder"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "appAccessEnded",
+      "removed": false,
+      "sinceMs": null
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "askKeyHolder"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
       "code": "keysUnavailable"
     },
     "stillWorks": "nothing",

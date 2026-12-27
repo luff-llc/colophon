@@ -44,6 +44,19 @@ class HomeInboxTest {
         assertEquals(HomeInbox.Status(1, 2, 3), HomeInbox.decline("a", home, "Colophon x") { answer(200, "askedMs" to 1, "endsMs" to 2, "declinedMs" to 3) })
     }
 
+    /** What this app reads goes with its request, to its library's home and to the device that answered its code. */
+    @Test fun aRequestSaysWhatTheAppReads() = runBlocking<Unit> {
+        val said = ArrayList<String?>()
+        val taken: HomeTransport = HomeTransport { request ->
+            said.add(request.headers.firstOrNull { it.name == "Colophon-Reads" }?.value)
+            answer(200, "askedMs" to 1, "endsMs" to 2)
+        }
+        HomeInbox.post(ByteArray(0), home, reads = "6; Taupe/1.4", transport = taken)
+        HomeInbox.deliverMeeting("a", ByteArray(0), "https://home.example/v1/meetings", reads = "6; Taupe/1.4", transport = taken)
+        HomeInbox.post(ByteArray(0), home, transport = taken)
+        assertEquals(listOf("6; Taupe/1.4", "6; Taupe/1.4", null), said)
+    }
+
     /** Whatever the home lists, a row is a device's own signed request for this library that has not ended. */
     @Test fun aRowIsCheckedAgainOnThisDevice() = runBlocking<Unit> {
         val keys = SoftwareKeys()

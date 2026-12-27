@@ -401,6 +401,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
         case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
+        case .homeNeedsUpdate(let name):
+            return "\(name.isEmpty ? "Your library’s home" : "“\(name)”") needs an update first. Until then it couldn’t read your library, so nothing changed."
         case .homeRefused: return "That home didn’t accept the request. Check the address and setup code."
         case .homeCannotRemove: return "Make another home the main home before removing this one."
         case .notALibraryAddress:
@@ -463,7 +465,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .failed(.keysUnavailable): "Unlock \(thisDevice) to open your library."
         case .failed(.other): "\(appName) couldn’t read your library just now. Nothing here was changed."
         case .unavailable, .retry: "Part of your library isn’t available from your home right now."
-        case .denied: "\(capitalThisDevice) can’t open this library any more. What is here stays on \(thisDevice)."
+        case .denied: "\(appName) can’t use this library on \(thisDevice) any more. What is here stays on \(thisDevice)."
         default: nil
         }
     }
@@ -529,8 +531,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .offline: return Self.notSyncing
         case .refused(.homeFull, _): return "Home full"
         case .refused(.accessEnded, _): return "Read-only at your home"
+        case .updateNeeded: return updateToSync
         case .removed: return "Removed"
-        case .refused, .notAccepted, .updateNeeded: return Self.notSyncing
+        case .refused, .notAccepted: return Self.notSyncing
         case .deviceOnly, .synced: break
         }
         // A library with a home is kept there, whoever holds its keys (a device let in to it isn't "this device only").
@@ -554,7 +557,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .notAccepted(let last):
             return since(last) + "Your home stopped accepting changes from \(thisDevice). They stay here. Open Settings > Library to check your keys and homes."
         case .updateNeeded(let last):
-            return since(last) + "This version of \(appName) can’t read your library’s latest changes. Yours stay on \(thisDevice) until you update \(appName)."
+            return since(last) + updateLine
         case .removed(let last):
             return since(last) + "Your home says \(thisDevice) was removed from your library. What’s here can still be read, but new changes stay on \(thisDevice)."
         }
@@ -567,6 +570,86 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .accessEnded: "Your home’s access ended, so your library can be read there but not changed. Renew it to sync again; changes stay on \(thisDevice) until then."
         case .other: "Your home didn’t accept \(thisDevice)’s latest changes. They stay on \(thisDevice)."
         }
+    }
+
+    private var updateToSync: String { "Update \(appName) to keep syncing" }
+    private var updateLine: String { "This version of \(appName) can’t read your library’s latest changes. Yours stay on \(thisDevice) until you update \(appName)." }
+    /// This app has been unable to read the library's newest changes since `since`.
+    public func cannotFollow(since: Date) -> (title: String, message: String) {
+        (updateToSync, updateLine)
+    }
+
+    // MARK: Devices that can't follow
+
+    public enum LeavingBehind {
+        public static var goAhead: String { "Go Ahead" }
+        public static var cancel: String { "Cancel" }
+    }
+    /// Asked before a change some devices couldn't follow the library after, or wouldn't show.
+    public func leavingBehind(_ change: LibraryLeavingBehind) -> (title: String, message: String) { leavingBehind(change, now: Date()) }
+    func leavingBehind(_ change: LibraryLeavingBehind, now: Date) -> (title: String, message: String) {
+        // Homes are named alone, for a change that only takes access away: no device holds such a change up.
+        let homes = change.who.filter(\.isHome).map { "“\($0.name)”" }
+        if !homes.isEmpty {
+            let (it, takes, isUpdated) = homes.count == 1 ? ("it", "has an older version and won’t take", "it is")
+                : ("they", "have an older version and won’t take", "they are")
+            return ("Go ahead without \(Self.andList(homes))?",
+                    "\(Self.andList(homes)) \(takes) this change, or any change after it, until \(isUpdated) updated. "
+                        + "Until then \(it) may still answer whoever this takes access from. To wait, cancel and update the home first.")
+        }
+        // A device that really stops is what the question is about; one that only misses these changes comes after it.
+        let stop = change.who.filter { !$0.stillFollows }, miss = change.who.filter(\.stillFollows)
+        func title(_ who: [LibraryLeftBehind], _ what: String) -> String {
+            let names = Set(who.map(\.name))
+            return names.count == 1 ? "“\(who[0].name)” \(what)" : "\(names.count) devices \(what)"
+        }
+        // A long list hides the question: the first few, then how many more.
+        func list(_ who: [LibraryLeftBehind]) -> String {
+            let shown = who.prefix(4).map { Self.leftBehind($0, now: now) }
+            let more = who.count - shown.count
+            return Self.andList(shown + (more > 0 ? ["\(more) more"] : []))
+        }
+        var message: [String] = []
+        if !stop.isEmpty {
+            message.append("\(list(stop)) couldn’t read anything new in your library after this change until the app there is updated. What is already there stays.")
+        }
+        if !miss.isEmpty { message.append("\(list(miss)) won’t show these changes until the app there is updated. Other changes still arrive.") }
+        message.append(stop.isEmpty ? "To wait, cancel, update the app there, then try again."
+            : "To keep everyone, cancel, update the app there, then try again.")
+        return (stop.isEmpty ? title(miss, "won’t show these changes") : title(stop, "would stop getting changes"), message.joined(separator: " "))
+    }
+    private static func leftBehind(_ one: LibraryLeftBehind, now: Date) -> String {
+        // The build number says nothing to a person.
+        let version = one.version.flatMap { $0.split(separator: " ").first }.map { " \($0)" } ?? ""
+        let name = one.app.map { "\($0)\(version) on “\(one.name)”" } ?? "“\(one.name)”"
+        return name + (one.lastSeen.map { " (last seen \(day($0, now: now)))" } ?? "")
+    }
+
+    /// Under a device, app or agent that stopped following the library. Nil when nothing is wrong: one that just hasn't been
+    /// here for a while only has its last day shown.
+    public func followingLine(_ following: LibraryFollowing?, app: String?) -> String? { followingLine(following, app: app, now: Date()) }
+    func followingLine(_ following: LibraryFollowing?, app: String?, now: Date) -> String? {
+        func missing(_ since: Date?) -> String {
+            since.map { "It hasn’t had your library’s changes since \(Self.day($0, now: now))." } ?? "It isn’t getting your library’s changes."
+        }
+        switch following {
+        case .needsUpdate(let since): return missing(since) + " Update \(app ?? "the app") there."
+        case .stopped(let since): return missing(since) + " Open \(app ?? "the app") there, and update it if that doesn’t help."
+        case .current, .away, nil: return nil
+        }
+    }
+
+    /// This app can't use its own part of the library, though this device is still in it.
+    public func ownAccessEnded(_ ended: LibraryOwnAccessEnded) -> (title: String, message: String, action: String?) {
+        ownAccessEnded(ended, now: Date())
+    }
+    func ownAccessEnded(_ ended: LibraryOwnAccessEnded, now: Date) -> (title: String, message: String, action: String?) {
+        let when = ended.since.map { " \(Self.onDay($0, now: now))" } ?? ""
+        let title = "\(appName)’s access \(ended.removed ? "was removed" : "ended or was removed")\(when)"
+        let kept = "\(appName) can’t use its part of your library now. What is already on \(thisDevice) stays here. "
+        if ended.canGiveBack { return (title, kept + "You can give the access back from \(thisDevice).", "Give Access Back") }
+        // A device that was removed can't learn that it was, so nothing here promises that giving it back works.
+        return (title, kept + "On a device that holds a key to your library, open Library to see whether \(appName) can have access again.", nil)
     }
 
     public func pageLine(protection: LibraryProtection) -> String {
@@ -651,6 +734,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             lines.append("May sign for services \(thisDevice) can’t list")
         }
         if lines.isEmpty { lines.append("Nothing in your library") }
+        if let seen = access.lastSeen { lines.append("Last seen \(Self.day(seen, now: now))") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
     }
@@ -918,6 +1002,20 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     private static func service(_ terms: ServiceTerms) -> String {
         "\(terms.audience) — \(terms.purposes == ["*"] ? "all purposes" : andList(terms.purposes))"
+    }
+    /// Shown with `letIn(_:now:)` before the person allows it: a warning when the asking app is too old for the library, one
+    /// calm line when it didn't say, and nil when there is nothing to say.
+    public func appAge(_ asking: DeviceAsking) -> String? {
+        appAge(asking.appAge, app: asking.kind == .device ? "the app on “\(asking.name)”" : "“\(asking.name)”")
+    }
+    /// The same for a device that waits at the library's home.
+    public func appAge(_ request: LibraryJoinRequest) -> String? { appAge(request.appAge, app: "the app on “\(request.name)”") }
+    private func appAge(_ age: LibraryAppAge, app: String) -> String? {
+        switch age {
+        case .fine: nil
+        case .tooOld: "\(app.prefix(1).uppercased() + app.dropFirst()) is too old for your library. It won’t open your library until it’s updated."
+        case .unknown: "Make sure \(app) is up to date. An older version can’t open your library."
+        }
     }
     public func letInDone(_ name: String) -> String { "\(name) can now open your library." }
     /// The same, also for a request without records: it can't open the library, only sign for services.

@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.AccountMemberKind
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
@@ -70,7 +71,8 @@ class ModulesTest {
                 synchronized(relay) { if (!started) { relay.start(account); started = true } }
                 relay.memberRequest(account)
             }, transport = relay.transport())
-            val owner = Device(homes = listOf(home), createWithoutHome = false, now = clock).also { devices.add(it) }
+            // A device, which its home tells who follows the library: an app is not told, so its changes would name the other.
+            val owner = Device(homes = listOf(home), createWithoutHome = false, now = clock, memberKind = AccountMemberKind.DEVICE).also { devices.add(it) }
             owner.session.create(); owner.session.stopSync()
             settle(owner, relay)
             val agent = Device(medium = MemoryMedium(owner.medium.snapshot().filterKeys { it.startsWith("authority/") }), namespaces = listOf("notes", "notes.tidy"),
@@ -78,6 +80,9 @@ class ModulesTest {
             agent.session.restore(); agent.session.stopSync()
             approveByCode(agent.session, owner.session, """{"records":[{"access":"write","namespace":"notes"}]}""")
             settle(owner, relay); settle(agent, relay); settle(agent, relay)
+            // It hears from its home which version the agent runs: it asks again a minute after somebody new came in.
+            now.addAndGet(60_000)
+            settle(owner, relay)
 
             val id = agent.session.memberId!!
             val modules = owner.session.modules
@@ -121,7 +126,8 @@ class ModulesTest {
                 relay.memberRequest(account)
             }, transport = relay.transport())
             val spaces = listOf("library", "notes")
-            val owner = Device(namespaces = spaces, homes = listOf(home), createWithoutHome = false, now = clock).also { devices.add(it) }
+            // A device, which its home tells who follows the library: an app is not told, so its changes would name the other.
+            val owner = Device(namespaces = spaces, homes = listOf(home), createWithoutHome = false, now = clock, memberKind = AccountMemberKind.DEVICE).also { devices.add(it) }
             owner.session.create(); owner.session.stopSync()
             owner.session.ensureCatalog()
             settle(owner, relay)

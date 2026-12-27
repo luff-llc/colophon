@@ -70,5 +70,12 @@ enum NoticeWords {
         if stopped.moreWaits { lines.append("Something else is waiting now. Read it, then stop it.") }
         return lines.joined(separator: " ")
     }
+    static let leavesBehind = "Some of your devices couldn’t follow your library after this, so nothing changed. Update the app on them, then try again."
+    static let wontShow = "Some of your devices wouldn’t show this, so nothing changed. Update the app on them, then try again."
+    /// `home` is its name; empty when it isn't known.
+    static func homeNeedsUpdate(_ home: String) -> String {
+        let named = home.isEmpty ? "Your library’s home" : "“\(home)”"
+        return "\(named) needs an update first. It couldn’t read your library after this, so nothing changed."
+    }
     static let didNotFinish = "That didn’t finish. Nothing changed. Try again."
 }

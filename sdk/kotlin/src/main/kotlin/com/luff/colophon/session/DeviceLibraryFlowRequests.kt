@@ -85,7 +85,7 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
         try {
             val held = if (before?.kept != true) null
                 else try { HomeInbox.status(app().memberKeyId(), address.home, transport = transport) } catch (_: HomeInbox.Failure.NotFound) { null }
-            val status = held ?: HomeInbox.post(request, address.home, transport = transport)
+            val status = held ?: HomeInbox.post(request, address.home, reads = app().reads, transport = transport)
             // Only the home's word: never before the request was made, nor later than now.
             val made = DeviceLibraryFlow.requestMade(request) ?: 0
             atHome = AtHome(code, kept = true, declinedAtMs = status.declinedMs?.coerceIn(made, maxOf(made, settings.now())))
