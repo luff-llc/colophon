@@ -327,10 +327,10 @@ fn another_device_asks_to_become_a_key() {
     let heard = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
     let mut asking = env(&owner, p);
     let question = heard.clone();
-    asking.confirm = Some(Box::new(move |q| {
+    asking.confirm = Some(std::rc::Rc::new(std::cell::RefCell::new(move |q: &str| {
         question.borrow_mut().push_str(q);
         false
-    }));
+    })));
     let no = colophon_cli::commands::run(&mut asking, &args::parse(&strs(&["keys", "add", &request])).unwrap());
     drop(asking);
     assert!(matches!(&no, Err(colophon_cli::error::CliError::Usage(why)) if why == "nothing changed"), "{no:?}");

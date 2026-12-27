@@ -457,7 +457,38 @@ impl Case {
     }
 
     fn accept(&mut self, env: Value) {
+        self.asks_for_its_ports(&env);
         self.chain.envs.push(env);
+    }
+    /// An entry that names an https address with a port asks for a reader that takes one, wherever it stands and however
+    /// it is written there: found here by opening every text there is, in either base64, instead of the few `needs` opens.
+    fn asks_for_its_ports(&self, env: &Value) {
+        fn named(v: &Value) -> bool {
+            use base64::engine::{general_purpose::{GeneralPurpose, GeneralPurposeConfig}, DecodePaddingMode};
+            use base64::{alphabet, Engine as _};
+            let any = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+            let ported = |text: &str| {
+                let lower = text.to_lowercase();
+                lower.match_indices("https://").any(|(i, _)| lower[i + 8..].split(['/', ' ']).next().is_some_and(|h| h.contains(':')))
+            };
+            match v {
+                Value::String(text) => {
+                    ported(text)
+                        || serde_json::from_str::<Value>(text).is_ok_and(|v| !v.is_string() && named(&v))
+                        || text.split('.').any(|part| {
+                            [&alphabet::STANDARD, &alphabet::URL_SAFE].into_iter().any(|a| {
+                                let bytes = GeneralPurpose::new(a, any).decode(part).unwrap_or_default();
+                                serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| named(&v))
+                            })
+                        })
+                }
+                Value::Array(items) => items.iter().any(named),
+                Value::Object(fields) => fields.iter().any(|(name, v)| ported(name) || named(v)),
+                _ => false,
+            }
+        }
+        let body: Value = serde_json::from_slice(&colophon_core::v05::encoding::decode_base64(env["body"].as_str().unwrap(), 1 << 24).unwrap()).unwrap();
+        assert_eq!(colophon_core::v05::readers::needs(&body) >= 7, named(env), "{body}");
     }
     /// The entry joins the history and `law` is in force.
     fn installed(&mut self, env: Value, law: &Value) {

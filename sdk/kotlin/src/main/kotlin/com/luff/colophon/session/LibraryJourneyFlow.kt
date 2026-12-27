@@ -369,7 +369,8 @@ internal class LibraryJourneyFlow(
         return SessionConfiguration(memberLabel = original.memberLabel, memberKind = AccountMemberKind.DEVICE, namespaces = spaces.sorted(),
             access = setOf(AccessKind.WRITE), medium = app.medium, privateDirectory = importKeys.directory(id), keys = key, ownerController = key,
             homes = listOfNotNull(note?.home?.let { HomeConfiguration(it, note.homeLabel, transport = original.homeTransport) }),
-            createWithoutHome = note?.home == null, deviceSecrets = original.deviceSecrets, now = original.now)
+            createWithoutHome = note?.home == null, deviceSecrets = original.deviceSecrets, now = original.now,
+            appName = original.appName, appVersion = original.appVersion)
     }
 
     /** [body] with the plan, the member that copies (this app, or the key the kept library allowed) and the collections it covers. */

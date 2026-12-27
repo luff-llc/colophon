@@ -233,10 +233,13 @@ internal suspend fun DeviceLibraryFlow.replaceKeyNow(id: String) {
         if (signingKeyId == id) session.worker.useLibraryOwner(key)
         chooseSigner(session)
         session.removeLibraryKey(id, listOf(key) + ownerKeys(session, setOf(id, newId)))
-    } catch (e: CancellationException) { throw e } catch (_: Exception) {
+    } catch (e: CancellationException) { throw e } catch (e: Exception) {
         stillOpen(session)
         say(LibraryFlowNotice.ReplacementUnfinished)
-        return refreshDates(session)
+        refreshDates(session)
+        // The person is asked about the old key's removal ([DeviceLibraryFlow.leavingBehind]); going ahead goes on from here.
+        if (e is SessionError.LeavesBehind) throw e
+        return
     }
     val synced = session.syncNow()
     if (session.libraryKeys.any { it.id == id }) say(LibraryFlowNotice.ReplacementUnfinished)

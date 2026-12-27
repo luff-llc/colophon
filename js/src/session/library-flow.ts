@@ -5,7 +5,7 @@
  *
  * One step runs at a time; a second waits for the first. A step that fails leaves everything as it was, with a `notice`.
  */
-import { ChangeRefused, HomeTransportError, KeyCustodyError, SessionError } from './errors.js';
+import { ChangeRefused, HomeNeedsUpdateError, HomeTransportError, KeyCustodyError, LeavesBehindError, SessionError, type LeftBehind } from './errors.js';
 import { HomeInboxError } from './home-inbox.js';
 import { keyIdOf, type AsyncKeyProvider } from './keys.js';
 import { LetIn, type DeviceAsking, type LetInProblem } from './let-in.js';
@@ -22,7 +22,7 @@ import type { ColophonSession } from './session.js';
 import { MeetingPlace } from './short-code.js';
 import { librarySyncStatus, type LibrarySyncStatus } from './sync-status.js';
 import { FetchHomeTransport, type HomeTransport } from './transport.js';
-import { ConfiguredHome } from './types.js';
+import { ConfiguredHome, type LeavingBehind } from './types.js';
 import { glue } from './wasm.js';
 
 export interface LibraryFlowOptions {
@@ -56,6 +56,8 @@ export type LibraryFlowNotice =
   | { kind: 'cannotLetIn' }
   /** This device's own key is still being added: it can't let a device in before `dueMs`. */
   | { kind: 'waitsForKeyChange'; dueMs: number }
+  /** This home (its name) can't read the change until it is updated: no choice of the person's passes that. */
+  | { kind: 'homeNeedsUpdate'; home: string }
   /** Its own change isn't at the homes yet. */
   | { kind: 'notSyncing' }
   /** This device can't change the library's keys. */
@@ -121,6 +123,11 @@ export interface LibraryFlowState {
   /** A step is under way. */
   readonly working: boolean;
   readonly notice?: LibraryFlowNotice;
+  /**
+   * A change that waits for the person: these couldn't follow the library after it, or wouldn't show it. Nothing of it was
+   * signed. Show `LibraryFlowWords.leavingBehind`, then `continueLeavingBehind` or `keepEveryone`.
+   */
+  readonly leavingBehind?: readonly LeftBehind[];
   /** Why the last code read is not a request this device can allow. */
   readonly letInProblem?: LetInProblem;
   /** Who waits at the library's home for an answer (`requests`). */
@@ -151,6 +158,9 @@ export class LibraryFlow {
   private tail: Promise<unknown> = Promise.resolve();
   private steps = 0;
   private ownKeyId: string | undefined;
+  /** The change `state.leavingBehind` asks about, to run again when the person goes ahead. */
+  private held: { readonly context: string; readonly change: () => Promise<unknown> } | undefined;
+  private agreed: LeavingBehind = {};
 
   /** `session` is the open library, and stays the app's: `close()` ends only what this object began. */
   constructor(readonly session: ColophonSession, private readonly options: LibraryFlowOptions) {
@@ -173,6 +183,27 @@ export class LibraryFlow {
   /** Calls `listener` after every change of `state` or of the library (`session.state`). Returns the function that stops it. */
   subscribe(listener: (state: LibraryFlowState) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   dismissNotice(): void { this.set({ notice: undefined }); }
+  /** The person was shown `state.leavingBehind` and goes ahead: the same change runs again. It asks again when someone else turned up. */
+  async continueLeavingBehind(): Promise<void> {
+    const { held, current: { leavingBehind: leaveBehind } } = this;
+    this.keepEveryone();
+    if (!held || !leaveBehind) return;
+    await this.step(async () => {
+      if (this.session.context !== held.context) throw new SessionError('destinationChanged');
+      this.agreed = { leaveBehind };
+      try { await held.change(); } finally { this.agreed = {}; }
+    }, held.change);
+  }
+  /** The person keeps everyone: the change is dropped. */
+  keepEveryone(): void { this.held = undefined; this.set({ leavingBehind: undefined }); }
+  /** Who the person agreed to leave behind for the change under way: every change of the library is signed with it. @internal */
+  get leaving(): LeavingBehind { return this.agreed; }
+  /** Asks the person about `who`; `change` runs again when they go ahead. @internal */
+  ask(who: readonly LeftBehind[], change: () => Promise<unknown>): void {
+    this.held = { context: this.session.context, change };
+    this.set({ leavingBehind: who });
+  }
+
   /** Stops following the home's list and ends a review under way. */
   async close(): Promise<void> { this.unfollow(); this.requests.stop(); await this.letIn.end(); this.listeners.clear(); }
 
@@ -233,7 +264,7 @@ export class LibraryFlow {
       this.set({ notice: { kind: 'changeNeedsProposal', delayMs: await session.worker.lawDelayMs() } });
       return false;
     }
-    await session.revoke(member);
+    await session.revoke(member, this.leaving);
     await this.send();
     return true;
   }
@@ -243,13 +274,20 @@ export class LibraryFlow {
   }
   /** @internal */
   noticeFor(error: unknown): LibraryFlowNotice { return noticeFor(error); }
-  /** Runs `body` once the steps before it are done. `undefined` when it failed: `notice` says why. @internal */
-  step<T>(body: () => Promise<T>): Promise<T | undefined> {
+  /**
+   * Runs `body` once the steps before it are done. `undefined` when it failed: `notice` says why, or `leavingBehind` asks
+   * about it, and `change` is what runs again then. @internal
+   */
+  step<T>(body: () => Promise<T>, change: () => Promise<unknown> = body): Promise<T | undefined> {
     this.steps++;
     if (this.steps === 1) this.set({ working: true });
     const run = this.tail.then(async () => {
       this.set({ notice: undefined });
-      try { return await body(); } catch (error) { this.set({ notice: noticeFor(error) }); return undefined; }
+      try { return await body(); } catch (error) {
+        if (error instanceof LeavesBehindError && error.who.length > 0) this.ask(error.who, change);
+        else this.set({ notice: noticeFor(error) });
+        return undefined;
+      }
     }).finally(() => { this.steps--; if (this.steps === 0) this.set({ working: false }); });
     this.tail = run;
     return run;
@@ -260,6 +298,7 @@ export class LibraryFlow {
 function noticeFor(error: unknown): LibraryFlowNotice {
   if (error instanceof KeyCustodyError && (error.outcome === 'cancelled' || error.outcome === 'presenceFailed')) return { kind: 'passkeyCancelled' };
   if (error instanceof HomeTransportError || error instanceof HomeInboxError && (error.status === 429 || error.status >= 500)) return { kind: 'couldNotFinish', cause: 'homeUnreachable' };
+  if (error instanceof HomeNeedsUpdateError) return { kind: 'homeNeedsUpdate', home: error.home };
   if (error instanceof ChangeRefused) return { kind: 'couldNotFinish', cause: 'changedMeanwhile' };
   if (error instanceof SessionError) {
     if (error.code === 'ownerRequired') return { kind: 'cannotChangeKeys' };

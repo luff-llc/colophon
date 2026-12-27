@@ -1,4 +1,5 @@
 import { SessionError } from './errors.js';
+import type { ChangeOptions } from './types.js';
 
 /** Modules: kinds of record, rules, and what an app or agent asks to do under them, in one document (`colophon/module/1`). */
 
@@ -62,13 +63,13 @@ export interface ModuleActs {
   list(): Promise<string>;
   preview(act: string, args: unknown): Promise<string>;
   /** Adds the kinds the module in `args` brings and the library lacks. */
-  addKinds(args: string): Promise<void>;
+  addKinds(args: string, options: ChangeOptions): Promise<void>;
   /** Refuses a session that can't write translations here; the library starts to keep them if it doesn't yet. */
-  readyToTranslate(): Promise<void>;
+  readyToTranslate(options: ChangeOptions): Promise<void>;
   /** Writes what the act leaves to be written of the module's translations. */
-  translate(act: string, args: unknown): Promise<void>;
+  translate(act: string, args: unknown, options: ChangeOptions): Promise<void>;
   /** `approved`: the writing a person agreed to end. */
-  perform(act: string, args: unknown, approved: readonly unknown[]): Promise<void>;
+  perform(act: string, args: unknown, approved: readonly unknown[], options: ChangeOptions): Promise<void>;
 }
 
 /**
@@ -91,13 +92,13 @@ export class Modules {
   previewRemove(name: string): Promise<ModulePreview> { return this.preview('module.remove', { name }); }
 
   /** Adds the kinds the module brings, then grants what it asks for, then puts in its translations. Under a law with a delay the grants wait; `upgrade`, once they stand, puts the translations in. */
-  install(document: unknown, choices: ModuleChoices = {}, confirm?: ConfirmFinalSync): Promise<void> { return this.change('module.install', { module: document, ...choices }, confirm); }
+  install(document: unknown, choices: ModuleChoices = {}, confirm?: ConfirmFinalSync, options: ChangeOptions = {}): Promise<void> { return this.change('module.install', { module: document, ...choices }, confirm, options); }
   /** Puts another version of the document in the place of the one installed. Called again, it finishes what is left. */
-  upgrade(document: unknown, choices: ModuleChoices = {}, confirm?: ConfirmFinalSync): Promise<void> { return this.change('module.upgrade', { module: document, ...choices }, confirm); }
+  upgrade(document: unknown, choices: ModuleChoices = {}, confirm?: ConfirmFinalSync, options: ChangeOptions = {}): Promise<void> { return this.change('module.upgrade', { module: document, ...choices }, confirm, options); }
   /** Ends what the module's key could do, and takes out the translations it brought that nobody changed. Its records and kinds stay. */
-  remove(name: string, confirm?: ConfirmFinalSync): Promise<void> { return this.change('module.remove', { name }, confirm); }
+  remove(name: string, confirm?: ConfirmFinalSync, options: ChangeOptions = {}): Promise<void> { return this.change('module.remove', { name }, confirm, options); }
 
-  private async change(act: string, args: { module?: unknown; name?: string }, confirm?: ConfirmFinalSync): Promise<void> {
+  private async change(act: string, args: { module?: unknown; name?: string }, confirm: ConfirmFinalSync | undefined, options: ChangeOptions): Promise<void> {
     args = await this.plain(args);
     // Judged and agreed to whole before its first entry: one that is refused leaves no kinds behind.
     const plan = await this.preview(act, args);
@@ -105,11 +106,11 @@ export class Modules {
       if (!confirm) throw new SessionError('invalidCommand', { message: 'Confirm a final sync before reducing write access.' });
       if (!await confirm(plan)) throw new SessionError('cancelled');
     }
-    if (plan.translations.length > 0) await this.session.readyToTranslate();
-    if (plan.kinds.length > 0) await this.session.addKinds(JSON.stringify(args));
-    if (plan.changesLaw) await this.session.perform(act, args, plan.endsWriting);
+    if (plan.translations.length > 0) await this.session.readyToTranslate(options);
+    if (plan.kinds.length > 0) await this.session.addKinds(JSON.stringify(args), options);
+    if (plan.changesLaw) await this.session.perform(act, args, plan.endsWriting, options);
     // A change that waits is no change yet: called again once it stands, this does what is left.
-    if (plan.translations.length > 0 && !(plan.changesLaw && plan.held)) await this.session.translate(act, args);
+    if (plan.translations.length > 0 && !(plan.changesLaw && plan.held)) await this.session.translate(act, args, options);
   }
   /** A document given as text is read by the core as it stands, since `JSON.parse` lets through what a library refuses (`1.0`, a field twice). */
   private async plain<T extends { module?: unknown }>(args: T): Promise<T> {

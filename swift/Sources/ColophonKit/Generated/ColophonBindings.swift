@@ -634,6 +634,12 @@ public protocol AccountActionProtocol: AnyObject, Sendable {
     func kind() throws  -> ActionKind
     
     /**
+     * Finish this action even though it leaves members behind: only once a person was shown them
+     * (`AccountEngine::left_behind_json`) and went ahead. Nothing once finished or denied.
+     */
+    func leaveBehind() throws 
+    
+    /**
      * The PRF assertions to make before the bodies exist; empty when none.
      */
     func prfRequests() throws  -> [PrfRequest]
@@ -748,6 +754,18 @@ open func kind()throws  -> ActionKind  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Finish this action even though it leaves members behind: only once a person was shown them
+     * (`AccountEngine::left_behind_json`) and went ahead. Nothing once finished or denied.
+     */
+open func leaveBehind()throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountaction_leave_behind(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -1499,6 +1517,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func budgetScopeUnavailable() throws  -> [String]
     
     /**
+     * Since when this engine has got no further though a home has more of the history
+     * (milliseconds), or none. Only on evidence that this version is too old: an entry the library's
+     * keys signed that it can't read, or a home's list with an app that reads more and got further.
+     * Say so after an hour: a newer version of the app helps.
+     */
+    func cannotFollowSince() throws  -> Int64?
+    
+    /**
      * The local keys selected for closing this source, or the reason it needs more authority.
      */
     func closeAsideKeysJson(held: [String]) throws  -> String
@@ -1634,6 +1660,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func homes() throws  -> [Home]
     
     /**
+     * The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+     * `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+     * takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+     * have the same name.
+     */
+    func homesBehind(action: AccountAction) throws  -> [Home]
+    
+    /**
      * The account ID (64 hex).
      */
     func id() throws  -> String
@@ -1713,6 +1747,22 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func ledgerJson() throws  -> String
     
     /**
+     * Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
+     * "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
+     * action's `leave_behind` when they go ahead; finishing is refused otherwise
+     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead. For an action
+     * that only takes access away these are the homes that can't read it (`"home": true`) and no one
+     * else, and what `begin_upkeep` starts names nobody.
+     */
+    func leftBehindJson(action: AccountAction) throws  -> String
+    
+    /**
+     * What a home about to keep this library, or a device about to be let in, has to read. Compare
+     * it with `account_reads_of` what that one says.
+     */
+    func libraryNeeds() throws  -> UInt32
+    
+    /**
      * The live heads the verifier accepted.
      */
     func liveHeads() throws  -> [LiveHead]
@@ -1728,6 +1778,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * needed the records already loaded, once).
      */
     func load() throws  -> Changes
+    
+    /**
+     * Whether every member of the library, device or agent, reads the packed storage format, by
+     * lists its homes gave in the last 24 hours. False while one is on no list.
+     */
+    func mayPack() throws  -> Bool
     
     /**
      * What this session is in the verified history.
@@ -1854,6 +1910,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func readBlob(namespace: String, digest: String) throws  -> Data
     
     /**
+     * Everyone in the library its homes have noted, newest call first: an array of `{"id",
+     * "key", "label", "app", "version", "lastMs", "behind", "sinceMs", "follows"}`, `follows`
+     * one of `current`, `away`, `stuck` and `needsUpdate`. Empty until a home has said.
+     */
+    func readersJson() throws  -> String
+    
+    /**
      * Homes whose verified receipt of `object` the account holds.
      */
     func receiptedBy(object: String) throws  -> [String]
@@ -1935,6 +1998,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
      */
     func saveForNextOpen(nonceSeed: Data) throws  -> SavedState
+    
+    /**
+     * Name the app this engine runs in (its name and version), for homes that keep who follows
+     * the library. Set once, right after the engine opens.
+     */
+    func setApp(app: String, version: String) throws 
     
     /**
      * The slots of the current vault.
@@ -2984,6 +3053,21 @@ open func budgetScopeUnavailable()throws  -> [String]  {
 }
     
     /**
+     * Since when this engine has got no further though a home has more of the history
+     * (milliseconds), or none. Only on evidence that this version is too old: an entry the library's
+     * keys signed that it can't read, or a home's list with an app that reads more and got further.
+     * Say so after an hour: a newer version of the app helps.
+     */
+open func cannotFollowSince()throws  -> Int64?  {
+    return try  FfiConverterOptionInt64.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_cannot_follow_since(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The local keys selected for closing this source, or the reason it needs more authority.
      */
 open func closeAsideKeysJson(held: [String])throws  -> String  {
@@ -3324,6 +3408,22 @@ open func homes()throws  -> [Home]  {
 }
     
     /**
+     * The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+     * `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+     * takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+     * have the same name.
+     */
+open func homesBehind(action: AccountAction)throws  -> [Home]  {
+    return try  FfiConverterSequenceTypeHome.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_homes_behind(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountAction_lower(action),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The account ID (64 hex).
      */
 open func id()throws  -> String  {
@@ -3510,6 +3610,37 @@ open func ledgerJson()throws  -> String  {
 }
     
     /**
+     * Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
+     * "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
+     * action's `leave_behind` when they go ahead; finishing is refused otherwise
+     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead. For an action
+     * that only takes access away these are the homes that can't read it (`"home": true`) and no one
+     * else, and what `begin_upkeep` starts names nobody.
+     */
+open func leftBehindJson(action: AccountAction)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_left_behind_json(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountAction_lower(action),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What a home about to keep this library, or a device about to be let in, has to read. Compare
+     * it with `account_reads_of` what that one says.
+     */
+open func libraryNeeds()throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_library_needs(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The live heads the verifier accepted.
      */
 open func liveHeads()throws  -> [LiveHead]  {
@@ -3542,6 +3673,19 @@ open func load()throws  -> Changes  {
     return try  FfiConverterTypeChanges_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_load(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether every member of the library, device or agent, reads the packed storage format, by
+     * lists its homes gave in the last 24 hours. False while one is on no list.
+     */
+open func mayPack()throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_may_pack(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -3852,6 +3996,20 @@ open func readBlob(namespace: String, digest: String)throws  -> Data  {
 }
     
     /**
+     * Everyone in the library its homes have noted, newest call first: an array of `{"id",
+     * "key", "label", "app", "version", "lastMs", "behind", "sinceMs", "follows"}`, `follows`
+     * one of `current`, `away`, `stuck` and `needsUpdate`. Empty until a home has said.
+     */
+open func readersJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_readers_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Homes whose verified receipt of `object` the account holds.
      */
 open func receiptedBy(object: String)throws  -> [String]  {
@@ -4046,6 +4204,20 @@ open func saveForNextOpen(nonceSeed: Data)throws  -> SavedState  {
         FfiConverterData.lower(nonceSeed),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Name the app this engine runs in (its name and version), for homes that keep who follows
+     * the library. Set once, right after the engine opens.
+     */
+open func setApp(app: String, version: String)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_set_app(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(app),
+        FfiConverterString.lower(version),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -24718,6 +24890,43 @@ public func nowPlayingProjection(bytes: Data, nowMs: Int64, offsetMs: Int64, err
 })
 }
 /**
+ * What a home has to read (`account_reads_of`) to keep a library made now: what the 1.0 format asks of every
+ * reader, which stays when a later build reads more.
+ */
+public func accountNewLibraryReads() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_new_library_reads(uniffiCallStatus
+    )
+})
+}
+/**
+ * This build's own `Colophon-Reads` header, for the app `app` of `version`: sent with a request
+ * to be let in, so the person who answers can be told when the app is too old.
+ */
+public func accountReadsHeader(app: String, version: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_reads_header(
+        FfiConverterString.lower(app),
+        FfiConverterString.lower(version),uniffiCallStatus
+    )
+})
+}
+/**
+ * What an app says it reads, in its or a home's `Colophon-Reads` header: 0 for one that says
+ * nothing. A home where a new library is about to be made needs at least `account_new_library_reads()`;
+ * see `AccountEngine.library_needs` for others.
+ */
+public func accountReadsOf(header: String) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_reads_of(
+        FfiConverterString.lower(header),uniffiCallStatus
+    )
+})
+}
+/**
  * What a joining device shows beside its own membership request, for the person to compare with
  * what the approving device shows (`AccountPairing.relayed_request`): twelve characters in three
  * groups, such as `K7QF 9M2T XC4D`. It opens the library only once they say the two are the same.
@@ -25254,6 +25463,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_now_playing_projection() != 43322) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_account_new_library_reads() != 49291) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_reads_header() != 65019) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_reads_of() != 51277) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_account_request_check() != 21044) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25366,6 +25584,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountaction_kind() != 33519) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountaction_leave_behind() != 14856) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountaction_prf_requests() != 3397) {
@@ -25530,6 +25751,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() != 8162) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_cannot_follow_since() != 29236) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_close_aside_keys_json() != 25478) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25605,6 +25829,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_homes() != 60073) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_homes_behind() != 63268) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_id() != 63972) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25647,6 +25874,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() != 46252) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_left_behind_json() != 13275) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_library_needs() != 17950) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_live_heads() != 7503) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25654,6 +25887,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_load() != 36821) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_may_pack() != 12014) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_me() != 55437) {
@@ -25722,6 +25958,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_read_blob() != 64929) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_readers_json() != 8984) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_receipted_by() != 47253) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25762,6 +26001,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_save_for_next_open() != 52725) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_set_app() != 31050) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_slots() != 4053) {

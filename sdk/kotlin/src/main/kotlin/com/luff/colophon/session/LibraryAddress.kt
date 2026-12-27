@@ -18,6 +18,17 @@ data class LibraryAddress(val libraryId: String, val home: String) {
     }
 
     companion object {
+        /** Whether two spellings of a home's address name one place: the library keeps the host in lowercase, and no port where https already says it. */
+        internal fun samePlace(a: String, b: String): Boolean = place(a) == place(b)
+
+        private fun place(text: String): String {
+            val bare = text.trim('/')
+            val uri = runCatching { URI(bare) }.getOrNull()
+            val (scheme, host) = (uri?.scheme?.lowercase() ?: return bare) to (uri.host?.lowercase() ?: return bare)
+            val port = if (uri.port == -1 || scheme == "https" && uri.port == 443) "" else ":${uri.port}"
+            return "$scheme://${uri.rawUserInfo?.let { "$it@" }.orEmpty()}$host$port${uri.rawPath.orEmpty()}${uri.rawQuery?.let { "?$it" }.orEmpty()}".trimEnd('/')
+        }
+
         fun parse(text: String): LibraryAddress? {
             val parts = text.trim().split(Regex("\\s+"))
             if (parts.size != 2) return null

@@ -28,6 +28,8 @@ export interface JoinWaitOptions {
    * as its check isn't compared yet (`ColophonSession.wasLetIn`).
    */
   join(): Promise<boolean | 'letIn'>;
+  /** What this app says it reads, sent with its request; undefined where the home isn't known to take that (`postRequest`). Asked after `join`. */
+  reads?(): string | undefined;
   /** The state changed. */
   changed(state: JoinWaitState): void;
   now?: () => number;
@@ -120,7 +122,7 @@ export class JoinWait {
     try {
       let status: HomeInboxStatus;
       if (this.id === undefined) {
-        const posted = await postRequest(home, request, transport, this.abort.signal);
+        const posted = await postRequest(home, request, transport, this.abort.signal, this.options.reads?.());
         this.id = posted.id;
         status = posted;
       } else status = await requestStatus(home, this.id, transport, this.abort.signal);

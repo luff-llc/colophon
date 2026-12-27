@@ -1,7 +1,7 @@
 // The session rules that matter when devices come and go, end to end through the JavaScript hosts and a real home: a
 // holder restarted from what it stored, a holder that goes offline past the holder timeout and returns, a pass while
 // both stores are slow and frames keep arriving, and a member revoked mid-session. A fast policy (beat 400 ms, holder
-// timeout 1.5 s, ask timeout 300 ms) keeps the waits short; the rules are the same as with the defaults.
+// timeout 1.5 s, ask timeout 1 s) keeps the waits short; the rules are the same as with the defaults.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { glue, init } from '../src/session/index.js';
 import { settle } from '../test05/journey.ts';
@@ -20,8 +20,10 @@ const holderFramesSent = (m: Member, from: number, to = Infinity): string[] => m
 test('restart, offline past the timeout, a slow store during a pass, and revocation, over a real home', async () => {
   const w = await world(host);
   const { a, b, hold } = w;
-  const policy = fastPolicy();
-  const ask = 300;
+  // An asker that hears nothing for the ask timeout takes, and a pass is then no longer what it sees. So the timeout is
+  // longer than a busy machine keeps an answer waiting.
+  const ask = 1000;
+  const policy = JSON.stringify({ ...JSON.parse(fastPolicy()), askTimeoutMs: ask });
   try {
     a.startStream(); b.startStream();
     await a.when('A\'s stream is live', () => a.stream.live);

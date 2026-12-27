@@ -466,6 +466,21 @@ import ColophonHosts
         #expect(none == nil)
     }
 
+    /// What a person gives back only grows the entry: a level the key lost stays, a wider one is taken.
+    @Test func everydayAccessOnlyGrows() throws {
+        let same = DeviceLibraryFlow.everydayAccessScope(entry: ["reading.books": "write"], key: ["reading.books": "write"])
+        #expect(same == nil)
+        let gained = DeviceLibraryFlow.everydayAccessScope(entry: ["reading.books": "write"],
+                                                          key: ["reading.books": "write", "kitchen": "write"])
+        #expect(gained == ["reading.books": "write", "kitchen": "write"])
+        let lost = DeviceLibraryFlow.everydayAccessScope(entry: ["reading.books": "write", "kitchen": "write"],
+                                                        key: ["reading.books": "write"])
+        #expect(lost == nil)
+        let raised = DeviceLibraryFlow.everydayAccessScope(entry: ["notes": "read", "reading.books": "write"],
+                                                          key: ["notes": "propose", "reading.books": "read"])
+        #expect(raised == ["notes": "propose", "reading.books": "write"])
+    }
+
     @Test func everydayAccessArgumentsNameTheAccountAndItsScope() throws {
         let data = try DeviceLibraryFlow.everydayAccessArguments(account: "a1", scope: ["kitchen": "write"])
         #expect(String(decoding: data, as: UTF8.self) == #"{"account":"a1","scope":{"kitchen":"write"}}"#)
@@ -3296,7 +3311,16 @@ import ColophonHosts
         // substitute a new proposal for the one the person saw.
         let original = try await session.suggestions(in: "library")
         let registration = try #require(original.first { $0.kind == "app" })
-        try await session.resolve([registration], accept: false, observed: session.observedRevision)
+        // The answer first marks this device as the owner's, and with no home that takes an entry older versions can't read.
+        // The apps here never said which version they are, so they are named, and nothing changes until the person agrees.
+        var left: [LibraryLeftBehind] = []
+        do {
+            try await session.resolve([registration], accept: false, observed: session.observedRevision)
+            Issue.record("Left apps behind without a word")
+        } catch SessionError.leavesBehind(let who) { left = who }
+        #expect(Set(left.map(\.name)) == ["Book helper", "Claude Code", "Bluebird"])
+        #expect(try await session.suggestions(in: "library").count == 2)
+        try await session.resolve([registration], accept: false, observed: session.observedRevision, leaveBehind: left)
         // Preserve the original pair even when the player sends a replacement registration.
         let selection = try #require(original.first { $0.kind == "default" })
         #expect(try await session.worker.suggestionOutcome(
@@ -3420,7 +3444,14 @@ import ColophonHosts
         #expect(await flow.suggestions().rows.first { $0.id == offered.id }?.canAccept == false)
         let effect = try JSONDecoder().decode([[String: DomainJSON]].self, from: try await session.review(offered))
         #expect(effect.map { $0["kind"] } == [.string("addBook"), .string("addNote")] && effect.allSatisfy { $0["refused"] == nil })
-        try await session.resolve([offered], accept: true, observed: session.observedRevision)
+        // An older version wouldn't show what the first such yes in a section writes. Whoever suggested one has a newer one.
+        var older: [LibraryLeftBehind] = []
+        do {
+            try await session.resolve([offered], accept: true, observed: session.observedRevision)
+            Issue.record("Accepted what an app here may not show, without a word")
+        } catch SessionError.leavesBehind(let who) { older = who }
+        #expect(older.map(\.name) == ["Book helper"] && older.allSatisfy { $0.stillFollows })
+        try await session.resolve([offered], accept: true, observed: session.observedRevision, leaveBehind: older)
         let brought = try await session.query(namespace: books, name: "book", arguments: JSONEncoder().encode(["id":"two"]))
         #expect(throws: Never.self) { try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: brought).get() }
 

@@ -76,6 +76,12 @@ public enum SessionError: Error, Equatable, Sendable {
     /// The library's homes refused the change just made (their code, or `fork` where another device's change came first),
     /// so this device didn't keep it.
     case changeRefused(String)
+    /// These devices read the library now and couldn't after this change, so it wasn't made. Empty when that showed too
+    /// late to say who.
+    case leavesBehind([LibraryLeftBehind])
+    /// The home with this name couldn't read this change, or the library, until it is updated, so nothing was made. Nobody
+    /// can choose otherwise. Empty when its name isn't known. Only a hint about that home, never a fault of the library.
+    case homeNeedsUpdate(String)
 }
 
 /// A command is bound to the context and revision observed before the user's action began.
@@ -251,6 +257,9 @@ public struct SessionConfiguration: Sendable {
     /// The process's one owner of background work (`Library` hands its own to every session it opens). A session made
     /// alone gets one of its own.
     public var scheduler = LibraryScheduler()
+    /// The app's name as the library's homes note it, for people who look who follows the library. Nil: the bundle's. An
+    /// extension or widget gives the name of the app it belongs to.
+    public var appName: String?
     /// The keys this device had before the one it has now, from its own Keychain note: what they wrote is its own.
     /// `nil` when the note couldn't be read.
     var earlierMembers: [String]? = []
@@ -608,6 +617,11 @@ extension SessionError: LocalizedError {
         case .changeRefused("fork"): "Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it."
         case .changeRefused(let code): "The library’s home didn’t take this change (\(code.hasPrefix("refused:") ? String(code.dropFirst(8)) : code)), so this device didn’t keep it either."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."
+        case .leavesBehind(let who) where !who.isEmpty && who.allSatisfy(\.stillFollows):
+            "Some devices wouldn’t show this change until they are updated, so it was not made."
+        case .leavesBehind: "Some devices couldn’t follow the library after this change, so it was not made."
+        case .homeNeedsUpdate(let home):
+            "\(home.isEmpty ? "The library’s home" : "“\(home)”") needs an update first. It couldn’t read this, so nothing was changed."
         }
     }
 }

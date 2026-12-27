@@ -164,7 +164,7 @@ impl State {
         Cow::Owned(law)
     }
 
-    fn has_ended(&self, account: &str, g: &Grant) -> bool {
+    pub(super) fn has_ended(&self, account: &str, g: &Grant) -> bool {
         self.constitution
             .left
             .iter()
