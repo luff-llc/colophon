@@ -241,7 +241,8 @@ import Observation
     /// `coalescing`: a refresh for a hint (the folder watcher, the end of an exchange) while the session is ready lists
     /// the folder once and reconciles only when it holds something the engine has not read, or the engine holds
     /// something not yet shown (`SessionWorker.refreshIfStale`). Any other phase takes the full refresh.
-    private func refresh(coalescing: Bool) async {
+    /// `asking`: why the exchange that sends what this shows runs, as in `apply`.
+    private func refresh(coalescing: Bool, asking: JobTrigger = .write) async {
         guard !suspended, !Task.isCancelled else { return }
         let id = UUID(), lease = context, lockEpoch = lockGeneration
         refreshWaiters[id] = []
@@ -277,7 +278,7 @@ import Observation
             // Nothing new: what is shown is current.
             guard let snapshot = fresh else { return }
             if snapshot.phase == .ready, failureHoldsPhase { return }
-            apply(snapshot)
+            apply(snapshot, asking: asking)
             suggestionUpdates &+= 1
             await startWatching()
         } catch { if current, !Task.isCancelled, !failureHoldsPhase { fail(error) } }
@@ -1318,7 +1319,9 @@ import Observation
         case .failed: false
         }
     }
-    @discardableResult func sync(checking check: UnusedCheck? = nil) async -> SyncOutcome {
+    /// `asking`: why another exchange runs for what this one brought (there may be something to send for it). The scheduler's
+    /// own exchange names a reason that nobody waits for, so exchanges that follow one another stay within its budget.
+    @discardableResult func sync(checking check: UnusedCheck? = nil, asking: JobTrigger = .write) async -> SyncOutcome {
         guard homesConfigured, !suspended, pausedBeforeHold == nil else { return .failed }
         // Passes never overlap: a caller waits for the pass in flight, then runs its own.
         let previous = syncChain
@@ -1328,7 +1331,7 @@ import Observation
             guard let self, !Task.isCancelled else { return .failed }
             let lease = self.context, generation = self.lockGeneration
             await self.worker.startsReadingHomes()
-            let outcome = await self.runSync(checking: check)
+            let outcome = await self.runSync(checking: check, asking: asking)
             await self.tellWhatHomesShowed(lease, generation)
             await self.packAfterSync()
             self.registerOwedPush()
@@ -1343,7 +1346,7 @@ import Observation
         guard let read = await worker.noticesReadFromHome(), canPublish(lease, generation) else { return }
         if let onNoticesSynced { await onNoticesSynced(read) } else { unheardNotices = read }
     }
-    private func runSync(checking check: UnusedCheck?) async -> SyncOutcome {
+    private func runSync(checking check: UnusedCheck?, asking: JobTrigger) async -> SyncOutcome {
         let lease = context, generation = lockGeneration
         await restore()
         guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return .failed }
@@ -1374,7 +1377,7 @@ import Observation
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
             homeFaults = result.faults; homeIssues = result.issues
-            if result.stopped { syncState = .disabled; await refresh(); return .refused(read: true) }
+            if result.stopped { syncState = .disabled; await refresh(coalescing: false, asking: asking); return .refused(read: true) }
             var outcome = SyncOutcome.failed
             // A reachable home can supply new records even when the whole sync must retry.
             if result.unauthorized { syncState = .unauthorized }
@@ -1394,10 +1397,10 @@ import Observation
                 if outcome == .synced { syncRefusals = 0 }
             }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
-            if phase != .ready { await refresh() }
-            else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
-            else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
-            if outcome != .failed, result.faults.isEmpty, result.issues.isEmpty { await keepUp(lease, generation) }
+            if phase != .ready { await refresh(coalescing: false, asking: asking) }
+            else if result.changed || result.owesRefresh { await refresh(coalescing: true, asking: asking) }
+            else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot, asking: asking) }
+            if outcome != .failed, result.faults.isEmpty, result.issues.isEmpty { await keepUp(lease, generation, asking: asking) }
             return outcome
         } catch SessionError.notReady {
             if canPublish(lease, generation) { syncState = stateBeforeExchange }
@@ -1408,37 +1411,37 @@ import Observation
             DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return .failed }
             if case .offline(let reason) = error { syncState = .offline(reason: reason) } else { syncState = .error(reason: error.localizedDescription) }
-            await refreshOwed()
+            await refreshOwed(asking: asking)
             return .failed
         } catch let error as ColophonError {
             DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return .failed }
             syncState = .error(reason: error.localizedDescription)
-            if error.isNewerFormat { fail(error) } else { await refreshOwed() }
+            if error.isNewerFormat { fail(error) } else { await refreshOwed(asking: asking) }
             return .failed
         } catch {
             DeviceLibraryFlow.trace(error)
             guard canPublish(lease, generation) else { return .failed }
             syncState = .error(reason: error.localizedDescription)
-            await refreshOwed()
+            await refreshOwed(asking: asking)
             return .failed
         }
     }
     /// The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a
     /// failure doesn't fail it.
-    private func keepUp(_ lease: UUID, _ generation: UInt64) async {
+    private func keepUp(_ lease: UUID, _ generation: UInt64, asking: JobTrigger) async {
         guard phase == .ready, canPublish(lease, generation) else { return }
         do {
             guard try await worker.keepUp() else { return }
-            await refresh()
-            requestSync()
+            await refresh(coalescing: false, asking: asking)
+            requestSync(asking)
         } catch {
             if canPublish(lease, generation) { lastError = error.localizedDescription }
         }
     }
     /// An exchange that failed after a folder hint was answered during it: the refresh that hint skipped runs now.
-    private func refreshOwed() async {
-        if await worker.owesRefresh { await refresh(coalescing: true) }
+    private func refreshOwed(asking: JobTrigger) async {
+        if await worker.owesRefresh { await refresh(coalescing: true, asking: asking) }
     }
 
     /// Asks for an exchange: after a change on this device by default, or for another reason a host learned (the network
@@ -1511,7 +1514,7 @@ import Observation
     /// a failure here, and the worker keeps the time (`pause`).
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
-        let outcome = await sync()
+        let outcome = await sync(asking: .homeEvent)
         guard syncOn else { return .idle }
         if phase.isStopped { syncFailures = 0; syncRefusals = 0; return .idle }
         syncFailures = outcome == .failed ? syncFailures + 1 : 0
@@ -1644,9 +1647,9 @@ import Observation
         !suspended && usable && ([.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped)
     }
 
-    private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false) {
+    private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false, asking: JobTrigger = .write) {
         guard !suspended || whileSuspended, snapshot.revision >= revision else { return }
-        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync() }
+        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync(asking) }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
         let revisionBefore = revision
