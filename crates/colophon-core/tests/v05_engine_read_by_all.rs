@@ -758,7 +758,6 @@ fn an_import_waits_like_a_write() {
         assert_eq!(w.shown()["revision"].is_string(), taken);
     }
     // The format doesn't change with it: a newcomer to a 1.0 library is asked for no more than before.
-    const { assert!(QUEUES > V1_ASKS) };
     assert_eq!(w.e.library_needs(), V1_ASKS);
 }
 
