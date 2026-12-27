@@ -7,6 +7,7 @@ mod support;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::{Identity, Unsent, UnsentChanges};
 use colophon_core::v05::encoding::canonical;
+use colophon_core::v05::engine::exchange::Step;
 use colophon_core::v05::engine::{Engine, EngineOptions, Written};
 use colophon_core::v05::write::format_date;
 use serde_json::json;
@@ -148,6 +149,8 @@ fn try_route(route: Route) {
         assert_eq!(from(sim, &old), [""; 0], "{route:?}");
     }
     if route == Route::NextHome {
+        // After what that home said last: with an earlier date it would have come there too late, and not happened.
+        f.account.advance(NOW + 2_500).unwrap();
         act(&mut f, "home.remove", json!({"home": home.take().unwrap()}));
         src.store_account(&f.account);
         device.e.refresh(src.listing()).unwrap();
@@ -206,4 +209,124 @@ fn try_route(route: Route) {
     for path in &mine {
         assert_eq!(reader.e.record_verdict(path).unwrap(), "admitted", "{route:?}: {path}");
     }
+}
+
+/// How a device reads what another engine wrote.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reads {
+    /// All of it: a refresh.
+    Listing,
+    /// Only the files that changed, and then it syncs.
+    Changed,
+    /// Nothing: it finds out from the home that the removal came too late.
+    Home,
+}
+
+/// A removal that came too late is taken back, and the next change has its place. Whose clocks count goes by the change
+/// that stands: the removed key's again if that one is another change, and not if it removes the key again.
+#[test]
+fn whose_clocks_count_goes_by_the_change_made_after_one_that_came_too_late() {
+    let mut wrong = Vec::new();
+    for reads in [Reads::Listing, Reads::Changed, Reads::Home] {
+        for (at_once, again) in [(false, true), (false, false), (true, true), (true, false)] {
+            if reads == Reads::Home && at_once {
+                continue;
+            }
+            wrong.extend(after_one_too_late(reads, at_once, again).into_iter().map(|what| format!("{reads:?} at once {at_once} removed again {again}: {what}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn after_one_too_late(reads: Reads, at_once: bool, again: bool) -> Vec<&'static str> {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let [old, other, me, reader] = [31, 32, 33, 34].map(|seed| f.host.identity(seed));
+    for id in [&old, &other, &me, &reader] {
+        admit(&mut f, id, "Device", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+    }
+    let (owners, src) = (MemSource::new(), MemSource::new());
+    owners.store_account(&f.account);
+    src.store_account(&f.account);
+    let mut before = Device::open(&f, &src, &old, NOW);
+    let kept = ["first", "second"].map(|name| before.write(&mut f, name));
+    drop(before);
+    let plant = far(&f, &other, clock(&kept[1]) + 1_024);
+    src.put(&plant.0, plant.1.clone());
+    let mut sim = SimHome::new(&f, &home, "https://home.example", NOW);
+    let d = f.d.clone();
+    let mut owner = controller_engine(&f, &f.host, &owners, &d, NOW);
+    assert_eq!(sync_pass(&mut owner, &owners, &home, &mut sim, &f.host, NOW), []);
+    let mut device = Device::open(&f, &src, &me, NOW);
+    let syncs = |device: &mut Device, sim: &mut SimHome, f: &Fixture, at: i64| {
+        device.e.advance(at).unwrap();
+        while let Step::Request(r) = device.e.exchange_next(&home).unwrap() {
+            let answer = sim.call(&f.host, &r, at);
+            for (path, bytes) in device.e.exchange_answer(&home, r.ticket, answer).unwrap().store {
+                device.src.put(&path, bytes);
+            }
+        }
+    };
+    // Only the library's own files: what the device holds of the old key has to stay with it.
+    let read = |device: &mut Device, sim: &mut SimHome, f: &Fixture, reads: Reads, at: i64| {
+        let mut changed = Vec::new();
+        for path in owners.listing().into_iter().filter(|path| !path.starts_with("ops/")) {
+            let bytes = owners.get(&path).unwrap();
+            if device.src.get(&path).as_ref() != Some(&bytes) {
+                device.src.put(&path, bytes);
+                changed.push(path);
+            }
+        }
+        device.e.advance(at).unwrap();
+        if reads == Reads::Listing {
+            device.e.refresh(device.src.listing()).unwrap();
+        } else {
+            device.e.apply_paths(changed).unwrap();
+            syncs(device, sim, f, at);
+        }
+        device.e.account().verify_derivation().unwrap();
+    };
+    let counts = |device: &Device| device.e.record_verdict(&plant.0).unwrap() != "refused:clockJump";
+    let removes = |owner: &Engine<MemSource>| owner.account().begin_end_member(&old, std::slice::from_ref(&d)).unwrap();
+    let mut wrong = Vec::new();
+    assert!(counts(&device), "the old key is in");
+    // It knows all that the home has, so nothing new in a later listing makes it look again.
+    syncs(&mut device, &mut sim, &f, NOW);
+    assert!(counts(&device) && from(&sim, &old).is_empty(), "nobody else has what the old key wrote");
+
+    let action = removes(&owner);
+    engine_finish(&mut owner, &f.host, &owners, action);
+    let removed = owner.account().head();
+    read(&mut device, &mut sim, &f, Reads::Listing, NOW + 1_000);
+    assert_eq!((device.e.account().head(), counts(&device)), (removed.clone(), false), "the old key is out");
+
+    let mut now = NOW + 600_000;
+    if reads == Reads::Home {
+        syncs(&mut device, &mut sim, &f, now);
+        assert_eq!(device.e.late_changes(), std::slice::from_ref(&removed.1));
+        if !counts(&device) {
+            wrong.push("the old key's clocks don't count after its removal was taken back");
+        }
+        now += 1_000;
+    }
+    assert_eq!(sync_pass(&mut owner, &owners, &home, &mut sim, &f.host, now).len(), 1);
+    assert_eq!(owner.late_changes(), std::slice::from_ref(&removed.1));
+    if !at_once && reads != Reads::Home {
+        read(&mut device, &mut sim, &f, reads, now);
+        if !counts(&device) {
+            wrong.push("the old key's clocks don't count after its removal was taken back");
+        }
+    }
+    now += 1_000;
+    owner.advance(now).unwrap();
+    let action = if again { removes(&owner) } else { owner.account().begin_end_member(&reader, std::slice::from_ref(&d)).unwrap() };
+    engine_finish(&mut owner, &f.host, &owners, action);
+    let made = owner.account().head();
+    assert_eq!(made.0, removed.0, "the same place");
+    read(&mut device, &mut sim, &f, if reads == Reads::Home { Reads::Changed } else { reads }, now);
+    assert_eq!(device.e.account().head(), made);
+    if counts(&device) == again {
+        wrong.push(if again { "the old key's clocks count though it is out again" } else { "the old key's clocks don't count though it is in" });
+    }
+    wrong
 }
