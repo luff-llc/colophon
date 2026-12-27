@@ -3,6 +3,7 @@
 //! Nothing here calls the verifier or the law crate. The expected law after each accepted entry
 //! is computed by [`install`] below, from the rule alone.
 mod bringing;
+pub mod calls;
 mod closing;
 mod combined;
 mod ending;

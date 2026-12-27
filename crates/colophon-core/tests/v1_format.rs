@@ -22,6 +22,7 @@ mod cases;
 mod damage;
 
 use colophon_core::imports::{read_batch, Written};
+use colophon_core::v05::calls::{home_record_writes, verify_call, verify_home_request, AccountView, CallConfig, HomeRequest};
 use colophon_core::v05::encoding::{bounds, parse_date};
 use colophon_core::v05::history::home::{admit, authority_receipts, HomeState};
 use colophon_core::v05::history::law::{enact_body, always_recorded, VerifiedLibraries, OPERATIONS};
@@ -29,6 +30,7 @@ use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{Account, EpochSecret, Identity};
 use colophon_core::v05::records::{judge_records, operation_path, EpochKeys, HeldRecord, ProposalState, RecordAuthority};
+use colophon_core::v05::replay::MemoryReplayStore;
 use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
 use colophon_law::file;
@@ -365,6 +367,48 @@ fn the_bounds_listed_are_the_bounds_read() {
 fn the_law_cases_are_the_ones_the_generator_builds() {
     on_disk_as_built("law", &cases::build(&format()));
     on_disk_as_built("second/cases", &cases::second::build());
+    on_disk_as_built("second/calls", &cases::calls::build());
+}
+
+/// The calls of `second/calls`, each judged at its moment by a verifier that holds the library.
+#[test]
+fn a_call_is_answered_as_its_case_says() {
+    for (name, bytes) in cases::calls::build() {
+        let case: Value = serde_json::from_slice(&bytes).unwrap();
+        for moment in case["moments"].as_array().unwrap() {
+            for (c, (is, detail)) in moment["calls"].as_array().unwrap().iter().zip(call_answers(&case, moment)) {
+                assert!(c["says"] == is, "{name}, {}, {}: {is} ({detail}), not {}", moment["why"], c["why"], c["says"]);
+            }
+        }
+    }
+}
+/// What the core answers to each call of a moment, one after another, and why.
+fn call_answers(case: &Value, moment: &Value) -> Vec<(String, String)> {
+    let now = parse_date(moment["now"].as_str().unwrap()).unwrap();
+    let objects = Objects {
+        entries: envelopes(case.get("entries")),
+        pending: envelopes(case.get("receipts")),
+        heads: envelopes(moment.get("heads")),
+        ..Objects::default()
+    };
+    let verdict = verify_history(&objects, &Persisted::default(), now);
+    assert!(verdict.stop.is_none() && verdict.set_aside.is_empty(), "{:?} {:?}", verdict.stop, verdict.set_aside);
+    let view = AccountView::from_history_verifier(&verdict, &objects, now).unwrap();
+    let listed = |field: &str| strings(&moment[field]).into_iter().collect::<Vec<_>>();
+    let (audiences, homes) = (listed("audiences"), listed("homes"));
+    let config = CallConfig { now_ms: now, audiences: &audiences, call_origins: &BTreeMap::new(), controller_purposes: &[], home_endpoints: &homes };
+    let mut store = MemoryReplayStore::new();
+    let mut answer = |c: &Value| {
+        let sent = env_bytes(&c["call"]);
+        if c["request"].is_null() {
+            return verify_call(&sent, &view, &config, &mut store);
+        }
+        let [method, path, body_sha256] = ["method", "path", "body"].map(|f| c["request"][f].as_str().unwrap());
+        let writes = path.strip_prefix("/records/").filter(|_| method == "PUT").and_then(home_record_writes).unwrap_or_default();
+        verify_home_request(&sent, &view, &config, &mut store, &HomeRequest { method, path, body_sha256, writes: &writes })
+    };
+    let calls = moment["calls"].as_array().unwrap().iter();
+    calls.map(|c| answer(c).map_or_else(|e| (e.code(), e.detail().to_owned()), |_| ("ok".into(), String::new()))).collect()
 }
 fn on_disk_as_built(folder: &str, built: &BTreeMap<String, Vec<u8>>) {
     let dir = home().join(folder);
