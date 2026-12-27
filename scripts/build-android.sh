@@ -54,7 +54,12 @@ bash scripts/generate-bindings.sh
 # Staged outside Gradle build/ so clean cannot package an AAR with no JNI libraries.
 jni="$PWD/sdk/android/native/jni"
 mkdir -p "$jni"
-cargo ndk -t arm64-v8a -t x86_64 --platform 33 -o "$jni" build --locked -p colophon-ffi --release
+# One unit and no symbol names: 44% smaller on arm64 (docs/performance.md, "Size of the Android library"). Only here: the host
+# library that generate-bindings.sh reads needs its symbols.
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_STRIP=symbols \
+  cargo ndk -t arm64-v8a -t x86_64 --platform 33 -o "$jni" build --locked -p colophon-ffi --release
+# cargo-ndk also copies colophon-law's own C library. Nothing on Android loads it; its code is in libcolophon_ffi.so.
+rm -f "$jni"/*/libcolophon_law.so
 sdk/android/gradlew -p sdk/android --no-daemon assembleRelease
 aar_src="sdk/android/build/outputs/aar/colophon-android-release.aar"
 if [[ ! -f "$aar_src" ]]; then
