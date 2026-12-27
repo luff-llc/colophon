@@ -154,7 +154,7 @@ mod derived;
 mod files;
 #[doc(hidden)]
 pub use derived::set_fold_snapshot_interval;
-pub(crate) use derived::wipe_value;
+pub(crate) use derived::{model_kind, wipe_value};
 mod read;
 mod stored;
 mod suggest_list;

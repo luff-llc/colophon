@@ -723,17 +723,19 @@ pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
 
 /// [`devices_read`], where a member that `known` answers for need not have called. What it said still counts. A home that has
 /// been the library's and kept readers since it was made has met every app of one that nobody but `known` is a member of. The
-/// history says when it was let in, not the home; and a list from before the library was made isn't this library's.
+/// history says when it was let in, not the home.
 pub(crate) fn apps_read(account: &Account, listed: &Listed, level: u32, known: impl Fn(&MemberInfo) -> bool) -> bool {
     let asked = Asked::of(account);
     let state = account.record_authority().state();
-    let homes: BTreeSet<_> = account.homes().into_iter().map(|h| h.id).collect();
-    let mut let_in = state.members().iter().filter(|m| homes.contains(&m.request.member_id())).map(|m| asked.issued(m.granted_seq));
-    // The home let in last: before that it met nobody of this library, whatever it says.
-    let Some(met) = let_in.try_fold(i64::MIN, |last, at| Some(last.max(at?))) else { return false };
+    // The home let in last: before that it met nobody of this library, whatever it says. One the history doesn't know, or
+    // no home at all, has met nobody.
+    let let_in: Option<Vec<i64>> =
+        account.homes().iter().map(|h| asked.issued(state.latest_member(&h.id)?.granted_seq)).collect();
+    let Some(met) = let_in.and_then(|at| at.into_iter().max()) else { return false };
+    // It may have begun to keep readers earlier, for another library of its owner: it counts from when it was let in.
     let since_founded = only(account, &known) && asked.issued(1).is_some_and(|founded| {
-        let then = founded.saturating_sub(AHEAD_MS)..=founded.saturating_add(FOUNDING_MS);
-        then.contains(&listed.since) && then.contains(&met)
+        let soon = founded.saturating_add(FOUNDING_MS);
+        listed.since <= soon && met <= soon
     });
     let listed = Listed { since: listed.since.max(met), ..listed.clone() };
     all_read(account, &listed, level, known, since_founded)

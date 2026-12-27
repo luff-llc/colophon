@@ -269,11 +269,11 @@ fn a_home_that_came_later_has_not_met_everyone() {
     w.queue().unwrap();
 }
 
-/// The list has to have begun with the library, within an hour either way of what the home's clock may say.
+/// The list has to have begun within an hour of the library, or before it: a home may have kept readers already.
 #[test]
 fn a_list_from_another_time_is_not_from_the_start() {
     let mut w = World::just_made(&[("Phone", 31, "write")]);
-    for (since, whole) in [(T0 + 59 * MINUTE, true), (T0 + 2 * HOUR, false), (T0 - 10 * MINUTE, false)] {
+    for (since, whole) in [(T0 + 59 * MINUTE, true), (T0 + 2 * HOUR, false), (T0 - 10 * MINUTE, true), (T0 - 90 * 24 * HOUR, true)] {
         w.listed(w.now + 25 * HOUR - since, &[Some(READS)]);
         assert_eq!(w.queue().is_ok(), whole, "{}", (since - T0) / MINUTE);
     }
@@ -383,6 +383,182 @@ fn an_agents_word_alone_never_changes_the_queue() {
     assert_ne!(shown(&phone), Value::Null);
 }
 
+/// Nor does it say yes to a suggestion for the person, its own or another's, alone, in a group or beside others. A person's
+/// yes still counts after it, and also once the agent is out.
+#[test]
+fn no_yes_of_an_agent_or_a_server_changes_the_queue() {
+    for kind in ["agent", "server"] {
+        let mut f = create(&[SAVED]);
+        let ids = [("Phone", 31, "device"), ("Helper", 32, kind)].map(|(label, seed, kind)| {
+            let id = f.host.identity(seed);
+            let terms = terms_for(&[(SAVED, "write")]);
+            admit(&mut f, &id, label, kind, terms.clone(), terms);
+            id
+        });
+        let src = MemSource::new();
+        src.store_account(&f.account);
+        let open = |f: &Fixture, id: &String, modules: ModuleRegistry| {
+            let options = EngineOptions::new(f.account.id().as_str(), DEVICE_KEY).with_modules(modules);
+            let mut e = Engine::open(src.clone(), src.listing(), Identity::Member(id.clone()), options, None, NOW).unwrap();
+            let steps = e.begin_unlock_epochs();
+            e.finish_unlock_epochs(f.host.answer_epochs(id, steps)).unwrap();
+            e.set_own_keys(ids.clone());
+            e.set_only_program(true);
+            e
+        };
+        let finish = |f: &Fixture, e: &mut Engine<MemSource>, mut action: PendingAction| {
+            action.leave_behind();
+            let signatures = f.host.sign(action.steps());
+            let stores = e.finish_write(action, signatures).unwrap().stores;
+            src.publish_stores(&stores);
+            stores[0].0.rsplit('-').next().unwrap().trim_end_matches(".json").to_owned()
+        };
+        let shown = |e: &Engine<MemSource>, query: &str| {
+            let Outcome::Success { value, .. } = e.query(SAVED, query, json!({})).unwrap() else { panic!("no answer") };
+            value["value"].clone()
+        };
+        let revision = |e: &Engine<MemSource>| shown(e, "queue")["revision"].clone();
+        let careless = || ModuleRegistry::default().with(&AnyoneSets);
+
+        let mut phone = open(&f, &ids[0], data_modules::registry());
+        let first = json!({"items": ["a"], "expect": null});
+        let action = phone.begin_write(SAVED, "setQueue", first, Level::Write, f.host.fresh()).unwrap().unwrap();
+        let first = json!(finish(&f, &mut phone, action));
+        assert_eq!(revision(&phone), first);
+
+        let mut helper = open(&f, &ids[1], data_modules::registry());
+        let next = json!({"items": [], "expect": first});
+        let mut suggested = Vec::new();
+        for (kind, payload) in [
+            ("setQueue", next.clone()),
+            ("colophon.suggest", json!({"children": [{"kind": "setQueue", "payload": next}]})),
+            ("capture", json!({"id": "b", "title": "Two"})),
+        ] {
+            let action = helper.begin_write(SAVED, kind, payload, Level::Propose, f.host.fresh()).unwrap().unwrap();
+            suggested.push(finish(&f, &mut helper, action));
+        }
+        for id in &suggested[..2] {
+            let why = helper.account().begin_resolution(SAVED, true, std::slice::from_ref(id), f.host.fresh()).unwrap_err();
+            assert!(matches!(&why, Failure::Rule(why) if why.contains("only suggest")), "{why:?}");
+        }
+        // Signed all the same, by a program without the rule: each alone, and one beside another record's yes. Each from
+        // before the others, so that none is stale by the module's own check.
+        let named = [vec![suggested[0].clone()], vec![suggested[1].clone()], vec![suggested[0].clone(), suggested[2].clone()]];
+        let others = named.map(|named| (open(&f, &ids[1], careless()), named));
+        for (mut other, named) in others {
+            let yes = other.account().begin_resolution(SAVED, true, &named, f.host.fresh()).unwrap();
+            finish(&f, &mut other, yes);
+            assert_ne!(revision(&other), first, "the rule is what stops it");
+        }
+        phone.refresh(src.listing()).unwrap();
+        let fresh = open(&f, &ids[0], data_modules::registry());
+        for e in [&phone, &fresh] {
+            assert_eq!(revision(e), first);
+            assert!(shown(e, "items").to_string().contains("Two"), "what it may say yes to is there");
+        }
+
+        // The agent is let go: what it said counts no more than before.
+        let mut owner = controller_engine(&f, &f.host, &src, &f.d, NOW);
+        let out = owner.account().begin_end_member(&ids[1], std::slice::from_ref(&f.d)).unwrap();
+        engine_finish(&mut owner, &f.host, &src, out);
+        let mut later = open(&f, &ids[0], data_modules::registry());
+        assert_eq!(revision(&later), first);
+        // A person's yes counts, though the agent's came before it.
+        let yes = later.account().begin_resolution(SAVED, true, &suggested[..1], f.host.fresh()).unwrap();
+        finish(&f, &mut later, yes);
+        assert_eq!(revision(&later), json!(suggested[0]));
+    }
+}
+
+/// What moves in keeps its first writer. So an agent's order that a person said yes to counts where that agent is a member too,
+/// brought by a device that may bring records in. The same signed by the agent counts for nothing, whatever it says of whose they
+/// were: only a device or an app is ever let bring records in, and one that says it wrongly brings nothing.
+#[test]
+fn a_moved_order_counts_only_from_who_may_bring_it() {
+    let member = |f: &mut Fixture, label: &str, seed: u8, kind: &str, import: bool| {
+        let id = f.host.identity(seed);
+        let asked = terms_for(&[(SAVED, "write")]);
+        let mut granted = asked.clone();
+        if import {
+            granted["import"] = json!(true);
+            granted["expires"] = json!(format_date(NOW + 60 * 24 * HOUR));
+        }
+        admit(f, &id, label, kind, asked, granted);
+        id
+    };
+    let mut from = create(&[SAVED]);
+    let ids = [member(&mut from, "Phone", 41, "device", false), member(&mut from, "Helper", 32, "agent", false)];
+    let src = MemSource::new();
+    src.store_account(&from.account);
+    let finish = |f: &Fixture, e: &mut Engine<MemSource>, src: &MemSource, action: PendingAction| {
+        let signatures = f.host.sign(action.steps());
+        e.finish_write(action, signatures).map(|written| {
+            src.publish_stores(&written.stores);
+            written.stores[0].0.rsplit('-').next().unwrap().trim_end_matches(".json").to_owned()
+        })
+    };
+    let open = |f: &Fixture, src: &MemSource, id: &String, keys: &[String]| {
+        let mut e = member_engine(f, &f.host, src, id, NOW);
+        e.set_own_keys(keys.to_vec());
+        e.set_only_program(true);
+        e
+    };
+    let mut phone = open(&from, &src, &ids[0], &ids);
+    let order = json!({"items": ["a"], "expect": null});
+    let first = phone.begin_write(SAVED, "setQueue", order, Level::Write, from.host.fresh()).unwrap().unwrap();
+    let first = finish(&from, &mut phone, &src, first).unwrap();
+    let mut agent = open(&from, &src, &ids[1], &ids);
+    let next = json!({"items": ["b"], "expect": first});
+    let next = agent.begin_write(SAVED, "setQueue", next, Level::Propose, from.host.fresh()).unwrap().unwrap();
+    let next = finish(&from, &mut agent, &src, next).unwrap();
+    phone.refresh(src.listing()).unwrap();
+    let yes = phone.account().begin_resolution(SAVED, true, &[next], from.host.fresh()).unwrap();
+    finish(&from, &mut phone, &src, yes).unwrap();
+    let brought = phone.account().admitted_operations().unwrap();
+    let from_agent = ids[1].clone();
+
+    let order = |e: &Engine<MemSource>| {
+        let Outcome::Success { value, .. } = e.query(SAVED, "queue", json!({})).unwrap() else { panic!("no answer") };
+        value["value"]["revision"].clone()
+    };
+    let as_it_is = |_: &mut Value| {};
+    let unsaid = |batch: &mut Value| { batch["evidence"].as_object_mut().unwrap().remove("written"); };
+    let unread = |batch: &mut Value| batch["evidence"]["written"]["kind"] = json!("somebody");
+    let empty = |batch: &mut Value| batch["evidence"]["written"] = json!({});
+    let nobody = |batch: &mut Value| batch["evidence"]["written"] = Value::Null;
+    // Who brings it: the phone or the agent that wrote it. Without a name it is the bringer's own word.
+    type Case = (usize, fn(&mut Value), bool);
+    let cases: [Case; 7] =
+        [(0, as_it_is, true), (0, unsaid, true), (0, unread, false), (0, empty, false), (0, nobody, false), (1, as_it_is, false), (1, unsaid, false)];
+    for (case, (who, change, counts)) in cases.into_iter().enumerate() {
+        let mut f = create_v(&[SAVED], 1);
+        let ids = [
+            member(&mut f, "Phone", 31, "device", true),
+            member(&mut f, "Helper", 32, "agent", false),
+        ];
+        assert_eq!(ids[1], from_agent, "the same key");
+        let src = MemSource::new();
+        src.store_account(&f.account);
+        let mut e = open(&f, &src, &ids[who], &ids);
+        let ids_there = e.account().import_revisions(&brought).unwrap();
+        let batches: Vec<_> = brought.iter().filter_map(|op| e.account().import_operation(op, &ids_there).ok()?).collect();
+        assert_eq!(batches.len(), 2);
+        let mut orders = std::collections::BTreeSet::from([Value::Null.to_string()]);
+        for batch in batches {
+            let mut batch = json!(batch);
+            change(&mut batch);
+            // Past the engine's own check of who may.
+            let signed = e.account().begin_write(SAVED, "colophon.importBatch", batch, Level::Write, f.host.fresh());
+            let Ok(Ok(action)) = signed else { continue };
+            // Refused here already, or left out by who reads it.
+            let _ = finish(&f, &mut e, &src, action);
+            orders.insert(order(&open(&f, &src, &ids[0], &ids)).to_string());
+        }
+        // None yet, the person's own, and then the one that was suggested.
+        assert_eq!(orders.len(), if counts { 3 } else { 1 }, "{case}");
+    }
+}
+
 /// The module without the rule that an agent only suggests a queue, and without the wait for older apps.
 struct AnyoneSets;
 impl DomainModule for AnyoneSets {
@@ -405,11 +581,14 @@ fn a_yes_names_what_is_held_and_hides_in_nothing() {
     w.listed(founded, &[Some(READS)]);
     let unheld = json!({"proposals": ["0".repeat(32)]});
     let seed = w.s.f.host.fresh();
-    assert!(w.e.begin_write(SAVED, "colophon.accept", unheld.clone(), Level::Write, seed).is_err());
-    assert!(w.e.begin_resolution(SAVED, true, &["0".repeat(32)], seed).is_err());
+    let why = |refused: Result<(), Failure>| format!("{:?}", refused.unwrap_err());
+    let written = |level, kind: &str, payload| why(w.e.begin_write(SAVED, kind, payload, level, seed).map(|_| ()));
+    assert_eq!(written(Level::Write, "colophon.accept", unheld.clone()), "Unavailable(\"a named proposal is not held\")");
+    assert_eq!(why(w.e.begin_resolution(SAVED, true, &["0".repeat(32)], seed).map(|_| ())), "Unavailable(\"a named proposal is not held\")");
     let queue = json!({"kind": "setQueue", "payload": {"items": [], "expect": null}});
     for child in [json!({"kind": "colophon.accept", "payload": unheld}), json!({"kind": "colophon.suggest", "payload": {"children": [queue]}})] {
-        assert!(w.e.begin_write(SAVED, "colophon.suggest", json!({"children": [child]}), Level::Propose, seed).is_err());
+        let said = written(Level::Propose, "colophon.suggest", json!({"children": [child]}));
+        assert_eq!(said, "Malformed(\"suggestion: a child is a kind and a payload\")");
     }
 }
 

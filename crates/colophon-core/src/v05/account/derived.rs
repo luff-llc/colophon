@@ -398,7 +398,7 @@ pub(super) fn entry_digest(bytes: &[u8]) -> Option<String> {
     .map(|e| e.digest)
 }
 
-pub(super) fn model_kind(k: &MemberKind) -> ModelKind {
+pub(crate) fn model_kind(k: &MemberKind) -> ModelKind {
     match k {
         MemberKind::Device => ModelKind::Device,
         MemberKind::App => ModelKind::App,
@@ -1370,20 +1370,20 @@ impl Derived {
         }).max().unwrap_or(0)
     }
     /// Whether `author` states as a fact what it may only suggest ([`crate::domain::DomainModule::suggested_only`]), by itself
-    /// or in a batch that doesn't say who wrote it first. One that does is judged as its first writer's, as all of a batch
-    /// is: what may bring records in answers for that.
+    /// or in a batch. One that says who wrote it first, from a member that may bring records in, is judged as that writer's, as
+    /// all of a batch is. Without either the fold takes no batch, or takes it as the importer's own word.
     pub(super) fn facts_only_suggested(&self, ns: &str, kind: &str, payload: &Value, author: &str) -> bool {
-        let modules = self.auth.modules();
-        if self.auth.kinds(ns).is_some() || modules.module(ns).is_none() {
-            return false;
-        }
         let Some(member) = self.auth.member(author) else { return false };
-        let states = |kind: &str| modules.only_suggests(ns, kind, model_kind(&member.request.kind));
-        if kind != crate::imports::BATCH_KIND {
-            return states(kind);
-        }
-        payload["evidence"]["written"].is_null()
-            && payload["children"].as_array().into_iter().flatten().any(|c| c["kind"].as_str().is_some_and(states))
+        let brought = kind == crate::imports::BATCH_KIND
+            && member.terms.import()
+            && matches!(crate::imports::Written::of(&payload["evidence"]), Ok(Some(_)));
+        !brought && self.auth.only_suggests(ns, kind, payload, author)
+    }
+    /// Whether a yes of `accepter` to `proposals` states what it may only suggest: it counts for no reader.
+    pub(super) fn accepts_only_suggested(&self, ns: &str, proposals: &[String], accepter: &str) -> bool {
+        self.judgement.proposals.iter().any(|p| {
+            p.namespace == ns && proposals.contains(&p.id) && self.auth.only_suggests(ns, &p.kind, &p.payload, accepter)
+        })
     }
     /// Whether the library has a record in `ns` that asks as much of its readers already: who can't show it is no worse off
     /// with a suggestion of another. Asked only of a suggestion of such a kind; it looks through the section's records.

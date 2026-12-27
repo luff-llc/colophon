@@ -1010,7 +1010,7 @@ impl SavedState {
                     self.bound_queues();
                     return Ok(());
                 }
-                // What an agent suggests drops no order of the person's: nobody saw that when saying yes.
+                // As in `ModuleState::apply`, for whoever folds without the writer's kind.
                 if o.origin != "ai" {
                     self.resolve_queues(&arr(&p["resolves"]).iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
                 }
@@ -1854,7 +1854,14 @@ impl ModuleState for SavedState {
         Box::new(self.clone())
     }
 
-    fn apply(&mut self, op: &AdmittedOperation, _author: &AuthorContext, _baseline: bool) {
+    fn apply(&mut self, op: &AdmittedOperation, author: &AuthorContext, _baseline: bool) {
+        use colophon_core::model::MemberKind::{App, Device};
+        if op.kind == "setQueue" && !matches!(author.kind, App | Device) && op.payload.get("resolves").is_some() {
+            // What a program suggests drops no order of the person's: nobody saw that when saying yes.
+            let mut op = op.clone();
+            op.payload.as_object_mut().map(|p| p.remove("resolves"));
+            return ReadingSaved.apply(self, &op);
+        }
         ReadingSaved.apply(self, op);
     }
 

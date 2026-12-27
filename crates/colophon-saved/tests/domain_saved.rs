@@ -610,6 +610,15 @@ fn stale_orders_are_bounded_and_answered_by_name() {
     ReadingSaved.apply(&mut s, &agent);
     assert_eq!(q(&s, "queue", json!({}))["revision"], "op39");
     assert!(aside(&s).contains(&"op22".to_owned()));
+    // Nor does a server, whose records look like a person's; the same from a device does.
+    use colophon_core::{domain::{AuthorContext, ModuleState}, model::MemberKind};
+    for (n, kind, stays) in [(40, MemberKind::Server, true), (41, MemberKind::Device, false)] {
+        let by = AuthorContext { kind, library: String::new(), grant: None };
+        let order = op(n, "setQueue", json!({"items":[],"expect":format!("op{}", n - 1),"resolves":["op22"]}));
+        ModuleState::apply(&mut s, &order, &by, false);
+        assert_eq!(q(&s, "queue", json!({}))["revision"], format!("op{n}"));
+        assert_eq!(aside(&s).contains(&"op22".to_owned()), stays);
+    }
 }
 #[test]
 fn an_agent_suggests_a_queue_and_never_replaces_it() {

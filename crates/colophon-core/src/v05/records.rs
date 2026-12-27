@@ -805,6 +805,21 @@ impl RecordAuthority {
         &self.modules
     }
 
+    /// Whether `kind`, or a record it carries, is one that `member` may only suggest
+    /// ([`crate::domain::DomainModule::suggested_only`]). A member that is out is still what it was: its key never comes back.
+    pub(crate) fn only_suggests(&self, namespace: &str, kind: &str, payload: &Value, member: &str) -> bool {
+        if self.kinds(namespace).is_some() || self.modules.module(namespace).is_none() {
+            return false;
+        }
+        let Some(member) = self.member(member) else { return false };
+        let writer = super::account::model_kind(&member.request.kind);
+        // No reader takes a batch or a group inside another, so one level is all there is.
+        self.modules.only_suggests(namespace, kind, writer)
+            || (kind == suggest::KIND || kind == crate::imports::BATCH_KIND)
+                && payload["children"].as_array().into_iter().flatten()
+                    .any(|c| c["kind"].as_str().is_some_and(|kind| self.modules.only_suggests(namespace, kind, writer)))
+    }
+
     pub(crate) fn live_slot(&self, namespace: &str, kind: &str, payload: &Value) -> Option<String> {
         self.modules.module(namespace)?.live_slot(kind, payload)
     }
@@ -3390,7 +3405,9 @@ fn fold_proposals(
                 m.record_entry_at(ns, r.authority)
                     .is_some_and(|e| may_resolve(p, e, &m.terms, accept))
             });
-            let settles = may_settle(auth, p, resolver, accept, r.authority, r.owners);
+            // An agent's yes would make its own suggestion a fact, which its word alone never is.
+            let settles = may_settle(auth, p, resolver, accept, r.authority, r.owners)
+                && !(accept && auth.only_suggests(ns, &p.kind, &p.payload, resolver));
             // Its proposer may take it back, which holds until someone who may settles it, either way.
             let takes_back = !settles
                 && !accept
