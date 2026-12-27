@@ -33,7 +33,7 @@ final class MediumSource: HostSource, @unchecked Sendable {
         } }
     }
 
-    func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }
+    func readBlob(path: String) throws -> Data { try Self.sayingSuspended { try autoreleasepool { try medium.readBlob(path) } } }
 }
 
 struct SessionSnapshot: Sendable {

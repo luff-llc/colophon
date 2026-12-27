@@ -554,6 +554,10 @@ impl AccountEngine {
     /// has become unusable is reported as `Integrity`.
     /// Runs `f` on the engine, after the load a fast open deferred (`unlock_epochs_before_load`): every call that
     /// may need the records sees them loaded.
+    /// Whether a read of the current call was refused because the host's app is being suspended.
+    fn suspended(&self) -> bool {
+        self.fault.lock().is_ok_and(|f| f.as_ref().is_some_and(AccountError::is_storage_suspended))
+    }
     pub(crate) fn run<T>(&self, f: impl FnOnce(&mut Engine<Source>) -> R<T>) -> R<T> {
         self.run_with(true, f)
     }
@@ -611,8 +615,9 @@ impl AccountEngine {
                             poisoned.detail()
                         )));
                     }
-                    if matches!(e, AccountError::Unavailable { .. }) {
-                        if let Some(h) = self.fault.lock().ok().and_then(|mut h| h.take()) {
+                    // Whatever the core made of a read the host's suspension refused: it was only not read.
+                    if let Some(h) = self.fault.lock().ok().and_then(|mut h| h.take()) {
+                        if matches!(e, AccountError::Unavailable { .. }) || h.is_storage_suspended() {
                             return Err(h);
                         }
                     }
@@ -2342,7 +2347,12 @@ impl AccountEngine {
         digest: String,
     ) -> Result<BlobAvailability, AccountError> {
         self.run(|e| {
-            Ok(match e.blob_availability(&namespace, &digest)? {
+            let held = e.blob_availability(&namespace, &digest)?;
+            // A chunk nobody could look at isn't a missing one: that would be downloaded again.
+            if self.suspended() {
+                return Err(AccountError::storage_suspended());
+            }
+            Ok(match held {
                 CoreAvail::Complete => BlobAvailability {
                     state: BlobState::Complete,
                     present: 0,

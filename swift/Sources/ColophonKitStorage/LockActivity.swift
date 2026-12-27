@@ -25,6 +25,9 @@ public enum LockActivity {
     public static func admitLock() throws { try LockAdmission.shared.admit() }
     public static func releaseLock() { LockAdmission.shared.release() }
 
+    /// Runs `work` as soon as locks are admitted: now, or when the system next gives the app time.
+    package static func whenAdmitting(_ work: @escaping @Sendable () -> Void) { LockAdmission.shared.whenAdmitting(work) }
+
     public final class Token: @unchecked Sendable {
         private var released = false
         private let lock = NSLock()
@@ -85,6 +88,7 @@ package final class LockAdmission: @unchecked Sendable {
     private var stopping = false
     private var locks = 0
     private var drained: DispatchSemaphore?
+    private var refused: [@Sendable () -> Void] = []
     /// How long an expiry waits for the locks already held: well inside the few seconds iOS allows.
     private let drainTimeout: DispatchTimeInterval
 
@@ -106,7 +110,18 @@ package final class LockAdmission: @unchecked Sendable {
     }
 
     /// The system gave time again: locks are admitted.
-    package func grant() { state.lock(); stopping = false; state.unlock() }
+    package func grant() {
+        state.lock(); stopping = false; let redo = refused; refused = []; state.unlock()
+        for work in redo { work() }
+    }
+
+    /// Runs `work` now while locks are admitted, else at the next grant: for work a refused lock left undone.
+    package func whenAdmitting(_ work: @escaping @Sendable () -> Void) {
+        state.lock()
+        if stopping { refused.append(work); state.unlock(); return }
+        state.unlock()
+        work()
+    }
 
     /// The activity expired: refuse new locks and wait (bounded) for the held ones to go.
     package func expire() {

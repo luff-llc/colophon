@@ -322,12 +322,15 @@ fn the_audit_retries_suspension_but_poisons_on_an_unreadable_record() {
             }
         }
         fn read_blob(&self, path: String) -> Result<Vec<u8>, AccountError> {
-            self.inner.read_blob(path)
+            match self.error.lock().unwrap().take() {
+                Some(error) => Err(error),
+                None => self.inner.read_blob(path),
+            }
         }
     }
 
     let mut host = Host::new();
-    let (src, account, d, _) = world(&mut host);
+    let (src, account, d, m) = world(&mut host);
     let error = Arc::new(Mutex::new(Some(AccountError::storage_suspended())));
     let source = || Box::new(Switchable { inner: src.clone(), error: error.clone() });
     // Any read: an open that was refused says so, and can be asked for again.
@@ -357,6 +360,26 @@ fn the_audit_retries_suspension_but_poisons_on_an_unreadable_record() {
     let retry = e.verify_batch(100).unwrap();
     assert_eq!(retry.checked, e.stats().unwrap().held_paths);
     assert_eq!(retry.remaining, 0);
+
+    // A file that was not read is not one this device can't read.
+    let me = open_over(source(), &src, &account, &format!("member:{m}"));
+    me.finish_unlock_epochs(host.answer_epochs(&m, &me.begin_unlock_epochs().unwrap())).unwrap();
+    let blob = me.begin_blob("notes".into(), "text/plain".into(), host.fresh(32)).unwrap();
+    let chunk = blob.push(b"a file".to_vec()).unwrap();
+    src.put(&chunk.path, chunk.bytes);
+    let manifest: serde_json::Value = serde_json::from_str(&blob.finish().unwrap()).unwrap();
+    let digest = manifest["descriptor"]["digest"].as_str().unwrap().to_string();
+    let publish = json!({"manifest": manifest, "reference": "image"}).to_string();
+    let a = me.begin_write("notes".into(), "colophon.blobPublish".into(), publish, host.fresh(32)).unwrap();
+    src.store(&me.finish(a.clone(), host.sign(&a.steps().unwrap())).unwrap().stores);
+    let suspend = || *error.lock().unwrap() = Some(AccountError::storage_suspended());
+    suspend();
+    assert_eq!(me.read_blob("notes".into(), digest.clone()).err(), Some(AccountError::storage_suspended()));
+    suspend();
+    assert_eq!(me.blob_chunk("notes".into(), digest.clone(), 0).err(), Some(AccountError::storage_suspended()));
+    suspend();
+    assert_eq!(me.blob_availability("notes".into(), digest.clone()).err(), Some(AccountError::storage_suspended()));
+    assert_eq!(me.read_blob("notes".into(), digest).unwrap(), b"a file");
 
     // The same diagnostic in an ordinary host error is not a suspension.
     *error.lock().unwrap() = Some(AccountError::host(AccountError::storage_suspended().detail()));
