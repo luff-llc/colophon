@@ -81,9 +81,15 @@ pub struct EngineOptions {
 impl EngineOptions {
     /// Options for `account` with the device-held `checkpoint_key` and an empty module registry.
     pub fn new(account: &str, mut checkpoint_key: [u8; 32]) -> Self {
-        let mut held = Box::new([0; 32]);
-        held.copy_from_slice(&checkpoint_key);
+        let options = Self::holding(account, &checkpoint_key);
         checkpoint_key.zeroize();
+        options
+    }
+
+    /// The same for a key the caller holds in a buffer of its own, which it wipes: no other copy is made on the way.
+    pub fn holding(account: &str, checkpoint_key: &[u8; 32]) -> Self {
+        let mut held = Box::new([0; 32]);
+        held.copy_from_slice(checkpoint_key);
         Self {
             account: account.to_string(),
             checkpoint_key: held,
@@ -867,6 +873,7 @@ impl<S: RecordSource> Engine<S> {
         let mut restored_revisions = None;
         let mut live_witness = witnessed;
         let mut saved_exchange = BTreeMap::new();
+        let mut picked = BTreeSet::new();
         let mut intake_dependencies_changed = None;
         let chunks: BTreeMap<String, Vec<SavedChunk>> = BTreeMap::new();
         let mut early: BTreeSet<String> = BTreeSet::new();
@@ -903,6 +910,7 @@ impl<S: RecordSource> Engine<S> {
             restored_revisions = Some(b.revisions);
             live_witness = b.live_witness;
             saved_exchange = b.exchange;
+            picked = b.picked;
         }
         stats.refused_parts = bad_parts.len() as u64;
         if !bad_parts.is_empty() {
@@ -950,6 +958,7 @@ impl<S: RecordSource> Engine<S> {
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
+        e.exchange.picked = picked;
         if let Some(changed) = intake_dependencies_changed {
             e.resume_intake(changed);
         }
@@ -1991,7 +2000,11 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut retained = std::mem::take(&mut action.retained);
         action.read_by_all = self.why_unread(&action).map_or(Ok(()), Err);
+        let again = action.info().again.clone();
         let mut f = self.account.finish(action, signatures)?;
+        if let Some((old, _)) = again.as_deref() {
+            self.note_picked(old);
+        }
         if f.unrecorded {
             // The live heads it keeps are held already, and become durable whatever the home says.
             retained.extend(f.records.drain(..).map(|r| (r.path, r.bytes)));
@@ -2522,6 +2535,7 @@ impl<S: RecordSource> Engine<S> {
                     .collect()
             },
             uncounted: self.account.uncounted().clone(),
+            picked: self.exchange.picked.clone(),
             parts: BTreeMap::new(),
         };
         let mut h = Sha256::new();

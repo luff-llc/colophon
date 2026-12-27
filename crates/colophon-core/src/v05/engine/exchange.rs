@@ -671,6 +671,10 @@ impl State {
             })
             .collect()
     }
+    /// Whether a home listed `path`.
+    fn is_listed(&self, path: &str) -> bool {
+        self.homes.values().any(|h| h.remote.contains_key(path))
+    }
     pub(super) fn has_skipped_intake(&self) -> bool {
         self.intake_skipped
     }
@@ -719,6 +723,8 @@ pub struct State {
     next_ticket: u64,
     /// The history it was last settled under which records' clocks count; none when a home listed more since.
     counted_at: Option<u64>,
+    /// Paths of records an earlier key of this device left, which the person picked to be written again.
+    pub(super) picked: BTreeSet<String>,
     intake_skipped: bool,
     recordings: Recordings,
     /// Entries signed here that count once the home has recorded them, the next one first, by
@@ -783,6 +789,11 @@ fn clock_key(path: &str) -> Option<(String, ClockKey)> {
         paths::Kind::Op { author, namespace, clock, id } => Some((namespace, (clock, author, id))),
         _ => None,
     }
+}
+
+/// The operation ID of the record at `path`.
+pub(super) fn id_of(path: &str) -> Option<String> {
+    clock_key(path).map(|(_, (_, _, id))| id)
 }
 
 /// The path of the record that stands there.
@@ -2048,6 +2059,7 @@ impl<S: RecordSource> Engine<S> {
             || (!blobs
                 && (self.record_waits_for_authority(home, &bytes, prefix)
                     || held.holds(&bytes)
+                    || self.waits_for_its_person(endpoint, &p, &bytes)
                     || self.spares(home, &p, &bytes)))
         {
             return false;
@@ -2077,17 +2089,11 @@ impl<S: RecordSource> Engine<S> {
     /// holds, others' records too, counts everything. So does every device of a library without a home: its files travel
     /// by a shared folder or not at all, so whoever else is there holds the same ones and has to judge them alike.
     pub(super) fn settle_uncounted(&mut self, changes: &mut Changes) -> Result<()> {
-        let auth = self.account.record_authority();
-        let sends_all = match self.account.identity() {
-            Identity::Member(me) => auth.member(me).is_some_and(|m| {
-                self.exchange_homes().iter().flat_map(|home| &home.endpoints).any(|at| m.terms.allows(at, HOME_WRITE))
-            }),
-            _ => true,
-        };
-        let uncounted = if sends_all || self.exchange_homes().is_empty() {
+        let homes = self.exchange_homes();
+        let uncounted = if homes.is_empty() || homes.iter().flat_map(|home| &home.endpoints).any(|at| self.hands_in_all(at)) {
             BTreeSet::new()
         } else {
-            self.account.uncounted_now(&|path| self.exchange.homes.values().any(|h| h.remote.contains_key(path)))
+            self.account.uncounted_now(&|path| self.exchange.is_listed(path))
         };
         self.exchange.counted_at = Some(self.account.head().0);
         if let Some(changed) = self.account.leave_uncounted(uncounted)? {
@@ -2096,21 +2102,54 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
+    /// Whether this session hands in every signed record a home at `endpoint` lacks: a key of the library's, a member whose
+    /// terms say so, and any in a library from before 1.0.
+    fn hands_in_all(&self, endpoint: &str) -> bool {
+        let auth = self.account.record_authority();
+        let Identity::Member(me) = self.account.identity() else {
+            return true;
+        };
+        !auth.state().is_v1() || auth.member(me).is_some_and(|m| m.terms.allows(endpoint, HOME_WRITE))
+    }
+
+    /// Whether this record stays here until the person picks it: its writer is out, its end didn't keep it, and no home
+    /// has it. It is what an earlier key of this device never sent, or came from someone else by a shared folder. This
+    /// holds whatever the clocks say.
+    fn waits_for_its_person(&self, endpoint: &str, path: &str, bytes: &[u8]) -> bool {
+        !self.hands_in_all(endpoint)
+            && self.account.left_by_one_out(path, bytes)
+            && !self.exchange.is_listed(path)
+            && !self.exchange.picked.contains(path)
+    }
+
+    /// Those of them without which something this device wrote has no effect at a home.
+    pub(super) fn hold_back(&self) -> BTreeSet<String> {
+        let homes = self.exchange_homes();
+        if homes.is_empty() || homes.iter().flat_map(|home| &home.endpoints).any(|at| self.hands_in_all(at)) {
+            return BTreeSet::new();
+        }
+        let may_go = |path: &str| self.exchange.is_listed(path) || self.exchange.picked.contains(path);
+        self.account.rests_on(&self.account.left_behind_by_others(&may_go))
+    }
+
+    /// The person picked the change `id`, and it is written again.
+    pub(super) fn note_picked(&mut self, id: &str) {
+        let left = self.account.left_behind_by_others(&|_| false);
+        let picked = left.into_values().flat_map(BTreeMap::into_values).filter(|path| id_of(path).as_deref() == Some(id));
+        self.exchange.picked.extend(picked);
+    }
+
     /// Take the records that others signed out of `lacking`, the paths that a home of a 1.0 library lacks, where this
     /// device needn't hand them in: their writers do that, or never do. What a device wrote and never sent under a key
     /// that is out waits for its person.
     fn by_others(&self, endpoint: &str, lacking: &mut Vec<String>) -> BTreeMap<String, AtHome> {
-        let auth = self.account.record_authority();
         let mut out: BTreeMap<String, AtHome> = BTreeMap::new();
-        let Identity::Member(me) = self.account.identity() else {
-            return out;
-        };
-        let carries = |m: &crate::v05::history::MemberRecord| m.terms.allows(endpoint, HOME_WRITE);
-        if !auth.state().is_v1() || auth.member(me).is_some_and(carries) {
+        if self.hands_in_all(endpoint) {
             return out;
         }
+        let me = self.account.identity().id();
         lacking.retain(|path| match clock_key(path) {
-            Some((ns, key)) if key.1 != *me => {
+            Some((ns, key)) if key.1 != me => {
                 out.entry(ns).or_default().lacks.insert(key);
                 false
             }
@@ -2131,6 +2170,13 @@ impl<S: RecordSource> Engine<S> {
                 section.stays.insert(key);
             }
         }
+        // Of these none goes, so what lies within the bound without them has to do.
+        for (ns, left) in self.account.left_behind_by_others(&|path| self.exchange.is_listed(path) || self.exchange.picked.contains(path)) {
+            if let Some(section) = sections.get_mut(&ns) {
+                section.lacks.retain(|key| !left.contains_key(key));
+                section.stays.extend(left.into_keys());
+            }
+        }
         let h = &self.exchange.homes[home];
         let here = |path: &String| self.ix.have.contains_key(path) || self.ix.listing.contains(path);
         // What was read and not kept has no clock that counts, and neither has what a stranger signed.
@@ -2149,7 +2195,7 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// The records in `sections` that this device hands in although others signed them: the fewest that its own there are
-    /// measured from. Never one whose clock doesn't count here ([`Self::settle_uncounted`]).
+    /// measured from.
     fn built_on(&self, sections: &BTreeMap<String, AtHome>) -> Vec<(String, ClockKey)> {
         let me = self.account.identity().id();
         let keys = |(ns, section): (&String, &AtHome)| {

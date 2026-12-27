@@ -121,8 +121,16 @@ fn at_the_other_home(name: &str, access: &str, out: bool) {
 
 /// `gone` wrote `early`, which reached one device and no home. That device, a member like any other, wrote `later`
 /// on it. Once `gone` is out, or may only read, no one but that device has both.
+/// It hands in the record of someone who is still let in, and not that of one whose removal kept nothing of it: that stays
+/// on the device, and what was written above it has no effect until the clocks there catch up.
 #[test]
 fn a_member_hands_in_what_its_own_records_build_on() {
+    for removed in [false, true] {
+        hands_in(removed);
+    }
+}
+
+fn hands_in(removed: bool) {
     if prerequisites().is_none() {
         return;
     }
@@ -134,7 +142,7 @@ fn a_member_hands_in_what_its_own_records_build_on() {
         admit(&mut f, id, "Device", "device", terms_for(&[(NS, access)]), terms_for(&[(NS, access)]));
     }
     let account = f.account.id().as_str().to_owned();
-    let scratch = Scratch::new("member-carries");
+    let scratch = Scratch::new(if removed { "member-carries-out" } else { "member-carries" });
     let start = f.account.now_ms();
     let home = Relay::start(&key, &account, BASE_A, scratch.path(), start, &[]);
     first_upload(&home, &f, start + SEC);
@@ -149,7 +157,9 @@ fn a_member_hands_in_what_its_own_records_build_on() {
     let mut writer = member_engine(&f, &f.host, &src, &phone, at + 2 * SEC);
     let judged = writer.record_verdict(&later.0).unwrap();
     f.account.advance(at + 2 * SEC).unwrap();
-    act(&mut f, "device.remove", json!({"key": gone}));
+    if removed {
+        act(&mut f, "device.remove", json!({"key": gone}));
+    }
     let owners = MemSource::new();
     owners.store_account(&f.account);
     let mut owner = controller_engine(&f, &f.host, &owners, &f.d.clone(), at + 3 * SEC);
@@ -172,7 +182,7 @@ fn a_member_hands_in_what_its_own_records_build_on() {
     src.store_account(&f.account);
     writer.advance(at + 5 * SEC).unwrap();
     writer.refresh(src.listing()).unwrap();
-    assert!(writer.record_verdict(&early.0).unwrap().starts_with("held"), "nothing of it was kept");
+    assert_eq!(writer.record_verdict(&early.0).unwrap().starts_with("held"), removed, "nothing of it was kept");
     let saved = writer.save([3; 32]).unwrap();
     drop(writer);
     assert!(src.get(&early.0).is_some());
@@ -189,8 +199,13 @@ fn a_member_hands_in_what_its_own_records_build_on() {
     let mut reader = member_engine(&f, &f.host, &own, &laptop, at + 8 * SEC);
     let faults = relay_pass(&mut reader, &own, &key.id, &mut RealRelay::new(&home), &f.host, at + 9 * SEC);
     assert!(faults.is_empty(), "{faults:?}");
+    assert!(own.get(&later.0).is_some());
+    assert_eq!(own.get(&early.0).is_some(), !removed);
+    if removed {
+        assert_eq!(reader.record_verdict(&later.0).unwrap(), "refused:clockJump");
+        return;
+    }
     for (path, _) in [&early, &later] {
-        assert!(own.get(path).is_some(), "{path} isn't at the home");
         assert_eq!(reader.record_verdict(path).unwrap(), writer.record_verdict(path).unwrap());
     }
 }
@@ -328,13 +343,16 @@ fn a_home_takes_only_so_many_records_without_effect_a_day() {
     appoint_homes(&mut f, &[(&key, BASE_A)]);
     let [one, two, phone, desk, helper] = [31, 32, 33, 34, 35].map(|n| f.host.identity(n));
     for (id, access) in [(&one, "write"), (&two, "write"), (&phone, "write"), (&desk, "write"), (&helper, "propose")] {
-        admit(&mut f, id, "Device", "device", terms_for(&[(NS, access)]), terms_for(&[(NS, access)]));
+        let mut terms = terms_for(&[(NS, access)]);
+        if *id == phone {
+            terms["services"] = json!([{"audience": BASE_A, "purposes": ["colophon.home.write"]}]);
+        }
+        admit(&mut f, id, "Device", "device", terms.clone(), terms);
     }
     let scratch = Scratch::new("a-day");
     let start = f.account.now_ms();
     let at = start + 60 * SEC;
     let of = |f: &Fixture, by: &str, clocks: [u64; 4]| clocks.map(|n| record(f, by, "write", n, at));
-    // The phone's own records rest on every one of those by the two that are out.
     let (ones, twos) = (of(&f, &one, [1_000, 2_000, 3_000, 4_000]), of(&f, &two, [5_000, 6_000, 7_000, 8_000]));
     let (own, desks, helpers) = (of(&f, &phone, [9_000, 9_001, 9_002, 9_003]), of(&f, &desk, [400, 401, 402, 403]), of(&f, &helper, [500, 501, 502, 503]));
     f.account.advance(at).unwrap();
@@ -358,7 +376,7 @@ fn a_home_takes_only_so_many_records_without_effect_a_day() {
         assert_eq!(sent(&home, &f, &phone, record, at + 3 * SEC), (201, Value::Null));
     }
 
-    // A device with more than the home takes sends all the rest, and doesn't ask again before the day is over.
+    // The phone's terms let it hand in all it holds, also by the two that are out. One with more than the home takes sends all the rest, and doesn't ask again before the day is over.
     let src = MemSource::new();
     src.store_account(&f.account);
     for (path, bytes) in ones.iter().chain(&twos).chain(&own) {
