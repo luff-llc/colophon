@@ -93,7 +93,7 @@ impl Session {
             );
         }
         let signature = SignatureResult {
-            signature: self.sign_raw(&evidence.statement_bytes()),
+            signature: self.sign_raw(&evidence.statement_bytes())?,
             assertion: None,
         };
         // Where owners decide together, this key's signature starts the change and another

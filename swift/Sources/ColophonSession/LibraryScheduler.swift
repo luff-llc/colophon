@@ -84,7 +84,13 @@ public actor LibraryScheduler {
     private var spent: [(at: ContinuousClock.Instant, cpu: Duration)] = []
     private var recheck: Task<Void, Never>?
 
-    public init() {}
+    /// The CPU time a rolling minute allows in any mode, instead of the mode's own (`LibraryMode.budget`).
+    private let allowance: Duration?
+
+    public init() { allowance = nil }
+    /// For a test of what jobs do, not of what they may use: a run is charged with what the whole process used while it ran,
+    /// and other tests run beside it.
+    package init(allowance: Duration) { self.allowance = allowance }
 
     // MARK: Jobs
 
@@ -251,7 +257,7 @@ public actor LibraryScheduler {
 
     private var overBudget: Bool {
         trimSpent()
-        return spent.reduce(Duration.zero) { $0 + $1.cpu } > mode.budget
+        return spent.reduce(Duration.zero) { $0 + $1.cpu } > (allowance ?? mode.budget)
     }
 
     private func trimSpent() {

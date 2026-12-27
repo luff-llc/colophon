@@ -1,0 +1,20 @@
+{
+  "id": "colophon-follow",
+  "name": "Colophon: follow along",
+  "description": "Tells your agent, in your own chats with it, what you are doing in your library right now",
+  "contracts": { "conversationAccess": ["read"] },
+  "activation": { "onStartup": true },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": { "type": "string", "description": "The colophon program (default: colophon)" },
+      "dir": { "type": "string", "description": "The folder of the key that follows along (default: the only one there is)" },
+      "sessions": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Session keys that are told besides the agent's main session and its dashboard chats. Everyone in them can learn what you are doing"
+      }
+    }
+  }
+}

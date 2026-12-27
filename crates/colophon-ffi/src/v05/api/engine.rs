@@ -1613,7 +1613,7 @@ impl AccountEngine {
     }
     /// The tools this session can call (JSON array).
     pub fn tools_json(&self) -> Result<String, AccountError> {
-        self.acct(|a| write_json!(a.tools()))
+        self.acct(|a| write_json!(colophon_saved::host::with_tools(a.tools())))
     }
     /// The slots of the current vault.
     pub fn slots(&self) -> Result<Vec<SlotInfo>, AccountError> {
@@ -1985,6 +1985,12 @@ impl AccountEngine {
     pub fn law_show_json(&self) -> Result<String, AccountError> {
         self.run_early(|e| law_view(e.account().law_show()))
     }
+    /// This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
+    /// or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+    /// what the key was given since the entry was last written is added to it.
+    pub fn law_app_json(&self, nonce: String) -> Result<Option<String>, AccountError> {
+        self.run_early(|e| Ok(e.account().law_app(&nonce)?.map(|v| v.to_string())))
+    }
     /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
     pub fn law_graph_json(&self) -> Result<String, AccountError> {
         self.run(|e| law_view(e.account().law_graph()))
@@ -2068,6 +2074,10 @@ impl AccountEngine {
         args_json: String,
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
+        // A saved article's text and a search through it need its blobs, not the fold alone.
+        if colophon_saved::host::answers(&namespace, &name, &a) {
+            return self.run(|e| outcome_json!(colophon_saved::host::answer(e, &name, &a)?));
+        }
         self.run(|e| outcome_json!(e.query(&namespace, &name, a)?))
     }
     /// [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
@@ -2079,6 +2089,9 @@ impl AccountEngine {
         args_json: String,
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
+        if colophon_saved::host::answers(&namespace, &name, &a) {
+            return self.query_json(namespace, name, args_json);
+        }
         // From the saved reader without the engine's lock: never behind a load or an exchange.
         let reader = self.saved.lock().ok().and_then(|g| g.clone());
         if let Some(r) = reader {

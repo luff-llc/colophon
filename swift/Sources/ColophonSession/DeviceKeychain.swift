@@ -483,7 +483,32 @@ public struct DeviceKeychain: Sendable {
         try writeNote(new, replacing: old)
     }
 
+    private var followAlongItem: KeychainItem { KeychainItem(service: Self.service, account: "followAlong", accessGroup: accessGroup) }
+
+    /// Whether the person lets agents follow along with what they do on this device, in every app of the group. Off until
+    /// they turn it on. The item names the library it was turned on for, whose agents they are: in another one it is off,
+    /// also when the item could not be removed as the device left (`forget`). `library`: the one an app has open, which can
+    /// still be an earlier one; nil is the one this device is in.
+    func followsAlong(in library: String? = nil) throws -> Bool {
+        guard let kept = try items.read(followAlongItem), let library = try library ?? account()?.account else { return false }
+        return kept.withUnsafeBytes { Data($0) } == Data(library.utf8)
+    }
+
+    func setFollowsAlong(_ on: Bool, in library: String? = nil) throws {
+        guard on else { return try items.remove(followAlongItem) }
+        guard let library = try library ?? account()?.account else { throw SessionError.notReady }
+        guard try !followsAlong(in: library) else { return }
+        // What is there was turned on for another library.
+        try items.remove(followAlongItem)
+        let status = items.add(followAlongItem, secret: SecretBytes(copying: Data(library.utf8)), tag: nil)
+        // Another app here turned it on in the same moment.
+        if status == errSecDuplicateItem, try followsAlong(in: library) { return }
+        guard status == errSecSuccess else { throw StorageError.unavailable("Keychain: \(status)") }
+    }
+
     public func forget() throws {
+        // The keys go even when the switch can't be removed; that is reported once they are gone.
+        let switched = Result { try items.remove(followAlongItem) }
         try items.remove(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service, account: KeychainKeys.publicAccount("owner"), accessGroup: accessGroup))
@@ -494,6 +519,7 @@ public struct DeviceKeychain: Sendable {
         try secrets.removeAll()
         try clearAccount()
         try items.remove(KeychainItem(service: Self.service + ".authority", account: nil, accessGroup: accessGroup))
+        try switched.get()
     }
 }
 

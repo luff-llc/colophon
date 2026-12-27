@@ -52,6 +52,35 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
     }
 }
 
+/// A keychain where one item can't be read, isn't there any more or can't be removed, from the moment a test says so.
+final class FaultyKeychainItems: KeychainItemStore, @unchecked Sendable {
+    enum Fault { case unreadable, gone, unremovable }
+    private let inner = MemoryKeychainItems()
+    private let lock = NSLock()
+    private var fault: (account: String, kind: Fault)?
+
+    func fail(_ account: String, _ kind: Fault) { lock.withLock { fault = (account, kind) } }
+    private func fault(of item: KeychainItem) -> Fault? { lock.withLock { fault?.account == item.account ? fault?.kind : nil } }
+
+    func read(_ item: KeychainItem) throws -> SecretBytes? {
+        switch fault(of: item) {
+        case .unreadable: throw StorageError.unavailable("Keychain: \(errSecInteractionNotAllowed)")
+        case .gone: return nil
+        default: return try inner.read(item)
+        }
+    }
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus { inner.add(item, secret: secret, tag: tag) }
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
+        inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
+    }
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws { try inner.replace(item, with: secret) }
+    func remove(_ item: KeychainItem) throws {
+        if case .unremovable = fault(of: item) { throw StorageError.unavailable("Keychain: \(errSecInteractionNotAllowed)") }
+        try inner.remove(item)
+    }
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
+}
+
 @MainActor struct DeviceMembershipTests {
     #if DEBUG || targetEnvironment(simulator)
     @Test(.timeLimit(.minutes(10))) func appsShareOneDeviceGrantAndAnotherDeviceCanJoin() async throws {
@@ -195,6 +224,26 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
         #expect(key.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: signature), for: body))
         try keychain.forget()
         #expect(items.isEmpty)
+    }
+
+    /// The switch belongs to the library it was turned on for: one that could not be removed as the device left is off in
+    /// the next library.
+    @Test func aFollowAlongSwitchLeftBehindIsOffInAnotherLibrary() throws {
+        let items = FaultyKeychainItems()
+        let keychain = DeviceKeychain(accessGroup: "test.follow", backend: .software, items: items)
+        #expect(throws: SessionError.notReady) { try keychain.setFollowsAlong(true) }
+        try keychain.setAccount(DeviceAccount(account: "one", home: nil, homeLabel: ""))
+        try keychain.setFollowsAlong(true)
+        #expect(try keychain.followsAlong())
+        items.fail("followAlong", .unremovable)
+        #expect(throws: (any Error).self) { try keychain.forget() }
+        items.fail("none", .gone)
+        #expect(try keychain.account() == nil)
+        #expect(try !keychain.followsAlong())
+        try keychain.setAccount(DeviceAccount(account: "two", home: nil, homeLabel: ""))
+        #expect(try !keychain.followsAlong())
+        try keychain.setFollowsAlong(true)
+        #expect(try keychain.followsAlong())
     }
 
     private static func item(_ account: String, _ group: String) -> KeychainItem {

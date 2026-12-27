@@ -19,6 +19,8 @@
 mod relay_support;
 use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
 use colophon_cli::touch::{Kind, Touch};
@@ -607,7 +609,17 @@ fn two_owners_decide_together() {
     alone["veto"] = serde_json::json!({"key": first});
     std::fs::write(&draft, alone.to_string()).unwrap();
     let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
-    let shown = run(&two, p, &["cosign", &line(&half, "cosign"), "--dry-run"])["shows"]["rules"].to_string();
+    // A dry run doesn't sync, and says so where it needs to.
+    let look = ["cosign", &line(&half, "cosign"), "--dry-run"];
+    assert!(refused(&two, p, &look).contains("colophon sync"));
+    run(&two, p, &["sync"]);
+    let shown = run(&two, p, &look)["shows"]["rules"].to_string();
+    // Its preview checks the other owner's signature without signing: one that isn't theirs is refused.
+    let decode = |l: &str| -> Value { serde_json::from_slice(&URL_SAFE_NO_PAD.decode(l).unwrap()).unwrap() };
+    let mut forged = decode(&line(&half, "cosign"));
+    forged["signature"] = serde_json::json!(STANDARD.encode([7u8; 64]));
+    let forged = URL_SAFE_NO_PAD.encode(forged.to_string());
+    assert!(refused(&two, p, &["cosign", &forged, "--dry-run"]).contains("signature"));
     for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
         assert!(shown.contains(rule), "{shown}");
     }

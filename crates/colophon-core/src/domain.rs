@@ -128,6 +128,13 @@ pub trait DomainModule: Send + Sync {
         &[]
     }
 
+    /// The payload fields that hold a `ref` `{namespace, kind, id}` to a record of the same library, as paths. A record
+    /// named by the operation that made it (an item of an append kind) has another ID where a move brings it, and the
+    /// `ref` follows it there. One named by its own `id` keeps it.
+    fn record_references(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The slot for an operation whose payload qualifies for replaceable live state.
     fn live_slot(&self, _kind: &str, _payload: &Value) -> Option<String> {
         None
