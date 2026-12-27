@@ -2046,6 +2046,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func testCopyLawJson(expiresMs: UInt64) throws  -> String
     
     /**
+     * What to bring in after the records of the library `source`, in the form `bring_in_batches_json` has, so that the
+     * newest change stands wherever both libraries say something about one thing. Publish them the same way, and ask
+     * again until the answer is empty, eight times at most. A run that was cut short goes on this way.
+     */
+    func toSettleJson(source: String) throws  -> String
+    
+    /**
      * The tools this session can call (JSON array).
      */
     func toolsJson() throws  -> String
@@ -4316,6 +4323,21 @@ open func testCopyLawJson(expiresMs: UInt64)throws  -> String  {
     uniffi_colophon_ffi_fn_method_accountengine_test_copy_law_json(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(expiresMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What to bring in after the records of the library `source`, in the form `bring_in_batches_json` has, so that the
+     * newest change stands wherever both libraries say something about one thing. Publish them the same way, and ask
+     * again until the answer is empty, eight times at most. A run that was cut short goes on this way.
+     */
+open func toSettleJson(source: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_to_settle_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(source),uniffiCallStatus
     )
 })
 }
@@ -24665,6 +24687,33 @@ public func deviceJourneyStep(inputJson: String)throws  -> String  {
 })
 }
 /**
+ * The libraries on this device that belong together: `{sightings: [{library, name?, apps, device, items?, changedMs?,
+ * format, standing, combinedInto?}], decided?: [{earlier, kept, choice}]}` in, `[{earlier, kept, because}]` out, the
+ * library to keep already chosen. Empty when nobody needs to be asked.
+ */
+public func deviceLibrariesFound(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_libraries_found(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * The one screen that asks about a pair, with every word: `{earlier: {name, holds?}, kept: {name, holds?}, because,
+ * apps, plan, needsCatalog, importRequest?, decisions, keys, nowMs, when?}` in (`plan` as `bring_in_plan_json` gave
+ * it, the rest as `device_journey_step` takes it), `{step, form, title, line, primary, secondary, rules, details,
+ * separate, toPick}` out.
+ */
+public func deviceMergeOffer(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_merge_offer(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
  * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
  * `{kind, id, fields}` out.
  */
@@ -25461,6 +25510,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_device_journey_step() != 6492) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_device_libraries_found() != 33359) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_merge_offer() != 36830) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 19408) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -26080,6 +26135,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json() != 8309) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_to_settle_json() != 44132) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_tools_json() != 21819) {

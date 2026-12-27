@@ -103,7 +103,7 @@ pub(crate) fn settle(state: &SavedState, (object, component): &Place, words: &[W
                         && !matches!(strv(&item.value, "consumption"), "doneEnough" | "completed" | "abandoned")
                 })
             };
-            for id in word.other.iter().flat_map(|other| arr(other)) {
+            for id in word.other.iter().flat_map(arr) {
                 if !queue.contains(id) && goes_on(id) {
                     queue.push(id.clone());
                 }

@@ -829,6 +829,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_journey_step(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_libraries_found(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_merge_offer(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_pair_write(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_reason_info(
@@ -1242,6 +1246,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_test_copy_expiry_ms(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_to_settle_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_tools_json(
     ): Int
@@ -1998,6 +2004,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_test_copy_law_json(`ptr`: Long,`expiresMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_to_settle_json(`ptr`: Long,`source`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_tools_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(`ptr`: Long,`answers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2454,6 +2462,10 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_journey_step(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_libraries_found(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_merge_offer(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_pair_write(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_reason_info(`reasonJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2705,6 +2717,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_journey_step() and 0xFFFF) != 6492) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_libraries_found() and 0xFFFF) != 33359) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_merge_offer() and 0xFFFF) != 36830) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_pair_write() and 0xFFFF) != 19408) {
@@ -3326,6 +3344,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json() and 0xFFFF) != 8309) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_to_settle_json() and 0xFFFF) != 44132) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_tools_json() and 0xFFFF) != 21819) {
@@ -6315,6 +6336,13 @@ public interface AccountEngineInterface {
     fun `testCopyLawJson`(`expiresMs`: kotlin.ULong): kotlin.String
     
     /**
+     * What to bring in after the records of the library `source`, in the form `bring_in_batches_json` has, so that the
+     * newest change stands wherever both libraries say something about one thing. Publish them the same way, and ask
+     * again until the answer is empty, eight times at most. A run that was cut short goes on this way.
+     */
+    fun `toSettleJson`(`source`: kotlin.String): kotlin.String
+    
+    /**
      * The tools this session can call (JSON array).
      */
     fun `toolsJson`(): kotlin.String
@@ -9288,6 +9316,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterULong.lower(`expiresMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What to bring in after the records of the library `source`, in the form `bring_in_batches_json` has, so that the
+     * newest change stands wherever both libraries say something about one thing. Publish them the same way, and ask
+     * again until the answer is empty, eight times at most. A run that was cut short goes on this way.
+     */
+    @Throws(AccountException::class)override fun `toSettleJson`(`source`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_to_settle_json(
+        it,
+        
+        FfiConverterString.lower(`source`),_status)
 }
     }
     )
@@ -29140,6 +29188,41 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
             return FfiConverterString.lift(
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_func_device_journey_step(
+    
+        
+        FfiConverterString.lower(`inputJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The libraries on this device that belong together: `{sightings: [{library, name?, apps, device, items?, changedMs?,
+         * format, standing, combinedInto?}], decided?: [{earlier, kept, choice}]}` in, `[{earlier, kept, because}]` out, the
+         * library to keep already chosen. Empty when nobody needs to be asked.
+         */
+    @Throws(AccountException::class) fun `deviceLibrariesFound`(`inputJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_libraries_found(
+    
+        
+        FfiConverterString.lower(`inputJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The one screen that asks about a pair, with every word: `{earlier: {name, holds?}, kept: {name, holds?}, because,
+         * apps, plan, needsCatalog, importRequest?, decisions, keys, nowMs, when?}` in (`plan` as `bring_in_plan_json` gave
+         * it, the rest as `device_journey_step` takes it), `{step, form, title, line, primary, secondary, rules, details,
+         * separate, toPick}` out.
+         */
+    @Throws(AccountException::class) fun `deviceMergeOffer`(`inputJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_merge_offer(
     
         
         FfiConverterString.lower(`inputJson`),_status)

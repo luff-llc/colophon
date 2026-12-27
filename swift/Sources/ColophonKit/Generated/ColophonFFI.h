@@ -1197,6 +1197,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_test_copy_expiry_ms(uint6
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_test_copy_law_json(uint64_t ptr, uint64_t expires_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_TO_SETTLE_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_TO_SETTLE_JSON
+RustBuffer uniffi_colophon_ffi_fn_method_accountengine_to_settle_json(uint64_t ptr, RustBuffer source, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_TOOLS_JSON
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_TOOLS_JSON
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_tools_json(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -2339,6 +2344,16 @@ RustBuffer uniffi_colophon_ffi_fn_func_device_home_refusal(RustBuffer code, Rust
 RustBuffer uniffi_colophon_ffi_fn_func_device_journey_step(RustBuffer input_json, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_LIBRARIES_FOUND
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_LIBRARIES_FOUND
+RustBuffer uniffi_colophon_ffi_fn_func_device_libraries_found(RustBuffer input_json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_MERGE_OFFER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_MERGE_OFFER
+RustBuffer uniffi_colophon_ffi_fn_func_device_merge_offer(RustBuffer input_json, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_PAIR_WRITE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_DEVICE_PAIR_WRITE
 RustBuffer uniffi_colophon_ffi_fn_func_device_pair_write(RustBuffer input_json, RustCallStatus *_Nonnull out_status
@@ -2923,6 +2938,18 @@ uint16_t uniffi_colophon_ffi_checksum_func_device_home_refusal(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_JOURNEY_STEP
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_JOURNEY_STEP
 uint16_t uniffi_colophon_ffi_checksum_func_device_journey_step(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_LIBRARIES_FOUND
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_LIBRARIES_FOUND
+uint16_t uniffi_colophon_ffi_checksum_func_device_libraries_found(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_MERGE_OFFER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_DEVICE_MERGE_OFFER
+uint16_t uniffi_colophon_ffi_checksum_func_device_merge_offer(void
     
 );
 #endif
@@ -4165,6 +4192,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_test_copy_expiry_ms(v
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_TEST_COPY_LAW_JSON
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_TEST_COPY_LAW_JSON
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_test_copy_law_json(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_TO_SETTLE_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_TO_SETTLE_JSON
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_to_settle_json(void
     
 );
 #endif

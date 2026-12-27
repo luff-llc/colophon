@@ -82,7 +82,7 @@ fn whose(write: &LibraryWrite) -> (Option<&str>, Option<i64>) {
 impl Account {
     fn says(&self, ns: &str, change: &Change<'_>, side: &Side) -> Option<Says> {
         match self.d.auth.kinds(ns) {
-            Some(kinds) => says(&kinds, change),
+            Some(kinds) => says(kinds, change),
             None => self.modules().module(ns)?.says(change, side),
         }
     }

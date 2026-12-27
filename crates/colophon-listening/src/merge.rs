@@ -141,7 +141,7 @@ pub(crate) fn settle(state: &PodcastsState, (object, component): &Place, words: 
         }
         "queue" => {
             let mut queue = items(&word.newest).to_vec();
-            for id in word.other.iter().flat_map(|other| items(other)) {
+            for id in word.other.iter().flat_map(items) {
                 if !queue.contains(id) && !done(id.as_str().and_then(|id| state.episodes.get(id))) {
                     queue.push(id.clone());
                 }

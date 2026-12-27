@@ -150,7 +150,7 @@ class LibraryJourneyTest {
         assertEquals(MergeOffer.Form.QUIET, flow.mergeOffer(NamedLibrary("Mine"), NamedLibrary("Home"))?.form)
         val offer = flow.mergeOffer(NamedLibrary("Mine", holds = "1 notebook"), NamedLibrary("Home"), asked = true)!!
         assertEquals("Combine", offer.primary, "$offer")
-        assertEquals("Mine has 1 notebook. ", offer.line.take(21), "$offer")
+        assertTrue(offer.line.startsWith("Mine has 1 notebook."), "$offer")
         flow.bringIn()
         val due = assertIs<LibraryJourney.Step.Waiting>(flow.journey.value?.step, "${flow.journey.value}").wait.dueMs
         write(open(flow), "b")
