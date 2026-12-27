@@ -5,6 +5,7 @@
 mod support;
 use colophon_core::v05::account::{Identity, Unsent, UnsentChanges};
 use colophon_core::v05::encoding::canonical;
+use colophon_core::v05::engine::exchange::only::SendState;
 use colophon_core::v05::engine::{Engine, EngineOptions, Written};
 use colophon_core::v05::write::format_date;
 use colophon_core::v05::records::{HeldRecord, Level, OperationHeader};
@@ -457,7 +458,12 @@ fn what_an_old_key_never_sent_moves_no_clock() {
 
     e.advance(NOW + 6_000).unwrap();
     let mine = made(&engine_write(&mut e, &mut w.host, &src, "work", "log", json!({"text": "new"})));
+    // Sent alone, it says of no record of the old key that it can't go without it.
+    let home = w.s.home.clone();
+    e.exchange_only(&home, std::slice::from_ref(&mine)).unwrap();
     w.sync(&mut e, &src, NOW + 6_000);
+    assert_eq!(e.exchange_only_sent(&home)[0].state, SendState::Sent, "{:?}", e.exchange_only_sent(&home));
+    e.exchange_everything(&home).unwrap();
     assert_eq!(w.sent_by(&old), before, "nor does what this device writes");
     // One above what the home had: from there the other's is within the bound, for everyone.
     assert!(w.s.sim.files.keys().any(|p| p.contains(&mine) && clock(p) == top + 1));

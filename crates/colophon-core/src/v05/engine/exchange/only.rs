@@ -358,10 +358,9 @@ impl<S: RecordSource> Engine<S> {
                 None => {}
             }
         }
-        for path in self.built_on(home, endpoint, sections, &stays) {
-            if let Some((ns, (_, _, id))) = clock_key(&path) {
-                out.entry(ns).or_default().push(id);
-            }
+        self.note_at_home(home, endpoint, &mut sections, &stays);
+        for (ns, (_, _, id)) in self.built_on(&sections) {
+            out.entry(ns).or_default().push(id);
         }
         out
     }
