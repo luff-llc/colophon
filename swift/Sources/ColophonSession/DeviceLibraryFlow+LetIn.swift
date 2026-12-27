@@ -443,9 +443,8 @@ extension DeviceLibraryFlow {
             waitingRequests.removeAll { $0.id == asking.id }
             var sent = true
             if session.hasConfiguredHomes {
-                await session.syncNow()
                 // The other device reads its admission from the home: until the change is there, it keeps waiting.
-                sent = !isOffline && session.homeFaults.isEmpty
+                sent = await session.sync() == .synced
             }
             if !answered.servicesLeftOut.isEmpty || answered.asksForMore {
                 notice = LibraryNotice(kind: .letInWithLess(name: asking.name, sent: sent))
