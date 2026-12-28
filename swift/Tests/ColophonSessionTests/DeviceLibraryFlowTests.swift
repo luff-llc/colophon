@@ -372,6 +372,27 @@ import ColophonHosts
         #expect(asked.questions.last?.title == "Let This iPhone Change Your Notes?")
     }
 
+    /// The app can lock its library while the question is on screen: the yes then changes nothing, and it can be asked again.
+    @Test func aYesAfterTheLibraryWasLockedChangesNothing() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Locked")
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let book = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one", "title": "Emma", "creator": "Jane Austen"])
+        flow.asksPerson = { _ in
+            await session.lock()
+            return true
+        }
+        #expect(await flow.add(book, askingPerson: true) == .unavailable)
+        await flow.adding?.value
+        #expect(flow.addingSession == nil)
+        await session.unlock()
+        #expect(await flow.add(book) == .needsAccess(canAllow: true))
+    }
+
     /// `.failed` means the person agreed or needn't be asked: what goes wrong before that is `.unavailable`, and a question
     /// that can't be shown is no answer.
     @Test func aFailureBeforeThePersonIsAskedIsNotAFailedAdd() async throws {

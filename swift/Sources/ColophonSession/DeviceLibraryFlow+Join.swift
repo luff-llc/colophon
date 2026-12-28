@@ -271,6 +271,7 @@ extension DeviceLibraryFlow {
             else { throw SessionError.destinationChanged }
             await dropApproval(in: session)
             await session.lock()
+            await addingSession?.lock()
             do { try app.keychain.deselect(selected) } catch { await session.unlock(); throw error }
             self.session = nil
             pendingApproval = nil

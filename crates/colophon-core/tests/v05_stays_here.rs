@@ -285,6 +285,72 @@ fn a_list_never_asks_for_what_an_old_key_left() {
     assert_eq!((from(&sim, &old), from(&sim, &new)), (vec![], vec![mine]));
 }
 
+/// However much an old key left, a device that was removed and let in again writes without waiting: a change is measured from
+/// records that have effect. One does wait where it was written on top of the old key's: without a home, where another
+/// member had written far above the rest, or while both keys were let in and it wasn't sent before the old one was
+/// removed. The notices tell of those.
+#[test]
+fn a_device_let_in_again_waits_for_nothing_it_left() {
+    for (both, planted) in [(false, false), (false, true), (true, false)] {
+        let mut f = create(&["notes"]);
+        let [old, new, other, reader] = [31, 32, 33, 34].map(|seed| f.host.identity(seed));
+        let let_in = |f: &mut Fixture, id: &String| {
+            admit(f, id, "Device", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+        };
+        for id in [&old, &other, &reader] {
+            let_in(&mut f, id);
+        }
+        let src = MemSource::new();
+        for clock in [900, 1_800, 2_700] {
+            let (path, bytes) = far(&f, &old, clock);
+            src.put(&path, bytes);
+        }
+        if planted {
+            let (path, bytes) = far(&f, &other, 3_700);
+            src.put(&path, bytes);
+        }
+        if both {
+            let_in(&mut f, &new);
+        }
+        src.store_account(&f.account);
+        let mut mine = Vec::new();
+        if both {
+            mine.push(Device::open(&f, &src, &new, NOW).write(&mut f, "while both were in"));
+        }
+        let owner = f.d.clone();
+        let removal = f.account.begin_end_member(&old, std::slice::from_ref(&owner)).unwrap();
+        run(&mut f.account, &f.host, removal);
+        if !both {
+            let_in(&mut f, &new);
+        }
+        src.store_account(&f.account);
+        let mut device = Device::open(&f, &src, &new, NOW + 1_000);
+        mine.push(device.write(&mut f, "before the home"));
+        let home = appoint_home_with(&mut f, 71);
+        src.store_account(&f.account);
+        let mut sim = SimHome::of_account(&f.account, &home, "https://home.example", NOW);
+        device.sync(&f, &home, &mut sim, NOW + 3_000);
+        let next = device.write(&mut f, "next");
+        device.sync(&f, &home, &mut sim, NOW + 4_000);
+        assert_eq!(from(&sim, &old), [""; 0], "{both} {planted}");
+        let own = MemSource::new();
+        own.store_account(&f.account);
+        let mut reader = Device::open(&f, &own, &reader, NOW + 5_000);
+        reader.sync(&f, &home, &mut sim, NOW + 5_000);
+
+        let waits = both || planted;
+        for e in [&device.e, &reader.e] {
+            for path in &mine {
+                let verdict = if waits { "refused:clockJump" } else { "admitted" };
+                assert_eq!(e.record_verdict(path).unwrap(), verdict, "{both} {planted}: {path}");
+            }
+            assert_eq!(e.record_verdict(&next).unwrap(), "admitted", "{both} {planted}");
+        }
+        let told: Vec<u64> = device.e.notices(0, &BTreeSet::new(), &[]).held_back.iter().map(|held| held.changes).collect();
+        assert_eq!(told, if waits { vec![mine.len() as u64] } else { vec![] }, "{both} {planted}");
+    }
+}
+
 /// How a device reads what another engine wrote.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Reads {
