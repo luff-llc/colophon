@@ -43,9 +43,9 @@ pub fn start_on(dir: &Path, port: u16) -> Relay {
     launch(dir, ORIGIN, None, port, None)
 }
 
-/// Two test homes can forward to each other over their dynamically assigned loopback ports.
-pub fn start_peering(dir: &Path, origin: &str, clock: &Path, routes: &Path) -> Relay {
-    launch(dir, origin, Some(clock), 0, Some(routes))
+/// Use port zero to allocate a loopback port, then the same port to restart with the same routes.
+pub fn start_peering(dir: &Path, origin: &str, clock: &Path, routes: &Path, port: u16) -> Relay {
+    launch(dir, origin, Some(clock), port, Some(routes))
 }
 
 fn launch(

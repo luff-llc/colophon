@@ -6,19 +6,21 @@
 mod relay_support;
 
 use colophon_cli::error::CliResult;
-use colophon_cli::transport::{local_home, HttpRequest, Transport};
+use colophon_cli::transport::{home_result, local_home, HttpRequest, Transport};
 use colophon_cli::{args, commands};
 use colophon_core::v05::engine::exchange::{Method, Response};
 use relay_support::{env, start_peering, strs, ORIGIN, TOKEN};
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SECOND: &str = "https://second.example";
 const PODCASTS: &str = "listening.podcasts";
 
-struct Homes(Box<dyn Transport>, Box<dyn Transport>);
+struct Homes(Box<dyn Transport>, Box<dyn Transport>, Rc<Cell<bool>>);
 impl Transport for Homes {
     fn send(&mut self, request: &HttpRequest) -> Result<Response, String> {
         let target = if request.url.starts_with(SECOND) {
@@ -37,6 +39,12 @@ impl Transport for Homes {
                 std::thread::sleep(Duration::from_millis(100));
                 reply = target.send(request)?;
             }
+        }
+        if request.url.starts_with(SECOND)
+            && reply.status == 403
+            && home_result(&reply).as_deref() == Some("refused:revoked")
+        {
+            self.2.set(true);
         }
         Ok(reply)
     }
@@ -62,7 +70,7 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
         tmp.0.join("fresh"),
     );
     let clock = tmp.0.join("clock");
-    let now = std::cell::Cell::new(
+    let now = Cell::new(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -76,15 +84,17 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     };
     advance(0);
     let routes = tmp.0.join("routes.json");
-    let first = start_peering(&tmp.0.join("first"), ORIGIN, &clock, &routes);
-    let second = start_peering(&tmp.0.join("second"), SECOND, &clock, &routes);
+    let first = start_peering(&tmp.0.join("first"), ORIGIN, &clock, &routes, 0);
+    let mut second = start_peering(&tmp.0.join("second"), SECOND, &clock, &routes, 0);
     let first_port = first.port;
+    let revoked_at_second = Rc::new(Cell::new(false));
     let act = |dir: &Path, words: &[&str]| -> CliResult<Value> {
         advance(5_000);
         let mut e = env(dir, first_port);
         e.transport = Box::new(Homes(
             e.transport,
             local_home(SECOND, second.port.try_into().unwrap()),
+            revoked_at_second.clone(),
         ));
         let time = now.get();
         e.clock = Box::new(move || time);
@@ -104,6 +114,9 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     };
     let episode = |dir: &Path| {
         run(dir, &["read", PODCASTS, "episode", r#"{"id":"ep"}"#])["value"]["value"].clone()
+    };
+    let note = |dir: &Path| {
+        run(dir, &["read", PODCASTS, "note", r#"{"id":"moment"}"#])["value"]["value"].clone()
     };
 
     std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
@@ -132,6 +145,12 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     assert_eq!(saved[0]["note"], "Keep this moment");
     assert_eq!(saved[0]["place"], "12:34");
     assert_eq!(saved[0]["ref"]["anchor"]["seconds"], json!(754.0));
+    let original_note = note(&owner);
+    assert_eq!(original_note["note"]["seconds"], 754);
+    assert!(!original_note["note"]["revision"]
+        .as_str()
+        .unwrap()
+        .is_empty());
 
     let join = |dir: &Path, home: &str, label: &str, access: &str| {
         let asked = run(
@@ -159,6 +178,7 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     };
     let member = join(&player, original, "Player", "--write");
     assert_eq!(marks(&player), saved);
+    assert_eq!(note(&player), original_note);
     let posted = run(
         &player,
         &[
@@ -173,6 +193,18 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     assert_eq!(before["row"]["seconds"], json!(785.0));
     assert!(!before["heads"]["position"].is_null());
     run(&owner, &["revoke", &member]);
+    let removed_at = |dir: &Path| {
+        let members = run(dir, &["members"]);
+        let player = members["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["member"]["id"] == member)
+            .expect("removed player remains in the library history");
+        player["member"]["revokedAt"].clone()
+    };
+    let revocation = removed_at(&owner);
+    assert!(!revocation.is_null());
     let denied = act(
         &player,
         &[
@@ -225,11 +257,38 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     }
     drop(first);
 
+    // The original player never learned the replacement address. A second player joins
+    // there, goes offline and misses its own removal. Its next sync must reach that home.
+    let offline = tmp.0.join("offline");
+    let removed = join(&offline, &replacement, "Offline player", "--read");
+    assert_ne!(removed, member);
+    assert_eq!(note(&offline), original_note);
+    assert_eq!(
+        episode(&offline)["heads"]["position"],
+        before["heads"]["position"]
+    );
+    run(&owner, &["revoke", &removed]);
+
     // Only the owner approves the request. No member directory is copied to the new device.
     assert!(!fresh.exists());
     assert_ne!(join(&fresh, &replacement, "Reader", "--read"), member);
+    // The reader has only requested access. Restart before its first sync, with no further
+    // owner calls that could put missing records back on the replacement home.
+    second.child.kill().unwrap();
+    second.child.wait().unwrap();
+    let restarted = start_peering(&second.dir, SECOND, &clock, &routes, second.port);
+    assert_eq!(restarted.port, second.port);
+    revoked_at_second.set(false);
+    let denied = act(&offline, &["sync"]).unwrap_err();
+    assert_eq!(denied.reason(), "revoked");
+    assert!(
+        revoked_at_second.get(),
+        "the restarted home must refuse the sync"
+    );
     assert_eq!(marks(&fresh), saved);
+    assert_eq!(note(&fresh), original_note);
     let after = episode(&fresh);
     assert_eq!(after["row"]["seconds"], json!(785.0));
     assert_eq!(after["heads"]["position"], before["heads"]["position"]);
+    assert_eq!(removed_at(&fresh), revocation);
 }
