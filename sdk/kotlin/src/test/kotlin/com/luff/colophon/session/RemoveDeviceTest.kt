@@ -2,11 +2,16 @@ package com.luff.colophon.session
 
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountRequest
+import com.luff.colophon.Header
+import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.RequestSpec
 import com.luff.colophon.Signature
 import com.luff.colophon.accountFormatDate
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -53,12 +58,12 @@ class RemoveDeviceTest {
 
             // The person closes the passkey's prompt: nothing changed, and they hear why.
             test.closesPrompt = true
-            phone.flow.removeDevice(first.id)
+            phone.flow.removeDevice(first)
             test.closesPrompt = false
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.PasskeyCancelled, phone.flow.notice.value, "${phone.session.lastError}")
             assertTrue(!out(first.id) && page().becomeKey == BecomeKey.WithPasskey)
 
-            phone.flow.removeDevice(first.id)
+            phone.flow.removeDevice(first)
             assertTrue(out(first.id), "${phone.flow.notice.value} ${phone.session.lastError}")
             assertTrue(phone.session.libraryKeys.none { it.id == first.keyId }, "the lost phone's own key goes with it")
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, phone.flow.notice.value)
@@ -70,7 +75,7 @@ class RemoveDeviceTest {
             test.sync(phone)
             val second = page().devices.single { it.name.endsWith("Pad") }
             assertTrue(!said(second.id))
-            phone.flow.removeDevice(second.id)
+            phone.flow.removeDevice(second)
             assertTrue(out(second.id), "${phone.flow.notice.value} ${phone.session.lastError}")
             assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value)
         } finally { test.close() }
@@ -98,7 +103,7 @@ class RemoveDeviceTest {
             val lost = phone.page().devices.single { !it.isThisDevice }
             test.closesPrompt = true
             phone.online = false
-            phone.flow.removeDevice(lost.id)
+            phone.flow.removeDevice(lost)
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.HomeNotAnswering, phone.flow.notice.value)
             assertTrue(test.closesPrompt, "nobody was asked")
             assertTrue(!phone.isKey() && phone.page().devices.any { it.id == lost.id })
@@ -107,7 +112,7 @@ class RemoveDeviceTest {
 
             // The phone's key signs that it wants to be one right before the passkey's prompt.
             phone.signing = { phone.online = false }
-            phone.flow.removeDevice(lost.id)
+            phone.flow.removeDevice(lost)
             phone.signing = {}
             val both = LibraryFlowNotice.BecameKeyAnd(LibraryFlowNotice.HomeNotAnswering, lost.name)
             assertEquals<LibraryFlowNotice?>(both, phone.flow.notice.value, "${phone.session.lastError}")
@@ -119,9 +124,58 @@ class RemoveDeviceTest {
             phone.online = true
             test.sync(phone)
             assertTrue(!phone.page().devices.single { it.id == lost.id }.makesThisDeviceAKey)
-            phone.flow.removeDevice(lost.id)
+            phone.flow.removeDevice(lost)
             assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value, "${phone.session.lastError}")
             assertTrue(phone.page().devices.none { it.id == lost.id })
+        } finally { test.close() }
+    }
+
+    /** The app is stopped once the home has the phone's key: its next start says that it is one, and that the lost phone is still in. */
+    @Test(timeout = 300_000)
+    fun aPasskeyPhoneStoppedHalfWaySaysItAtItsNextStart() = runBlocking<Unit> {
+        val test = PhonesAtAHome("passkey-stopped")
+        try {
+            val phone = test.passkeyPhone()
+            val lost = phone.page().devices.single { !it.isThisDevice }
+            val step = launch(Dispatchers.IO, CoroutineStart.LAZY) { phone.flow.removeDevice(lost) }
+            phone.answered = { r, answer -> if (r.method == HttpMethod.POST && r.url.endsWith("/authority")) step.cancel(); answer }
+            step.join()
+            phone.answered = { _, answer -> answer }
+            phone.session.shutdown()
+            assertTrue(phone.flow.endingAccessFile.isFile, "noted before the prompt")
+            phone.launch().start()
+            test.sync(phone)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKeyAnd(LibraryFlowNotice.CouldNotFinish, lost.name), phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(phone.isKey() && phone.page().devices.any { it.id == lost.id })
+
+            // Said once.
+            phone.session.shutdown()
+            phone.launch().start()
+            test.sync(phone)
+            assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value)
+            assertTrue(!phone.flow.endingAccessFile.exists())
+        } finally { test.close() }
+    }
+
+    /** The person's yes counts for the row they saw, and a home that answers and refuses isn't called silent. */
+    @Test(timeout = 300_000)
+    fun aPasskeyPhoneAsksOnlyForWhatWasShown() = runBlocking<Unit> {
+        val test = PhonesAtAHome("passkey-shown")
+        try {
+            val phone = test.passkeyPhone(); val words = LibraryFlowWords("Taupe", "notes")
+            val lost = phone.page().devices.single { !it.isThisDevice }
+            test.closesPrompt = true
+            phone.flow.removeDevice(lost.copy(makesThisDeviceAKey = false))
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.AccessChanged, phone.flow.notice.value)
+            assertTrue(test.closesPrompt && !phone.isKey())
+            note(phone.session, "one")
+            phone.heard = { if (it.method != HttpMethod.GET) HttpAnswer(507u, listOf(Header("Content-Type", "application/json")), """{"result":"refused:overQuota"}""".toByteArray()) else null }
+            phone.flow.removeDevice(lost)
+            val refused = LibraryFlowNotice.HomeRefusedChanges(LibraryRefusal.HOME_FULL)
+            assertEquals<LibraryFlowNotice?>(refused, phone.flow.notice.value, "${phone.session.state.value.syncStatus}")
+            assertTrue(words.notice(refused).endsWith("Nothing was changed."))
+            assertTrue(test.closesPrompt && !phone.isKey() && !phone.flow.endingAccessFile.exists(), "nobody was asked")
+            phone.heard = { null }
         } finally { test.close() }
     }
 
@@ -133,16 +187,17 @@ class RemoveDeviceTest {
             val phone = test.passkeyPhone(); val lost = test.phoneNamed("Lost")
             val pad = test.Phone("Pad")
             pad.flow.start(); pad.flow.signInWithPasskey(phone.page().libraryAddress!!); test.sync(pad); test.sync(phone); test.sync(lost)
-            val row = phone.page().devices.single { it.name.endsWith("Pad") }
+            val name = phone.page().devices.single { it.name.endsWith("Pad") }.name
             // An older key with the pad's name.
-            lost.session.appointHomes(listOf(), AdditionalController(SoftwareKeys(), row.name, ColophonDevice.OWNER_ROLES))
+            lost.session.appointHomes(listOf(), AdditionalController(SoftwareKeys(), name, ColophonDevice.OWNER_ROLES))
             test.sync(lost); test.sync(phone)
+            val row = phone.page().devices.single { it.name == name }
             // Someone couldn't follow the removal: it runs again after the person's answer.
             val old = LibraryLeftBehind("a", "Old tablet")
             phone.signing = {
                 if (phone.isKey() && old.id !in currentCoroutineContext()[LeavingBehindChosen]?.ids.orEmpty()) throw SessionError.LeavesBehind(listOf(old))
             }
-            phone.flow.removeDevice(row.id)
+            phone.flow.removeDevice(row)
             assertEquals(LibraryLeavingBehind(listOf(old)), phone.flow.leavingBehind.value, "${phone.flow.notice.value} ${phone.session.lastError}")
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, phone.flow.notice.value)
             assertTrue(phone.isKey() && phone.page().devices.any { it.id == row.id })
@@ -176,7 +231,7 @@ class RemoveDeviceTest {
             assertTrue(!phone.flow.becomesKeyToEndAccess(st.copy(libraryKeys = st.libraryKeys + aside.copy(suspended = false, roles = listOf(com.luff.colophon.ControllerRole.APPROVE)))))
             assertTrue(phone.flow.becomesKeyToEndAccess(st))
 
-            phone.flow.removeAccess(row.id)
+            phone.flow.removeAccess(row)
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, phone.flow.notice.value, "${phone.session.lastError}")
             assertTrue(phone.isKey() && phone.page().access.isEmpty())
         } finally { test.close() }
@@ -188,9 +243,10 @@ class RemoveDeviceTest {
             lost.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"$veto"}}""")
             slow.sync(lost); slow.sync(phone)
             slow.closesPrompt = true
-            phone.flow.removeDevice(phone.page().devices.single { !it.isThisDevice }.id)
+            phone.flow.removeDevice(phone.page().devices.single { !it.isThisDevice })
             assertIs<LibraryFlowNotice.ChangeNeedsProposal>(phone.flow.notice.value, "${phone.session.lastError}")
             assertTrue(slow.closesPrompt && !phone.isKey(), "nobody was asked")
+            assertTrue(phone.page().devices.none { it.makesThisDeviceAKey }, "nothing is started here, so the question doesn't say so")
         } finally { slow.close() }
     }
 
@@ -207,7 +263,7 @@ class RemoveDeviceTest {
             test.sync(phone)
             val row = phone.page().devices.single { !it.isThisDevice }
             assertTrue(!row.makesThisDeviceAKey)
-            phone.flow.removeDevice(row.id)
+            phone.flow.removeDevice(row)
             assertNotNull(phone.flow.notice.value)
             assertTrue(!phone.isKey() && phone.page().devices.any { it.id == row.id })
         } finally { test.close() }
@@ -233,7 +289,7 @@ class RemoveDeviceTest {
             val key = assertNotNull(row.keyId)
             assertTrue(holds(key))
             assertTrue(LibraryFlowWords("Taupe", "notes").confirmRemoveDevice(row).lines.any { "Its key goes with it" in it })
-            phone.flow.removeDevice(row.id)
+            phone.flow.removeDevice(row)
             assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value)
             assertTrue(device("Tablet") == null && !holds(key))
 
@@ -248,7 +304,7 @@ class RemoveDeviceTest {
                 phone.before = {}
                 assertTrue(sent && !phone.readFails, "$sent")
             }
-            failsOnceSent { phone.flow.removeDevice(gone.id) }
+            failsOnceSent { phone.flow.removeDevice(gone) }
             assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value, "${phone.session.lastError}")
             assertTrue(device("Pad") == null && !holds(gone.keyId!!))
             sync(phone)
@@ -256,7 +312,7 @@ class RemoveDeviceTest {
             // The prompt for the key's removal is closed: the device is out, and the person hears that its key is not.
             val other = assertNotNull(device("Watch"))
             test.closesPrompt = true
-            phone.flow.removeDevice(other.id)
+            phone.flow.removeDevice(other)
             val stays = LibraryFlowNotice.RemovedDeviceKeyStays(other.name, other.name)
             assertEquals<LibraryFlowNotice?>(stays, phone.flow.notice.value, "${phone.session.lastError}")
             assertTrue(device("Watch") == null && holds(other.keyId!!))
@@ -321,7 +377,7 @@ class RemoveDeviceTest {
                     phone.medium().write(from.listing().map { it.path }.filter { DeviceAuthority.contains(it) && it !in held }.map { MediumWrite(it, from.read(it)) })
                 } }
             } }
-            phone.flow.removeDevice(lost.id)
+            phone.flow.removeDevice(lost)
             phone.before = {}
             assertTrue(came && phone.beforeTakingIn == null)
             val waits = assertIs<LibraryFlowNotice.RemovedDeviceKeyWaits>(phone.flow.notice.value, "${phone.session.lastError}")
@@ -354,7 +410,7 @@ class RemoveDeviceTest {
             val row = page().devices.single { !it.isThisDevice }
             assertEquals(null to true, row.keyId to row.mayHoldKey)
             assertTrue("may hold a key" in words.device(row) && words.confirmRemoveDevice(row).lines.any { "which stays" in it })
-            phone.flow.removeDevice(row.id)
+            phone.flow.removeDevice(row)
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.RemovedDeviceMayHoldKey(name), phone.flow.notice.value, "${phone.session.lastError}")
             assertTrue(page().devices.none { it.id == row.id } && phone.session.libraryKeys.any { it.id == key.id })
             val left = page().removedDeviceKeys.single()
@@ -379,7 +435,7 @@ class RemoveDeviceTest {
             val lost = page().devices.single { !it.isThisDevice }
             assertEquals<Pair<String?, Boolean>>(made to false, lost.keyId to lost.mayHoldKey)
             assertTrue(holds() && words.confirmRemoveDevice(lost).lines.any { "Its key goes with it" in it })
-            tablet.flow.removeDevice(lost.id)
+            tablet.flow.removeDevice(lost)
             assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value, "${tablet.session.lastError}")
             assertTrue(!holds() && page().devices.none { it.id == lost.id } && page().removedDeviceKeys.isEmpty())
             // At the home too: another device hears it from there.
@@ -448,7 +504,7 @@ class RemoveDeviceTest {
                 if (who.id !in currentCoroutineContext()[LeavingBehindChosen]?.ids.orEmpty()) throw SessionError.LeavesBehind(listOf(who))
                 signed++
             }
-            phone.flow.removeDevice(row.id)
+            phone.flow.removeDevice(row)
             assertEquals(LibraryLeavingBehind(listOf(old)), phone.flow.leavingBehind.value, "${phone.flow.notice.value}")
             assertTrue(device() != null && signed == 0)
             phone.flow.continueLeavingBehind()

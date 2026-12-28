@@ -465,6 +465,7 @@ object ColophonDevice {
     internal const val PASSKEY_FILE = "library-passkey.json"
     internal const val UNSURE_PASSKEY_FILE = "library-passkey.unsure"
     internal const val WAITING_KEY_FILE = "library-key-waiting.json"
+    internal const val ENDING_ACCESS_FILE = "library-ending-access.json"
 
     /** The library [account] removed the key [member]; [home] is where the app asks it again, or null when it only leaves. */
     private data class OwedKey(val member: String, val account: String?, val home: String?) {
@@ -516,7 +517,7 @@ object ColophonDevice {
                     Json.write(mapOf("members" to earlierMembers(app).orEmpty() - owed.member + owed.member)).toByteArray())
                 // A home keeps no push address of a removed device.
                 if (app.notes.read()?.account == owed.account) leaveLibrary(app, endsPushes = false)
-                for (kept in listOf(PASSKEY_FILE, UNSURE_PASSKEY_FILE, WAITING_KEY_FILE)) File(app.privateDirectory, kept).gone()
+                for (kept in listOf(PASSKEY_FILE, UNSURE_PASSKEY_FILE, WAITING_KEY_FILE, ENDING_ACCESS_FILE)) File(app.privateDirectory, kept).gone()
                 app.replaceMemberKey()
             }
             if (owed.account != null && owed.home != null) {

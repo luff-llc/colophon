@@ -157,6 +157,11 @@ import os
     @ObservationIgnored var ownerPasskeyID: String?
     /// The passkey the open session was found to sign with, where `ownerPasskeyID` didn't say.
     var signingPasskeyID: String?
+    /// Whether the library's changes wait, as of the last look (`refreshDates`).
+    var changesWait = false
+    /// What `endingAccessFile` said when the library opened: the app was stopped in that step.
+    @ObservationIgnored var cutShort: EndingAccess?
+    var endingAccessFile: URL { originalApp.privateContainer.appendingPathComponent("library-ending-access.json") }
 
     public internal(set) var home: LibraryHome?
     /// The end of the open test library, while it lasts; nil for a library that lasts.
@@ -4478,6 +4483,7 @@ import os
             let removedMember = removed?.member ?? (leaving?.removedAtHome == true ? leaving?.memberID : nil)
             let push = await leaving?.forgetPush()
             await leaving?.lock()
+            forgetEndingAccess()
             // Nor may a record being added write on where the next library's records go. One opened from here on closes
             // itself: the library is locked.
             await addingSession?.lock()
