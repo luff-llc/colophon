@@ -2945,6 +2945,71 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// Removing a device takes two changes. When its home refuses the second, the device is out and its key isn't: the person
+    /// hears it, Keys shows whose key it is, also after a relaunch, and removing it there finishes the work.
+    @Test func aRemovedDevicesKeyThatStaysIsNamed() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Owner", folder: true, transport: fixture.home)
+        try await fixture.createHostedLibrary(in: app)
+        let home = fixture.home
+        var flow = fixture.flow(app, named: "Owner")
+        await flow.start()
+        var session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        session.stopSync()
+        try #require(await session.sync() == .synced, "\(session.homeIssues) \(session.homeFaults)")
+        let account = try #require(session.libraryID)
+        func letIn(_ label: String) async throws -> String {
+            let line = try await requestLine(fixture, account: account, label: label, kind: .device,
+                                             terms: ["records": [["namespace": "reading.saved", "access": "write"]]])
+            let asking = try #require(await flow.read(code: line, from: .camera))
+            await flow.allow(asking)
+            try #require(session.members.contains { $0.id == asking.id && !$0.provisional }, "\(String(describing: flow.notice))")
+            return asking.id
+        }
+        _ = try await letIn("Desk")
+        let tablet = try await letIn("Tablet")
+        let before = Set(session.libraryKeys.map(\.id))
+        try await session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        let key = try #require(session.libraryKeys.first { !before.contains($0.id) }).id
+        try #require(await session.sync() == .synced, "\(session.homeIssues) \(session.homeFaults)")
+        let row = try #require(flow.devices.first { $0.id == tablet })
+        try #require(row.keyID == key)
+
+        // The home takes the device's removal, whose rules still name the key, and refuses the rules without it.
+        home.answer = { request in
+            guard request.method == .post, request.url.hasSuffix("/authority"),
+                  let sent = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any], let entries = sent["entries"] as? [[String: Any]],
+                  entries.contains(where: { entry in
+                      guard let body = (entry["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                            let change = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
+                      return change["law"] is [String: Any] && body.range(of: Data(key.utf8)) == nil
+                  }) else { return nil }
+            return HttpAnswer(status: 403, headers: [], body: refusalBody("refused:notGranted"))
+        }
+        await flow.removeDevice(row)
+        try #require(home.requestLog.contains("ANSWERED " + home.base + "/authority"), "the home refused nothing")
+        #expect(!flow.devices.contains { $0.id == tablet } && session.libraryKeys.contains { $0.id == key })
+        #expect(flow.notice?.kind == .removedDeviceKeyStays(device: "Tablet", key: "Tablet", isLastOwner: false), "\(String(describing: flow.notice))")
+        // Not by the name of the one other device that is left.
+        func stays() -> LibraryKey? { flow.keys.first { $0.id == key } }
+        #expect(stays()?.name == "Tablet" && stays()?.isOfRemovedDevice == true)
+        #expect(flow.keys.filter { $0.isOfRemovedDevice }.count == 1)
+
+        home.answer = nil
+        await session.lock()
+        flow = fixture.flow(app, named: "Owner")
+        await flow.start()
+        session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        session.stopSync()
+        #expect(stays()?.isOfRemovedDevice == true)
+        await flow.removeKey(key)
+        #expect(flow.notice == nil && stays() == nil, "\(String(describing: flow.notice))")
+        // A later key of that name was never the removed device's.
+        try await session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        #expect(session.libraryKeys.contains { $0.label == "Tablet" } && !flow.keys.contains { $0.isOfRemovedDevice })
+        await session.lock()
+    }
+
     /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
     /// signed request), with an end it chooses, and the agent then shows under Access with that end.
     /// A request signed by a new key, asking for `terms`, as the line `read(code:from:)` takes.

@@ -278,6 +278,10 @@ import Testing
         key.isRemovedWithMore = true
         key.removingAt = Date(timeIntervalSince1970: 1)
         #expect(words.keyLine(key) == "Being removed with other changes: finish them in Waiting Changes")
+        key.isOfRemovedDevice = true
+        #expect(words.keyLine(key) == "Being removed with other changes: finish them in Waiting Changes")
+        key.isBeingRemoved = false
+        #expect(words.keyLine(key) == "Its device was removed")
     }
 
     @Test func noticesSayWhenAndDeviceNounsFollowThePlatform() {
@@ -347,7 +351,9 @@ import Testing
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
                                          .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
-                                         .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"), .changeWaiting(until: nil), .changeStaysWaiting,
+                                         .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"),
+                                         .removedDeviceKeyStays(device: "Sam’s iPhone", key: "Sam’s iPhone", isLastOwner: false),
+                                         .removedDeviceKeyStays(device: "Sam’s iPhone", key: "Sam’s iPhone", isLastOwner: true), .changeWaiting(until: nil), .changeStaysWaiting,
                                          .changeReadsDifferently, .waitingChanged, .changesStopped(StoppedChanges(gone: ["a"], isAtHome: false, moreWaits: true)),
                                          .changesStopped(StoppedChanges(isAtHome: false)), .onlyBringInWaits, .changeNoLongerWaits, .changeNotFinishedHere,
                                          .homeNeedsUpdate(name: "LUFF"), .homeNeedsUpdate(name: "")] {
