@@ -1,0 +1,234 @@
+//! Continue the account.replace-player chain on a second reference home, from an empty directory.
+//! Run with Bun and COLOPHON_HOME_WASM as in scripts/test-cli.sh:
+//! cargo test -p colophon-cli --test player_move_relay -- --ignored
+#![allow(clippy::unwrap_used)]
+
+mod relay_support;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use colophon_cli::error::CliResult;
+use colophon_cli::transport::{local_home, HttpRequest, Transport};
+use colophon_cli::{args, commands};
+use colophon_core::v05::engine::exchange::{Method, Response};
+use relay_support::{env, start_at, strs, ORIGIN, TOKEN};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const SECOND: &str = "https://second.example";
+const PODCASTS: &str = "listening.podcasts";
+
+struct Homes(Box<dyn Transport>, Box<dyn Transport>);
+impl Transport for Homes {
+    fn send(&mut self, request: &HttpRequest) -> Result<Response, String> {
+        let (target, peer, origin, other) = if request.url.starts_with(SECOND) {
+            (&mut self.1, &mut self.0, SECOND, ORIGIN)
+        } else {
+            (&mut self.0, &mut self.1, ORIGIN, SECOND)
+        };
+        let reply = target.send(request)?;
+        if reply.status != 421
+            || request.method != Method::Post
+            || !request.url.ends_with("/authority")
+        {
+            return Ok(reply);
+        }
+        // The test origins have no public DNS. As in relay/home.js forwardEntries,
+        // forward the primary's signed head and offer the same entries again.
+        let base = request.url.strip_suffix("/authority").unwrap();
+        let source = base.replacen(origin, other, 1);
+        let head = peer.send(&HttpRequest {
+            method: Method::Get,
+            url: format!("{source}/head"),
+            headers: vec![],
+            body: vec![],
+        })?;
+        assert_eq!(head.status, 200);
+        let envelope: Value = serde_json::from_slice(&head.body).unwrap();
+        let body: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(envelope["body"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let by = body["by"].as_str().unwrap();
+        let stored = target.send(&HttpRequest {
+            method: Method::Put,
+            url: format!("{base}/records/heads/{by}.json"),
+            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            body: head.body,
+        })?;
+        assert_eq!(stored.status, 200);
+        target.send(request)
+    }
+}
+
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build"]
+fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_home() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let root = std::env::temp_dir().join(format!("colophon-player-{tag}"));
+    fs::create_dir(&root).unwrap();
+    let tmp = Temp(root);
+    let (owner, player, fresh) = (
+        tmp.0.join("owner"),
+        tmp.0.join("player"),
+        tmp.0.join("fresh"),
+    );
+    let clock = tmp.0.join("clock");
+    let now = std::cell::Cell::new(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64,
+    );
+    let advance = |ms| {
+        now.set(now.get() + ms);
+        let next = clock.with_extension("next");
+        fs::write(&next, now.get().to_string()).unwrap();
+        fs::rename(next, &clock).unwrap();
+    };
+    advance(0);
+    let first = start_at(&tmp.0.join("first"), ORIGIN, Some(&clock));
+    let second = start_at(&tmp.0.join("second"), SECOND, Some(&clock));
+    let first_port = first.port;
+    let act = |dir: &Path, words: &[&str]| -> CliResult<Value> {
+        advance(5_000);
+        let mut e = env(dir, first_port);
+        e.transport = Box::new(Homes(
+            e.transport,
+            local_home(SECOND, second.port.try_into().unwrap()),
+        ));
+        let time = now.get();
+        e.clock = Box::new(move || time);
+        let reply = commands::run(&mut e, &args::parse(&strs(words))?)?;
+        assert_eq!(reply.exit, 0, "{words:?}: {}", reply.value);
+        Ok(reply.value)
+    };
+    let run = |dir: &Path, words: &[&str]| {
+        act(dir, words).unwrap_or_else(|e| panic!("{}: {e}", words[0]))
+    };
+    let marks = |dir: &Path| {
+        run(
+            dir,
+            &["read", PODCASTS, "marks", r#"{"limit":200,"offset":0}"#],
+        )["value"]["items"]
+            .clone()
+    };
+    let episode = |dir: &Path| {
+        run(dir, &["read", PODCASTS, "episode", r#"{"id":"ep"}"#])["value"]["value"].clone()
+    };
+
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = run(&owner, &["create", "--home", ORIGIN]);
+    let account = made["account"].as_str().unwrap();
+    let original = made["home"].as_str().unwrap();
+    run(
+        &owner,
+        &[
+            "write",
+            PODCASTS,
+            "episode",
+            r#"{"id":"ep","show":"s","title":"Two clocks"}"#,
+        ],
+    );
+    run(
+        &owner,
+        &[
+            "write",
+            PODCASTS,
+            "addNote",
+            r#"{"id":"moment","episode":"ep","show":"s","seconds":754,"text":"Keep this moment"}"#,
+        ],
+    );
+    let saved = marks(&owner);
+    assert_eq!(saved[0]["note"], "Keep this moment");
+    assert_eq!(saved[0]["place"], "12:34");
+    assert_eq!(saved[0]["ref"]["anchor"]["seconds"], json!(754.0));
+
+    let join = |dir: &Path, home: &str, label: &str, access: &str| {
+        let asked = run(
+            dir,
+            &[
+                "request",
+                "--account",
+                account,
+                "--home",
+                home,
+                "--role",
+                "device",
+                "--label",
+                label,
+                access,
+                PODCASTS,
+            ],
+        );
+        let approved = run(
+            &owner,
+            &["approve", asked["request"].as_str().unwrap(), "--yes"],
+        );
+        assert_eq!(approved["approved"], asked["memberId"]);
+        approved["approved"].as_str().unwrap().to_owned()
+    };
+    let member = join(&player, original, "Player", "--write");
+    assert_eq!(marks(&player), saved);
+    let posted = run(
+        &player,
+        &[
+            "write",
+            PODCASTS,
+            "position",
+            r#"{"id":"ep","show":"s","seconds":785}"#,
+        ],
+    );
+    assert_eq!(posted["published"], true);
+    let before = episode(&owner);
+    assert_eq!(before["row"]["seconds"], json!(785.0));
+    assert!(!before["heads"]["position"].is_null());
+    run(&owner, &["revoke", &member]);
+    let denied = act(
+        &player,
+        &[
+            "write",
+            PODCASTS,
+            "position",
+            r#"{"id":"ep","show":"s","seconds":800}"#,
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(denied.reason(), "revoked");
+
+    // Allow each home change to take effect under the library's normal three-day delay.
+    let replacement = format!("{SECOND}/v1/libraries/{account}");
+    for change in [
+        &["home", "add", SECOND][..],
+        &["homes", "main", &replacement, "--yes"],
+        &["homes", "remove", original, "--yes"],
+    ] {
+        run(&owner, change);
+        advance(4 * 86_400_000);
+        run(&owner, &["--as", "owner", "sync"]);
+        run(&owner, &["--as", "owner", "sync"]);
+    }
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    let homes = run(&owner, &["homes"]);
+    assert_eq!(homes["homes"].as_array().unwrap().len(), 1, "{homes}");
+    assert_eq!(homes["homes"][0]["endpoints"][0], format!("{replacement}/"));
+    drop(first);
+
+    // Only the owner approves the request. No member directory is copied to the new device.
+    assert!(!fresh.exists());
+    assert_ne!(join(&fresh, &replacement, "Reader", "--read"), member);
+    assert_eq!(marks(&fresh), saved);
+    let after = episode(&fresh);
+    assert_eq!(after["row"]["seconds"], json!(785.0));
+    assert_eq!(after["heads"]["position"], before["heads"]["position"]);
+}
