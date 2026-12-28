@@ -29,21 +29,32 @@ impl Drop for Relay {
 }
 
 pub fn start(dir: &Path) -> Relay {
-    launch(dir, ORIGIN, None, 0)
+    launch(dir, ORIGIN, None, 0, None)
 }
 
 /// A relay under its own address, on the clock kept in a file when one is given.
 pub fn start_at(dir: &Path, origin: &str, clock: Option<&Path>) -> Relay {
-    launch(dir, origin, clock, 0)
+    launch(dir, origin, clock, 0, None)
 }
 
 /// The relay over the data in `dir`, at `port`. Started again at the port it had, it is the same
 /// home after a restart.
 pub fn start_on(dir: &Path, port: u16) -> Relay {
-    launch(dir, ORIGIN, None, port)
+    launch(dir, ORIGIN, None, port, None)
 }
 
-fn launch(dir: &Path, origin: &str, clock: Option<&Path>, port: u16) -> Relay {
+/// Two test homes can forward to each other over their dynamically assigned loopback ports.
+pub fn start_peering(dir: &Path, origin: &str, clock: &Path, routes: &Path) -> Relay {
+    launch(dir, origin, Some(clock), 0, Some(routes))
+}
+
+fn launch(
+    dir: &Path,
+    origin: &str,
+    clock: Option<&Path>,
+    port: u16,
+    routes: Option<&Path>,
+) -> Relay {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let wasm = std::env::var("COLOPHON_HOME_WASM")
         .expect("COLOPHON_HOME_WASM names the home module's wasm build");
@@ -68,6 +79,13 @@ fn launch(dir: &Path, origin: &str, clock: Option<&Path>, port: u16) -> Relay {
     let mut command = Command::new("bun");
     if let Some(clock) = clock {
         command.env("COLOPHON_RELAY_CLOCK_FILE", clock);
+    }
+    if let Some(routes) = routes {
+        command
+            .env("COLOPHON_RELAY_HOST", "127.0.0.1")
+            .env("COLOPHON_RELAY_RESOLVE_FILE", routes)
+            .env("COLOPHON_PEER_ALLOW_PRIVATE", "1")
+            .env("COLOPHON_RELAY_TICK_MS", "50");
     }
     let mut child = command
         .arg(root.join("relay/server.js"))

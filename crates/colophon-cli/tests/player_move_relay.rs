@@ -5,16 +5,15 @@
 
 mod relay_support;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use colophon_cli::error::CliResult;
 use colophon_cli::transport::{local_home, HttpRequest, Transport};
 use colophon_cli::{args, commands};
 use colophon_core::v05::engine::exchange::{Method, Response};
-use relay_support::{env, start_at, strs, ORIGIN, TOKEN};
+use relay_support::{env, start_peering, strs, ORIGIN, TOKEN};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SECOND: &str = "https://second.example";
 const PODCASTS: &str = "listening.podcasts";
@@ -22,45 +21,24 @@ const PODCASTS: &str = "listening.podcasts";
 struct Homes(Box<dyn Transport>, Box<dyn Transport>);
 impl Transport for Homes {
     fn send(&mut self, request: &HttpRequest) -> Result<Response, String> {
-        let (target, peer, origin, other) = if request.url.starts_with(SECOND) {
-            (&mut self.1, &mut self.0, SECOND, ORIGIN)
+        let target = if request.url.starts_with(SECOND) {
+            &mut self.1
         } else {
-            (&mut self.0, &mut self.1, ORIGIN, SECOND)
+            &mut self.0
         };
-        let reply = target.send(request)?;
-        if reply.status != 421
-            || request.method != Method::Post
-            || !request.url.ends_with("/authority")
-        {
-            return Ok(reply);
+        let mut reply = target.send(request)?;
+        // The other home may still be waiting for the primary to forward its signed head.
+        // Only retry the same authority upload. Never supply the head from the client.
+        if request.method == Method::Post && request.url.ends_with("/authority") {
+            for _ in 0..60 {
+                if reply.status != 421 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                reply = target.send(request)?;
+            }
         }
-        // The test origins have no public DNS. As in relay/home.js forwardEntries,
-        // forward the primary's signed head and offer the same entries again.
-        let base = request.url.strip_suffix("/authority").unwrap();
-        let source = base.replacen(origin, other, 1);
-        let head = peer.send(&HttpRequest {
-            method: Method::Get,
-            url: format!("{source}/head"),
-            headers: vec![],
-            body: vec![],
-        })?;
-        assert_eq!(head.status, 200);
-        let envelope: Value = serde_json::from_slice(&head.body).unwrap();
-        let body: Value = serde_json::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(envelope["body"].as_str().unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        let by = body["by"].as_str().unwrap();
-        let stored = target.send(&HttpRequest {
-            method: Method::Put,
-            url: format!("{base}/records/heads/{by}.json"),
-            headers: vec![("content-type".to_string(), "application/json".to_string())],
-            body: head.body,
-        })?;
-        assert_eq!(stored.status, 200);
-        target.send(request)
+        Ok(reply)
     }
 }
 
@@ -97,8 +75,9 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
         fs::rename(next, &clock).unwrap();
     };
     advance(0);
-    let first = start_at(&tmp.0.join("first"), ORIGIN, Some(&clock));
-    let second = start_at(&tmp.0.join("second"), SECOND, Some(&clock));
+    let routes = tmp.0.join("routes.json");
+    let first = start_peering(&tmp.0.join("first"), ORIGIN, &clock, &routes);
+    let second = start_peering(&tmp.0.join("second"), SECOND, &clock, &routes);
     let first_port = first.port;
     let act = |dir: &Path, words: &[&str]| -> CliResult<Value> {
         advance(5_000);
@@ -206,8 +185,20 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     .unwrap_err();
     assert_eq!(denied.reason(), "revoked");
 
-    // Allow each home change to take effect under the library's normal three-day delay.
     let replacement = format!("{SECOND}/v1/libraries/{account}");
+    // Both slots are known before either home can see a peer. Only the transport addresses
+    // change. Each relay signs and forwards its own heads through its scheduler.
+    let local = |port| format!("http://127.0.0.1:{port}/v1/libraries/{account}");
+    fs::write(
+        &routes,
+        json!({
+            (original): local(first_port),
+            (&replacement): local(second.port),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Allow each home change to take effect under the library's normal three-day delay.
     for change in [
         &["home", "add", SECOND][..],
         &["homes", "main", &replacement, "--yes"],
@@ -222,6 +213,16 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     let homes = run(&owner, &["homes"]);
     assert_eq!(homes["homes"].as_array().unwrap().len(), 1, "{homes}");
     assert_eq!(homes["homes"][0]["endpoints"][0], format!("{replacement}/"));
+    // A successful client sync alone does not prove either relay forwarded anything.
+    // The scheduler records a head digest only after its peer accepts the upload.
+    for relay in [&first, &second] {
+        let path = relay.dir.join("data").join(account).join("forward.json");
+        let state: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let peers = state["peers"].as_object().unwrap();
+        assert_eq!(peers.len(), 1);
+        let head = peers.values().next().unwrap()["head"].as_str().unwrap();
+        assert_eq!(head.len(), 64);
+    }
     drop(first);
 
     // Only the owner approves the request. No member directory is copied to the new device.
