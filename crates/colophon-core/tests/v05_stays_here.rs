@@ -1,4 +1,5 @@
-//! What a device wrote under an earlier key and never sent leaves it only when its person picks it (§9.5). Someone's
+//! What a device wrote under an earlier key and never sent never leaves it, and neither does what it wrote on top of that
+//! (§9.5). The person has them written again, as new changes. Someone's
 //! record lies so far above the rest that only the old key's records bring it within the bound on clocks: tried with a
 //! home, without one, with the first one, with the next one, by a shared folder, and while both keys were let in.
 #![allow(clippy::unwrap_used)]
@@ -14,7 +15,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use support::*;
 
-/// How many changes the old key left: so far would the others have to write before what rests on the last has effect.
+/// How many changes the old key left: so many would the others have to write before what rests on the last could have effect.
 const OLD: usize = 12;
 const NOW: i64 = T0 + 3 * HOUR;
 
@@ -101,7 +102,7 @@ fn from(sim: &SimHome, member: &str) -> Vec<String> {
 }
 
 #[test]
-fn what_an_old_key_left_goes_only_when_it_is_picked() {
+fn what_an_old_key_left_and_what_rests_on_it_never_goes() {
     for route in [Route::Home, Route::Folder, Route::FirstHome, Route::NextHome, Route::BothKeys] {
         try_route(route);
     }
@@ -157,7 +158,9 @@ fn try_route(route: Route) {
         device.e.refresh(src.listing()).unwrap();
         unlock(&mut device.e, &f.host, &new);
     }
-    mine.push(device.write(&mut f, "new"));
+    // The one key is out already here: what is written from here on rests on nothing of it.
+    let mut after = Vec::new();
+    if route == Route::BothKeys { &mut after } else { &mut mine }.push(device.write(&mut f, "new"));
     if home.is_none() {
         let next = appoint_home_with(&mut f, 71);
         src.store_account(&f.account);
@@ -165,25 +168,27 @@ fn try_route(route: Route) {
         home = Some(next);
     }
     let (home, mut sim) = (home.unwrap(), sim.unwrap());
+    device.e.refresh(src.listing()).unwrap();
+    unlock(&mut device.e, &f.host, &new);
+    let stays = matches!(route, Route::FirstHome | Route::NextHome | Route::BothKeys);
+    // What it writes from here on goes and has its effect, by a list too, before any other pass with that home.
+    after.extend(["after", "after that"].map(|name| device.write(&mut f, name)));
+    if stays {
+        let ids: Vec<String> = after.iter().map(|path| id(path)).collect();
+        device.e.exchange_only(&home, &ids).unwrap();
+        device.sync(&f, &home, &mut sim, NOW + 2_800);
+        for sent in device.e.exchange_only_sent(&home) {
+            assert_eq!((sent.state, sent.code, sent.needs), (SendState::Sent, None, vec![]), "{route:?}");
+        }
+        device.e.exchange_everything(&home).unwrap();
+    }
     // As it is, and after the app was closed.
     for at in [3_000, 4_000] {
         device.sync(&f, &home, &mut sim, NOW + at);
         assert_eq!(from(&sim, &old), [""; 0], "{route:?}: nothing of the old key");
-        assert_eq!(from(&sim, &new).len(), mine.len(), "{route:?}: what it wrote since is there");
+        assert_eq!(from(&sim, &new).len(), after.len() + if stays { 0 } else { mine.len() }, "{route:?}");
         device.again(&f, NOW + at);
     }
-    // What it writes from here on waits for nothing.
-    let after: Vec<String> = ["after", "after that"].map(|name| device.write(&mut f, name)).to_vec();
-    // Sent by name, too.
-    let ids: Vec<String> = after.iter().map(|path| id(path)).collect();
-    device.e.exchange_only(&home, &ids).unwrap();
-    device.sync(&f, &home, &mut sim, NOW + 4_500);
-    for sent in device.e.exchange_only_sent(&home) {
-        assert_eq!((sent.state, sent.code), (SendState::Sent, None), "{route:?}");
-    }
-    device.e.exchange_everything(&home).unwrap();
-    device.sync(&f, &home, &mut sim, NOW + 4_500);
-    assert_eq!(from(&sim, &old), [""; 0], "{route:?}");
 
     let own = MemSource::new();
     own.store_account(&f.account);
@@ -194,52 +199,83 @@ fn try_route(route: Route) {
             assert_eq!(e.record_verdict(path).unwrap(), "admitted", "{route:?}: {path}");
         }
     }
-    // What it wrote on top of the old key's records has no effect for anyone yet, itself included, and it knows and says
-    // which ones they wait for.
-    let waits = matches!(route, Route::FirstHome | Route::NextHome | Route::BothKeys);
-    let verdicts = |d: &Device| mine.iter().map(|path| d.e.record_verdict(path).unwrap()).collect::<Vec<_>>();
-    let far = verdicts(&reader).iter().filter(|v| *v == "refused:clockJump").count() as u64;
-    assert_eq!((far > 0, verdicts(&reader)), (waits, verdicts(&device)), "{route:?}");
     let told = |d: &Device| d.e.notices(0, &BTreeSet::new(), &[]).held_back;
-    let held = HeldBack { namespace: "notes".into(), changes: far, waits_for: vec![(old.clone(), id(last))] };
-    assert_eq!(told(&device), if waits { vec![held] } else { vec![] }, "{route:?}");
+    let held = |here: usize| vec![HeldBack { namespace: "notes".into(), here: here as u64, at_home: 0 }];
+    assert_eq!(told(&device), if stays { held(mine.len()) } else { vec![] }, "{route:?}");
     assert_eq!(told(&reader), []);
-    let nothing = BTreeMap::new();
-    let found = device.unsent(&old, &nothing);
-    let holds: Vec<_> = found.changes.iter().map(|c| (c.id.clone(), c.holds_back)).collect();
-    let expected: Vec<_> = kept.iter().map(|path| (id(path), waits && path == last)).collect();
-    assert_eq!(holds, expected, "{route:?}");
-    // A note of the app's lets nothing go unless the new record says what the old one said.
-    for wrong in [id(&after[0]), id(&mine[0]), id(last)] {
-        device.unsent(&old, &BTreeMap::from([(id(last), wrong)]));
-        device.sync(&f, &home, &mut sim, NOW + 5_500);
-        assert_eq!(from(&sim, &old), [""; 0], "{route:?}");
+    let verdicts = |d: &Device| mine.iter().map(|path| d.e.record_verdict(path).unwrap()).collect::<Vec<_>>();
+    let expected = |stays: bool| vec![if stays { "refused:clockJump" } else { "admitted" }; mine.len()];
+    assert_eq!(verdicts(&device), expected(stays), "{route:?}");
+    // Not when the others have written as much as it lay ahead, either.
+    let theirs = MemSource::new();
+    theirs.store_account(&f.account);
+    let mut other = Device::open(&f, &theirs, &other, NOW + 5_000);
+    other.sync(&f, &home, &mut sim, NOW + 5_000);
+    for n in 0..OLD + 4 {
+        other.write(&mut f, &format!("other {n}"));
+    }
+    other.sync(&f, &home, &mut sim, NOW + 5_100);
+    for at in [5_200, 5_300] {
+        device.sync(&f, &home, &mut sim, NOW + at);
+        assert_eq!(verdicts(&device), expected(stays), "{route:?}: it comes up over nothing");
+        assert_eq!(from(&sim, &new).len(), after.len() + if stays { 0 } else { mine.len() }, "{route:?}");
+        device.again(&f, NOW + at);
+    }
+    // A change that stays has a lower clock by now than what is written next, and shuts nothing.
+    if stays {
+        for theirs in [900, 1_800].map(|clock| far(&f, &other.id, clock)) {
+            sim.log.push(theirs.0.clone());
+            sim.files.insert(theirs.0, theirs.1);
+        }
+        device.sync(&f, &home, &mut sim, NOW + 5_350);
+        let next = device.write(&mut f, "next");
+        assert!(clock(&next) > clock(&mine[0]));
+        device.e.exchange_only(&home, &[id(&next)]).unwrap();
+        device.sync(&f, &home, &mut sim, NOW + 5_400);
+        assert_eq!(device.e.exchange_only_sent(&home)[0].state, SendState::Sent, "{route:?}");
+        device.e.exchange_only(&home, &[id(&mine[0])]).unwrap();
+        device.sync(&f, &home, &mut sim, NOW + 5_450);
+        let sent = device.e.exchange_only_sent(&home).remove(0);
+        assert_eq!((sent.state, sent.code.as_deref()), (SendState::NotSent, Some("noEffect")), "{route:?}");
+        device.e.exchange_everything(&home).unwrap();
     }
 
-    // The person picks that one. Its record goes along only where something waits for it, and the other never does.
-    let picked = BTreeMap::from([(id(last), None)]);
+    // Both are in the list the person picks from.
+    let mut left = kept.clone();
+    left.extend(mine.iter().filter(|_| stays).cloned());
+    let nothing = BTreeMap::new();
+    let listed = |found: &UnsentChanges| found.changes.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+    assert_eq!(listed(&device.unsent(&old, &nothing)), left.iter().map(|path| id(path)).collect::<Vec<_>>(), "{route:?}");
+    // The person has the last of each written again.
+    let mut again = BTreeMap::new();
+    let before = from(&sim, &new).len();
+    let picks: Vec<String> = [kept.last(), mine.last().filter(|_| stays)].into_iter().flatten().map(|path| id(path)).collect();
+    let picked: BTreeMap<String, Option<String>> = picks.iter().map(|id| (id.clone(), None)).collect();
     let earlier = [old.clone()];
-    let of = Unsent { earlier: &earlier, apart: &[], again: &nothing };
-    let step = device.e.begin_unsent(of, &picked, f.host.fresh()).unwrap();
-    assert!(step.refused.is_empty(), "{route:?}: {:?}", step.refused);
-    let written = engine_finish(&mut device.e, &f.host, &src, step.next.unwrap());
-    let again = BTreeMap::from([(id(last), id(&path_of(&written)))]);
+    for pick in &picks {
+        let of = Unsent { earlier: &earlier, apart: &[], again: &again };
+        let step = device.e.begin_unsent(of, &picked, f.host.fresh()).unwrap();
+        assert!(step.refused.is_empty(), "{route:?}: {:?}", step.refused);
+        let written = path_of(&engine_finish(&mut device.e, &f.host, &src, step.next.unwrap()));
+        again.insert(pick.clone(), id(&written));
+    }
     if route == Route::FirstHome {
         // It stopped before it saved: the note of what was written again says it.
         device = Device::open(&f, &src, &new, NOW + 6_000);
+        device.sync(&f, &home, &mut sim, NOW + 6_000);
         device.unsent(&old, &again);
     } else {
         device.again(&f, NOW + 6_000);
     }
     device.sync(&f, &home, &mut sim, NOW + 6_000);
-    assert_eq!(from(&sim, &old), if waits { vec![last.clone()] } else { vec![] }, "{route:?}");
-    let found = device.unsent(&old, &again);
-    assert_eq!(found.changes.iter().map(|c| (c.id.clone(), c.holds_back)).collect::<Vec<_>>(), expected[..OLD - 1], "{route:?}");
-    assert_eq!(told(&device), [], "{route:?}");
+    assert_eq!(from(&sim, &old), [""; 0], "{route:?}: still nothing of the old key");
+    assert_eq!(from(&sim, &new).len(), before + picks.len(), "{route:?}");
+    left.retain(|path| !picks.contains(&id(path)));
+    assert_eq!(listed(&device.unsent(&old, &again)), left.iter().map(|path| id(path)).collect::<Vec<_>>(), "{route:?}");
+    assert_eq!(told(&device), if stays && mine.len() > 1 { held(mine.len() - 1) } else { vec![] }, "{route:?}");
     reader.sync(&f, &home, &mut sim, NOW + 7_000);
-    mine.push(path_of(&written));
-    for path in mine.iter().chain(&after) {
-        assert_eq!(reader.e.record_verdict(path).unwrap(), "admitted", "{route:?}: {path}");
+    for path in from(&sim, &new) {
+        assert_eq!(reader.e.record_verdict(&path).unwrap(), "admitted", "{route:?}: {path}");
     }
 }
 
@@ -279,5 +315,81 @@ fn a_list_never_asks_for_what_an_old_key_left() {
     // An ordinary pass hands in that one and what was written.
     device.e.exchange_everything(&home).unwrap();
     device.sync(&f, &home, &mut sim, NOW + 3_000);
+    // First what the other rests on: if the app stops in between, nothing waits there for it.
+    let first = from(&sim, &other).remove(0);
+    let at = |path: &String| sim.log.iter().position(|sent| sent == path).unwrap();
+    assert!(at(&first) < at(&mine));
     assert_eq!((from(&sim, &old), from(&sim, &new)), (vec![], vec![mine]));
+}
+
+/// What the person is shown before they say yes to one that stayed, and that no state of the library shuts the section to
+/// what the device writes next: not when the home is gone again, and not when a home has the record after all.
+#[test]
+fn one_that_stayed_goes_over_what_is_shown_and_shuts_nothing() {
+    for at_home in [false, true] {
+        let mut f = create(&["notes"]);
+        let [old, new, other] = [31, 32, 33].map(|seed| f.host.identity(seed));
+        for id in [&old, &other] {
+            admit(&mut f, id, "Device", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+        }
+        let src = MemSource::new();
+        src.store_account(&f.account);
+        let mut before = Device::open(&f, &src, &old, NOW);
+        let kept: Vec<String> = (0..OLD).map(|n| before.write(&mut f, &format!("old {n}"))).collect();
+        let plant = far(&f, &other, clock(kept.last().unwrap()) + 1_024);
+        src.put(&plant.0, plant.1);
+        let owner = f.d.clone();
+        let removal = f.account.begin_end_member(&old, std::slice::from_ref(&owner)).unwrap();
+        run(&mut f.account, &f.host, removal);
+        admit(&mut f, &new, "Device", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+        src.store_account(&f.account);
+        let mut device = Device::open(&f, &src, &new, NOW + 1_000);
+        let rename = |device: &mut Device, f: &mut Fixture, kind: &str, title: &str| {
+            path_of(&engine_write(&mut device.e, &mut f.host, &src, "notes", kind, json!({"id": "nb", "title": title})))
+        };
+        let stayed = rename(&mut device, &mut f, "createNotebook", "first");
+        let home = appoint_home_with(&mut f, 71);
+        src.store_account(&f.account);
+        let mut sim = SimHome::of_account(&f.account, &home, "https://home.example", NOW);
+        if at_home {
+            sim.files.insert(stayed.clone(), src.get(&stayed).unwrap());
+            sim.log.push(stayed.clone());
+        }
+        device.e.refresh(src.listing()).unwrap();
+        unlock(&mut device.e, &f.host, &new);
+        device.e.advance(NOW + 2_000).unwrap();
+        let later = rename(&mut device, &mut f, "createNotebook", "second");
+        device.sync(&f, &home, &mut sim, NOW + 3_000);
+        assert_eq!(device.e.record_verdict(&later).unwrap(), "admitted");
+        let told = device.e.notices(0, &BTreeSet::new(), &[]).held_back;
+        let held = HeldBack { namespace: "notes".into(), here: u64::from(!at_home), at_home: u64::from(at_home) };
+        assert_eq!(told, [held]);
+        let found = device.unsent(&old, &BTreeMap::new());
+        let row = found.changes.iter().find(|change| change.id == id(&stayed));
+        assert_eq!(row.is_none(), at_home, "one a home has isn't unsent");
+        if let Some(row) = row {
+            let newer = row.newer.as_ref().expect("the later one of its own");
+            assert_eq!((newer.operation.clone(), &newer.replaces["title"]), (id(&later), &json!("second")));
+            let earlier = [old.clone()];
+            let nothing = BTreeMap::new();
+            let of = Unsent { earlier: &earlier, apart: &[], again: &nothing };
+            let unseen = device.e.begin_unsent(of, &BTreeMap::from([(id(&stayed), None)]), f.host.fresh()).unwrap();
+            assert_eq!((unseen.refused[0].1.code.as_str(), unseen.next.is_none()), ("newer", true));
+            let seen = BTreeMap::from([(id(&stayed), Some(newer.mark.clone()))]);
+            let step = device.e.begin_unsent(of, &seen, f.host.fresh()).unwrap();
+            engine_finish(&mut device.e, &f.host, &src, step.next.unwrap());
+        }
+        device.sync(&f, &home, &mut sim, NOW + 4_000);
+        // Every record counts again.
+        act(&mut f, "home.remove", json!({"home": home}));
+        src.store_account(&f.account);
+        device.e.refresh(src.listing()).unwrap();
+        unlock(&mut device.e, &f.host, &new);
+        assert_eq!(device.e.record_verdict(&stayed).unwrap(), "admitted");
+        for title in ["third", "fourth"] {
+            let path = rename(&mut device, &mut f, "createNotebook", title);
+            assert_eq!(device.e.record_verdict(&path).unwrap(), "admitted");
+        }
+        device.e.account().verify_derivation().unwrap();
+    }
 }

@@ -56,9 +56,9 @@ pub struct Body {
     /// The records held whose clocks didn't count here: the folds were made without them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub uncounted: BTreeSet<String>,
-    /// What an earlier key of this device left, and the person picked to be written again: it may go to a home.
+    /// Which records of this device that stay here were written again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub picked: BTreeSet<String>,
+    pub again: BTreeSet<String>,
     /// Every sealed part of this saved state, by name: its seal's tag (hex), which names one sealing exactly.
     #[serde(default)]
     pub parts: BTreeMap<String, String>,

@@ -1783,10 +1783,7 @@ impl Account {
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
         let w = &self.d.windex;
-        let tips = w
-            .tips
-            .get(&(me.clone(), namespace.to_string()))
-            .map_or(&[][..], Vec::as_slice);
+        let tips = self.own_tips(namespace);
         let used = |ns: &str, e: u64, n: &[u8]| w.nonces.contains(&(ns.to_string(), e, n.to_vec()));
         let prepared = crate::v05::write::records::prepare_operation_fast_claimed(
             &self.d.auth,
@@ -1804,7 +1801,7 @@ impl Account {
             seed,
             &crate::v05::write::records::WriteBasis {
                 highest: w.highest.get(namespace).copied().unwrap_or(0),
-                tips,
+                tips: &tips,
                 reserved: w.reserved.get(&me).copied().unwrap_or(0),
                 nonce_used: &used,
             },
@@ -2298,13 +2295,7 @@ impl Account {
             }
             Work::Operation(op) => {
                 // §11.2: never publish a second successor of the same author-chain tip.
-                let tips = self
-                    .d
-                    .windex
-                    .tips
-                    .get(&op.chain())
-                    .map_or(&[][..], Vec::as_slice);
-                if tips != op.previous.as_slice() {
+                if self.own_tips(&op.chain().1) != op.previous.as_slice() {
                     return Err(Failure::Refused(Reason::Fork));
                 }
                 require(signatures.len() == 1, "one signature per step")?;

@@ -4,6 +4,9 @@
 //! picked ones as changes of its own, with today's date, in their old order. One that names another that was written
 //! again names the new one. One that no longer fits is left as it is, with the reason.
 //!
+//! The same holds for what the present key wrote on top of such a change before the library had a home (`uncounted.rs`):
+//! it stays here and is in the list with them.
+//!
 //! The host says which earlier keys were this device's own ([`Unsent::earlier`]), from its own store. A name or the
 //! library's history is no proof of that.
 use super::{Account, PendingAction};
@@ -86,10 +89,6 @@ pub struct UnsentChange {
     pub newer: Option<NewerWrite>,
     /// Why it can't be written again, if everything it needs were.
     pub refused: Option<UnsentRefusal>,
-    /// Something this device wrote since is measured from its clock, and has no effect for others until this one is picked
-    /// or the clocks at the home have caught up.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub holds_back: bool,
 }
 
 /// What an earlier key of this device wrote and the library never took.
@@ -215,39 +214,14 @@ impl Account {
                 needs,
                 newer: self.newer_write(found, &gathered, &ours),
                 refused,
-                holds_back: false,
             });
         }
         Ok(UnsentChanges { changes, unreadable: gathered.unreadable, unsettled: gathered.unsettled })
     }
 
-    /// The paths of those that `of.again` says were written again, where the new record says the same. The host's note
-    /// alone is not enough to let a record go.
+    /// The paths of those that `of.again` says were written again.
     pub(crate) fn written_again(&self, of: Unsent<'_>, at_a_home: &dyn Fn(&str) -> bool) -> Result<BTreeSet<String>> {
         Ok(if of.again.is_empty() { BTreeSet::new() } else { self.gather_unsent(of, at_a_home)?.written })
-    }
-
-    /// Whether the record `new` of `ns` says what `old` said, but for what it was based on and the IDs that are new.
-    fn says_the_same(&self, old: &Found, new: &str, renamed: &BTreeMap<String, String>) -> bool {
-        let ns = &old.header.namespace;
-        let v1 = self.d.auth.state().is_v1();
-        let of_ns = self.d.judgement.records.iter().zip(&self.records).filter(|(j, _)| j.namespace.as_ref() == Some(ns));
-        of_ns.filter(|(j, _)| j.id.as_deref() == Some(new)).any(|(_, record)| {
-            let Ok((header, _)) = OperationHeader::parse(&record.bytes) else { return false };
-            let said = self.d.keys.get(&header.account, ns, header.epoch).and_then(|key| key.open(&header, v1).ok());
-            let Some(mut said) = said.filter(|_| header.level == old.header.level) else { return false };
-            let (mut now, mut before) = (said["payload"].take(), old.payload.clone());
-            super::lost::rename(&mut before, renamed);
-            super::lost::rename(&mut now, renamed);
-            for payload in [&mut now, &mut before] {
-                self.each_record(ns, &old.kind, payload, &mut |kind, fields| {
-                    if let Some(basis) = self.d.auth.kinds(ns).and_then(|kinds| kinds.get(kind)).and_then(|kind| kind.basis()) {
-                        fields.remove(basis);
-                    }
-                });
-            }
-            said["kind"] == old.kind.as_str() && now == before
-        })
     }
 
     /// Write again the oldest of `picked` that is left and still fits. Only when the person asks: `picked` has the ID
@@ -300,7 +274,7 @@ impl Account {
     /// `at_a_home`: whether a home is known to have the record at a path. One that got there was sent, by this device or
     /// by whoever else had its key, and is not this device's to bring back.
     fn gather_unsent(&self, of: Unsent<'_>, at_a_home: &dyn Fn(&str) -> bool) -> Result<Gathered> {
-        let me = self.me_member()?;
+        let (me, v1) = (self.me_member()?, self.d.auth.state().is_v1());
         // An earlier key that is still let in sends what it wrote itself.
         let earlier: BTreeMap<&str, &[u8]> = of.earlier.iter().filter(|id| **id != me).filter_map(|id| {
             let member = self.d.auth.member(id).filter(|m| m.revoked_seq.is_some())?;
@@ -323,6 +297,13 @@ impl Account {
             held.insert(id);
             if let (Some(_), Some(ns)) = (judged.author.as_deref().filter(|author| ours(author)), &judged.namespace) {
                 own.insert(id.to_owned(), ns.clone());
+            }
+            if judged.author.as_deref() == Some(&me) {
+                let stays = !judged.live && judged.outcome == Outcome::Refused(Reason::ClockJump.as_str());
+                if stays && v1 && !at_a_home(&record.path) {
+                    keep(OperationHeader::parse(&record.bytes)?.0, false);
+                }
+                continue;
             }
             let author = judged.author.as_deref().filter(|author| earlier.contains_key(author));
             let (Some(author), Some(ns), Some(digest)) = (author, &judged.namespace, &judged.digest) else { continue };
@@ -401,7 +382,6 @@ impl Account {
             written: BTreeSet::new(),
             unreadable: BTreeMap::new(),
         };
-        let mut again = Vec::new();
         for (header, open) in found.into_values() {
             let ns = &header.namespace;
             let written = of.again.get(&header.id).filter(|new| **new != header.id && own.get(*new) == Some(ns));
@@ -422,7 +402,7 @@ impl Account {
                 let operation = one.operation();
                 let olds = super::lost::ids(&one.header.id, &operation);
                 out.renamed.extend(olds.into_iter().zip(super::lost::ids(new, &operation)));
-                again.push((one, new));
+                out.written.insert(one.header.path());
                 continue;
             }
             // The library has the file already.
@@ -439,11 +419,6 @@ impl Account {
             while let Some(next) = steps.get(new).filter(|_| left > 0) {
                 new.clone_from(next);
                 left -= 1;
-            }
-        }
-        for (one, new) in again {
-            if self.says_the_same(&one, new, &out.renamed) {
-                out.written.insert(one.header.path());
             }
         }
         Ok(out)
@@ -575,7 +550,10 @@ impl Account {
                         // A module's kinds are the things done to a record: any of them can be what this goes over.
                         let same = record_of(&op.payload) == record
                             && (op.kind == *kind || (document.is_none() && record.is_some()));
-                        let theirs = op.author != *author || op.clock > found.header.clock;
+                        // What was written on top of one that stays has a higher clock than what its writer wrote after.
+                        let theirs = op.author != *author
+                            || op.clock > found.header.clock
+                            || parse_date(&op.created).is_some_and(|ms| ms > found.header.created.1);
                         same && theirs
                             && !op.kind.starts_with("colophon.")
                             && !ours.contains(op.id.as_str())

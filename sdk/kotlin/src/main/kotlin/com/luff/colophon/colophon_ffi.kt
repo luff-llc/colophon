@@ -3355,7 +3355,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() and 0xFFFF) != 46436) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() and 0xFFFF) != 27828) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json() and 0xFFFF) != 46348) {
@@ -6363,14 +6363,14 @@ public interface AccountEngineInterface {
     fun `unlockEpochsBeforeLoad`(`answers`: List<EpochAnswer>): Changes
     
     /**
-     * What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+     * What this device wrote and the library never took (JSON), under an earlier key, or on top of such a change before the
+     * library had a home: `changes`, oldest first, each with its
      * `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
-     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
-     * holds: a change that only didn't arrive yet looks the same.
+     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that only didn't arrive yet looks
+     * the same.
      */
     fun `unsentJson`(`of`: Unsent): kotlin.String
     
@@ -9424,14 +9424,14 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+     * What this device wrote and the library never took (JSON), under an earlier key, or on top of such a change before the
+     * library had a home: `changes`, oldest first, each with its
      * `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
-     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
-     * holds: a change that only didn't arrive yet looks the same.
+     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that only didn't arrive yet looks
+     * the same.
      */
     @Throws(AccountException::class)override fun `unsentJson`(`of`: Unsent): kotlin.String {
             return FfiConverterString.lift(
@@ -19531,23 +19531,22 @@ public object FfiConverterTypeHeader: FfiConverterRustBuffer<Header> {
 
 
 /**
- * Changes this device made on top of records that no home has and that go nowhere unasked: the writer was removed,
- * and the removal didn't keep them. They have no effect, here or elsewhere, until those are there or the others have
- * written enough.
+ * Changes of this device that have no effect, here or elsewhere. They were made on top of records that no home has and
+ * that go nowhere: the writer was removed, and the removal didn't keep them.
  */
 data class HeldBack (
     val `namespace`: kotlin.String
     , 
     /**
-     * How many changes of this device wait.
+     * How many stay on this device. They are among its unsent changes, for the person to have them written again.
      */
-    val `changes`: kotlin.ULong
+    val `here`: kotlin.ULong
     , 
     /**
-     * What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick
-     * it. For another's only an owner's device that has it can help.
+     * How many a home has already. They take effect by themselves once the others have written enough, over what was
+     * written since.
      */
-    val `waitsFor`: List<HeldBackBy>
+    val `atHome`: kotlin.ULong
     
 ){
     
@@ -19566,61 +19565,20 @@ public object FfiConverterTypeHeldBack: FfiConverterRustBuffer<HeldBack> {
         return HeldBack(
             FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
-            FfiConverterSequenceTypeHeldBackBy.read(buf),
+            FfiConverterULong.read(buf),
         )
     }
 
     override fun allocationSize(value: HeldBack) = (
             FfiConverterString.allocationSize(value.`namespace`) +
-            FfiConverterULong.allocationSize(value.`changes`) +
-            FfiConverterSequenceTypeHeldBackBy.allocationSize(value.`waitsFor`)
+            FfiConverterULong.allocationSize(value.`here`) +
+            FfiConverterULong.allocationSize(value.`atHome`)
     )
 
     override fun write(value: HeldBack, buf: ByteBuffer) {
             FfiConverterString.write(value.`namespace`, buf)
-            FfiConverterULong.write(value.`changes`, buf)
-            FfiConverterSequenceTypeHeldBackBy.write(value.`waitsFor`, buf)
-    }
-}
-
-
-
-/**
- * A change others wait for: who wrote it, and its operation ID.
- */
-data class HeldBackBy (
-    val `author`: kotlin.String
-    , 
-    val `operation`: kotlin.String
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeHeldBackBy: FfiConverterRustBuffer<HeldBackBy> {
-    override fun read(buf: ByteBuffer): HeldBackBy {
-        return HeldBackBy(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: HeldBackBy) = (
-            FfiConverterString.allocationSize(value.`author`) +
-            FfiConverterString.allocationSize(value.`operation`)
-    )
-
-    override fun write(value: HeldBackBy, buf: ByteBuffer) {
-            FfiConverterString.write(value.`author`, buf)
-            FfiConverterString.write(value.`operation`, buf)
+            FfiConverterULong.write(value.`here`, buf)
+            FfiConverterULong.write(value.`atHome`, buf)
     }
 }
 
@@ -20587,7 +20545,7 @@ data class Notices (
     val `cameSecond`: CameSecond?
     , 
     /**
-     * Sections where something this device wrote waits for older changes.
+     * Sections where something this device wrote has no effect.
      */
     val `heldBack`: List<HeldBack>
     
@@ -28178,34 +28136,6 @@ public object FfiConverterSequenceTypeHeldBack: FfiConverterRustBuffer<List<Held
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeHeldBack.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterSequenceTypeHeldBackBy: FfiConverterRustBuffer<List<HeldBackBy>> {
-    override fun read(buf: ByteBuffer): List<HeldBackBy> {
-        val len = buf.getInt()
-        return List<HeldBackBy>(len) {
-            FfiConverterTypeHeldBackBy.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<HeldBackBy>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeHeldBackBy.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<HeldBackBy>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeHeldBackBy.write(it, buf)
         }
     }
 }

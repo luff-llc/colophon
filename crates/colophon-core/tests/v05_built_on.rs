@@ -87,7 +87,7 @@ fn devices_with_the_same_files_count_the_same() {
         assert_eq!(verdicts[0], verdicts[1], "with a home: {with_home}");
         assert_eq!(verdicts[0][1] == "refused:clockJump", with_home);
         let (Some(home), Some(sim)) = (&home, &mut sim) else { continue };
-        assert_eq!(files.each_ref().map(|(path, _)| sim.files.contains_key(path)), [false, true]);
+        assert_eq!(files.each_ref().map(|(path, _)| sim.files.contains_key(path)), [false, false]);
         let src = MemSource::new();
         src.store_account(&f.account);
         for (path, bytes) in &files {

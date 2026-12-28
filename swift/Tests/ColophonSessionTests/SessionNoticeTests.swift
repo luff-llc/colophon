@@ -183,7 +183,7 @@ private func activation() -> SeenActivation {
     @Test func aChangeThatCameSecondIsTold() async throws {
         func cards(_ second: CameSecond) -> [NoticeCard] {
             GateModel.notices(SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false,
-                                                              noHome: false, cameSecond: second)), names: ["2222": "Laptop"], offersStopAll: false)
+                                                              noHome: false, cameSecond: second, heldBack: [])), names: ["2222": "Laptop"], offersStopAll: false)
         }
         let removal = LostChange(id: "ab", event: "revoked", text: "Phone ended Laptop's access.")
         let card = try #require(cards(CameSecond(changes: [removal], stillIn: ["2222"], held: 2, waiting: 0, again: 0)).first)

@@ -2073,14 +2073,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func unlockEpochsBeforeLoad(answers: [EpochAnswer]) throws  -> Changes
     
     /**
-     * What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+     * What this device wrote and the library never took (JSON), under an earlier key, or on top of such a change before the
+     * library had a home: `changes`, oldest first, each with its
      * `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
-     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
-     * holds: a change that only didn't arrive yet looks the same.
+     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that only didn't arrive yet looks
+     * the same.
      */
     func unsentJson(of: Unsent) throws  -> String
     
@@ -4403,14 +4403,14 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
 }
     
     /**
-     * What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+     * What this device wrote and the library never took (JSON), under an earlier key, or on top of such a change before the
+     * library had a home: `changes`, oldest first, each with its
      * `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
-     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
-     * holds: a change that only didn't arrive yet looks the same.
+     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that only didn't arrive yet looks
+     * the same.
      */
 open func unsentJson(of: Unsent)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -12084,35 +12084,34 @@ public func FfiConverterTypeHeader_lower(_ value: Header) -> RustBuffer {
 
 
 /**
- * Changes this device made on top of records that no home has and that go nowhere unasked: the writer was removed,
- * and the removal didn't keep them. They have no effect, here or elsewhere, until those are there or the others have
- * written enough.
+ * Changes of this device that have no effect, here or elsewhere. They were made on top of records that no home has and
+ * that go nowhere: the writer was removed, and the removal didn't keep them.
  */
 public struct HeldBack: Equatable, Hashable {
     public let namespace: String
     /**
-     * How many changes of this device wait.
+     * How many stay on this device. They are among its unsent changes, for the person to have them written again.
      */
-    public let changes: UInt64
+    public let here: UInt64
     /**
-     * What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick
-     * it. For another's only an owner's device that has it can help.
+     * How many a home has already. They take effect by themselves once the others have written enough, over what was
+     * written since.
      */
-    public let waitsFor: [HeldBackBy]
+    public let atHome: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(namespace: String, 
         /**
-         * How many changes of this device wait.
-         */changes: UInt64, 
+         * How many stay on this device. They are among its unsent changes, for the person to have them written again.
+         */here: UInt64, 
         /**
-         * What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick
-         * it. For another's only an owner's device that has it can help.
-         */waitsFor: [HeldBackBy]) {
+         * How many a home has already. They take effect by themselves once the others have written enough, over what was
+         * written since.
+         */atHome: UInt64) {
         self.namespace = namespace
-        self.changes = changes
-        self.waitsFor = waitsFor
+        self.here = here
+        self.atHome = atHome
     }
 
     
@@ -12132,15 +12131,15 @@ public struct FfiConverterTypeHeldBack: FfiConverterRustBuffer {
         return
             try HeldBack(
                 namespace: FfiConverterString.read(from: &buf), 
-                changes: FfiConverterUInt64.read(from: &buf), 
-                waitsFor: FfiConverterSequenceTypeHeldBackBy.read(from: &buf)
+                here: FfiConverterUInt64.read(from: &buf), 
+                atHome: FfiConverterUInt64.read(from: &buf)
         )
     }
 
     public static func write(_ value: HeldBack, into buf: inout [UInt8]) {
         FfiConverterString.write(value.namespace, into: &buf)
-        FfiConverterUInt64.write(value.changes, into: &buf)
-        FfiConverterSequenceTypeHeldBackBy.write(value.waitsFor, into: &buf)
+        FfiConverterUInt64.write(value.here, into: &buf)
+        FfiConverterUInt64.write(value.atHome, into: &buf)
     }
 }
 
@@ -12157,63 +12156,6 @@ public func FfiConverterTypeHeldBack_lift(_ buf: RustBuffer) throws -> HeldBack 
 #endif
 public func FfiConverterTypeHeldBack_lower(_ value: HeldBack) -> RustBuffer {
     return FfiConverterTypeHeldBack.lower(value)
-}
-
-
-/**
- * A change others wait for: who wrote it, and its operation ID.
- */
-public struct HeldBackBy: Equatable, Hashable {
-    public let author: String
-    public let operation: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(author: String, operation: String) {
-        self.author = author
-        self.operation = operation
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension HeldBackBy: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeHeldBackBy: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HeldBackBy {
-        return
-            try HeldBackBy(
-                author: FfiConverterString.read(from: &buf), 
-                operation: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: HeldBackBy, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.author, into: &buf)
-        FfiConverterString.write(value.operation, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeHeldBackBy_lift(_ buf: RustBuffer) throws -> HeldBackBy {
-    return try FfiConverterTypeHeldBackBy.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeHeldBackBy_lower(_ value: HeldBackBy) -> RustBuffer {
-    return FfiConverterTypeHeldBackBy.lower(value)
 }
 
 
@@ -13427,7 +13369,7 @@ public struct Notices: Equatable, Hashable {
     public let noHome: Bool
     public let cameSecond: CameSecond?
     /**
-     * Sections where something this device wrote waits for older changes.
+     * Sections where something this device wrote has no effect.
      */
     public let heldBack: [HeldBack]
 
@@ -13435,7 +13377,7 @@ public struct Notices: Equatable, Hashable {
     // declare one manually.
     public init(pending: [Pending], activations: [SeenActivation], owed: [Owed], controllersWithoutSlot: [String], vaultRetiring: Bool, noHome: Bool, cameSecond: CameSecond?, 
         /**
-         * Sections where something this device wrote waits for older changes.
+         * Sections where something this device wrote has no effect.
          */heldBack: [HeldBack]) {
         self.pending = pending
         self.activations = activations
@@ -23847,31 +23789,6 @@ fileprivate struct FfiConverterSequenceTypeHeldBack: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeHeldBackBy: FfiConverterRustBuffer {
-    typealias SwiftType = [HeldBackBy]
-
-    public static func write(_ value: [HeldBackBy], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeHeldBackBy.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HeldBackBy] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [HeldBackBy]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeHeldBackBy.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterSequenceTypeHome: FfiConverterRustBuffer {
     typealias SwiftType = [Home]
 
@@ -26350,7 +26267,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() != 46436) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() != 27828) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json() != 46348) {

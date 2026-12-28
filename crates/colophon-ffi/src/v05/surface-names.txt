@@ -884,10 +884,9 @@ record:GatewayToolCall.save
 record:HeadRef
 record:Header
 record:HeldBack
-record:HeldBack.changes
+record:HeldBack.at_home
+record:HeldBack.here
 record:HeldBack.namespace
-record:HeldBack.waits_for
-record:HeldBackBy
 record:HistoryPage
 record:HistoryPage.entries
 record:HistoryPage.more

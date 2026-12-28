@@ -1563,14 +1563,14 @@ impl AccountEngine {
             Ok(())
         })
     }
-    /// What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+    /// What this device wrote and the library never took (JSON), under an earlier key, or on top of such a change before the
+    /// library had a home: `changes`, oldest first, each with its
     /// `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
     /// (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
     /// yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
     /// section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-    /// take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
-    /// until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
-    /// holds: a change that only didn't arrive yet looks the same.
+    /// take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that only didn't arrive yet looks
+    /// the same.
     pub fn unsent_json(&self, of: Unsent) -> Result<String, AccountError> {
         let (files, of) = (of.apart_files.iter().cloned().collect(), UnsentOf::new(of)?);
         self.run(|e| {

@@ -691,12 +691,8 @@ pub(crate) fn notices(n: &acc::Notices) -> Notices {
             .iter()
             .map(|held| HeldBack {
                 namespace: held.namespace.clone(),
-                changes: held.changes,
-                waits_for: held
-                    .waits_for
-                    .iter()
-                    .map(|(author, operation)| HeldBackBy { author: author.clone(), operation: operation.clone() })
-                    .collect(),
+                here: held.here,
+                at_home: held.at_home,
             })
             .collect(),
     }

@@ -678,12 +678,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         made to build()
     }
 
-    /** What an earlier key of this app wrote and the library never took. */
+    /** What this app wrote and the library never took. */
     suspend fun unsentChanges(): UnsentChanges = gated {
         unlockIfPossible()
         val engine = engine?.takeIf { !locked } ?: throw SessionError.NotReady()
         val of = WrittenAgainFile(configuration.privateDirectory).unsent(earlierMembers())
-        if (of.earlier.isEmpty()) UnsentChanges() else UnsentChange.list(engine.run { it.unsentJson(of) })
+        UnsentChange.list(engine.run { it.unsentJson(of) })
     }
 
     private fun earlierMembers() = configuration.earlierMembers ?: throw SessionError.NotReady()

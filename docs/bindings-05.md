@@ -599,7 +599,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `SeenActivation` | `seq: u64`, `transition: String`, `signers: list<String>`, `components: list<String>`, `receipted: list<Receipted>` | An activation the person has not seen. |
 | `Owed` | `member: String`, `namespace: String`, `epoch: u64`, `provisional: bool` | A share a member is owed (§9.4). |
 | `Notices` | `pending: list<Pending>`, `activations: list<SeenActivation>`, `owed: list<Owed>`, `controllers_without_slot: list<String>`, `vault_retiring: bool`, `no_home: bool`, `came_second: CameSecond?`, `held_back: list<HeldBack>` | What the person must be shown (§17.5). |
-| `HeldBack` | `namespace: string`, `changes: u64`, `waits_for: list<{author, operation}>` | Changes of this device that wait for older ones no home has. |
+| `HeldBack` | `namespace: string`, `here: u64`, `at_home: u64` | Changes of this device that have no effect: how many stay on it, for the person to have them written again, and how many a home has already. |
 | `AccountDenial` | `reason: AccountDenialReason`, `reason_raw: optional<String>`, `detail: String` | A write refused for access reasons: `reason` is one of notGranted, revoked, expired, budgetSpent, notReadable, unavailable. |
 | `HeadRef` | `namespace: String`, `digest: String` | Facts about a prepared action a host may show or follow up on. |
 | `ActionInfo` | `name: String`, `rekey_owed: bool`, `owed_namespaces: list<String>`, `walk_incomplete: bool`, `kept: list<String>`, `heads: list<HeadRef>` | Facts about a prepared action. |

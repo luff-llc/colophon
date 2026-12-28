@@ -122,7 +122,7 @@ fn at_the_other_home(name: &str, access: &str, out: bool) {
 /// `gone` wrote `early`, which reached one device and no home. That device, a member like any other, wrote `later`
 /// on it. Once `gone` is out, or may only read, no one but that device has both.
 /// It hands in the record of someone who is still let in, and not that of one whose removal kept nothing of it: that stays
-/// on the device, and what was written above it has no effect until the clocks there catch up.
+/// on the device, and what was written above it stays with it.
 #[test]
 fn a_member_hands_in_what_its_own_records_build_on() {
     for removed in [false, true] {
@@ -200,12 +200,11 @@ fn hands_in(removed: bool) {
     let mut reader = member_engine(&f, &f.host, &own, &laptop, at + 8 * SEC);
     let faults = relay_pass(&mut reader, &own, &key.id, &mut RealRelay::new(&home), &f.host, at + 9 * SEC);
     assert!(faults.is_empty(), "{faults:?}");
-    assert!(own.get(&later.0).is_some());
-    assert_eq!(own.get(&early.0).is_some(), !removed);
-    assert_eq!(reader.record_verdict(&later.0).unwrap(), writer.record_verdict(&later.0).unwrap());
-    if !removed {
-        let path = &early.0;
-        assert_eq!(reader.record_verdict(path).unwrap(), writer.record_verdict(path).unwrap());
+    for (path, _) in [&early, &later] {
+        assert_eq!(own.get(path).is_some(), !removed);
+        if !removed {
+            assert_eq!(reader.record_verdict(path).unwrap(), writer.record_verdict(path).unwrap());
+        }
     }
 }
 
