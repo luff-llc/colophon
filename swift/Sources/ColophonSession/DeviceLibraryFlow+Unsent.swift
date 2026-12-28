@@ -15,7 +15,7 @@ extension DeviceLibraryFlow {
         let found: UnsentChanges
         do {
             if syncing { found = try await session.unsentChanges() } else {
-                guard case .synced(at: .some) = Self.syncStatus(of: session) else { return }
+                guard case .synced(at: _?) = Self.syncStatus(of: session) else { return }
                 found = try await session.worker.unsentChanges()
             }
         } catch {
