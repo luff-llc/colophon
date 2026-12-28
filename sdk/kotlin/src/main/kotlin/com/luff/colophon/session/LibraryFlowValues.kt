@@ -42,8 +42,8 @@ sealed class LibraryFlowNotice {
     data class KeyRemovalWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** Device [name] was removed, but its key [key] is still one of the library's: the person removes it in Keys. */
     data class RemovedDeviceKeyStays(val name: String, val key: String, /** No other key changes keys: another one is added first. */ val isLastOwner: Boolean = false) : LibraryFlowNotice()
-    /** Device [name] was removed. An older key with its name, which may be its own, stays ([LibraryDevice.mayHoldKey]): the person looks in Keys. */
-    data class RemovedDeviceMayHoldKey(val name: String) : LibraryFlowNotice()
+    /** Device [name] was removed. An older key, called [key] in Keys, which may be its own, stays ([LibraryDevice.mayHoldKey]): the person looks there. */
+    data class RemovedDeviceMayHoldKey(val name: String, val key: String = name) : LibraryFlowNotice()
     /** Device [name] was removed; its key goes too, but only once the library's delay is over: until [untilMs], when known. */
     data class RemovedDeviceKeyWaits(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** Key [name] stays: another change took effect before its removal, or someone stopped it ([LibraryKey.removalEnded]). */
@@ -193,7 +193,7 @@ data class LibraryKey(
     val lastUsedMs: Long? = null,
     /** The device that held it, which was removed: whoever has that device can still use this key ([LibraryPageFacts.removedDeviceKeys]). */
     val removedDevice: String? = null,
-    /** Only its name says that [removedDevice] held it: it is an older key, which names no holder. */
+    /** [removedDevice] may have held it: it is an older key, which names no holder. It has the device's name, or the library was made with it and that was its first device. */
     val removedDeviceIsByName: Boolean = false,
     /**
      * Its removal, asked for on this device, waits no more and it is still a key: another change took effect first, which
@@ -242,10 +242,12 @@ data class LibraryDevice(
     /** The key [keyId] is the only one that changes keys: it stays when the device goes. */
     val keyIsLastOwner: Boolean = false,
     /**
-     * An older key, one that doesn't say which device holds it, has this device's name. Only its name says so, so it stays
-     * when the device is removed: the person looks in Keys.
+     * An older key, one that doesn't say which device holds it, has this device's name, or the library was made with it and
+     * this is its first device. That proves nothing, so the key stays when the device is removed: the person looks in Keys.
      */
     val mayHoldKey: Boolean = false,
+    /** That key's name in Keys. */
+    val mayHoldKeyName: String? = null,
 )
 
 /** An app or agent that was given access. [hasEnded]: its end passed; it stays listed so it can be given access again. */

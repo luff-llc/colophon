@@ -1599,8 +1599,11 @@ export class SessionWorker {
       let custody = await this.ownerCustody(controller);
       const ownerKey = await keyDescriptorOf(controller);
       const ownerId = glue.account_key_id(ownerKey.signing);
-      const controllers: { key: KeyDescriptor; label: string; roles: glue.ControllerRole[] }[] =
-        [{ key: ownerKey, label: 'Owner', roles: [glue.ControllerRole.Approve, glue.ControllerRole.Control, glue.ControllerRole.Recover] }];
+      // This device's own key names it as its holder, so it goes with the device. A passkey is no one device's,
+      // and an app let in by itself is no device.
+      const holder = ownerKey.form === glue.SignForm.Webauthn || this.configuration.memberKind !== glue.AccountMemberKind.Device ? undefined : await keyIdOf(this.memberKeys);
+      const controllers: { key: KeyDescriptor; label: string; roles: glue.ControllerRole[]; holder?: string }[] =
+        [{ key: ownerKey, label: 'Owner', ...(holder === undefined ? {} : { holder }), roles: [glue.ControllerRole.Approve, glue.ControllerRole.Control, glue.ControllerRole.Recover] }];
       const slots: { id: string; label: string }[] = [{ id: ownerId, label: 'Owner' }];
       if (this.configuration.recoveryKeys) {
         const d = await keyDescriptorOf(this.configuration.recoveryKeys);
@@ -1619,7 +1622,7 @@ export class SessionWorker {
       if (this.configuration.headQuorum !== undefined) policy.headQuorum = this.configuration.headQuorum;
       // The shared catalog is never declared bare at genesis: `ensureCatalog` declares it with its kind documents.
       const params = new glue.CreateParams(this.configuration.memberLabel, withoutCatalog(this.libraryNamespaces).sort(),
-        controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, undefined, [])),
+        controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, c.holder, [])),
         slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, JSON.stringify(policy), [ownerId], [ownerId],
         expiresMs === undefined ? undefined : this.testLibrarySpec(this.homes[0]!, expiresMs));
       const identity: Identity = { kind: 'controller', id: ownerId };

@@ -1367,13 +1367,13 @@ class DeviceLibraryFlow(
         val waitingChanges = st.notices.waiting
         val removed = st.members.filter { it.kind == AccountMemberKind.DEVICE && it.revokedAt != null }
         val here = st.members.filter { it.kind == AccountMemberKind.DEVICE && it.revokedAt == null }.map { it.label }.toSet()
+        fun removedByName(c: Controller): String? = if (c.label in here) null else removed.lastOrNull { it.label == c.label }?.label
         /** The device that held key [c] and was removed, or, for a key that names no holder, may have. */
         fun removedHolder(c: Controller): String? = when {
             c.form == SignForm.WEBAUTHN || c.id == deviceOwnerId -> null
             // One that was let in again under the same ID holds it, removed or not before.
             c.holder != null -> if (st.members.any { it.id == c.holder && it.revokedAt == null }) null else removed.lastOrNull { it.id == c.holder }?.label
-            c.label in here -> null
-            else -> removed.lastOrNull { it.label == c.label }?.label
+            else -> makerOf(c, st.members)?.takeIf { it.revokedAt != null }?.label ?: removedByName(c)
         }
         val askedRemovals = askedRemovals(st.libraryId)
         val dates = _entryDates.value
@@ -1428,12 +1428,13 @@ class DeviceLibraryFlow(
             val keyId = if (m.id == st.memberId) deviceKeys.firstOrNull { it.id == deviceOwnerId }?.id
                 else deviceKeys.firstOrNull { it.holder == m.id }?.id
             // A name proves nothing: another device can have had it.
-            val mayHold = keyId == null && m.id != st.memberId && deviceKeys.any { it.label == m.label && it.holder == null && it.id != deviceOwnerId }
+            val mayHold = if (m.id == st.memberId) null else deviceKeys.firstOrNull { it.id != deviceOwnerId && it.id != keyId &&
+                (makerOf(it, st.members)?.id == m.id || (keyId == null && it.label == m.label && it.holder == null)) }
             val row = LibraryFollowing.worst(st.readers, m.id)
             LibraryDevice(m.id, m.label, m.id == st.memberId, _entryDates.value[m.since.toLong()], keyId,
                 m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs),
                 row?.let(LibraryFollowing::of), row?.app?.ifEmpty { null }, LibraryFollowing.lastSeen(st.readers, m.id),
-                keyIsLastOwner = keyId != null && st.isLastOwner(keyId), mayHoldKey = mayHold)
+                keyIsLastOwner = keyId != null && st.isLastOwner(keyId), mayHoldKey = mayHold != null, mayHoldKeyName = mayHold?.label)
         }
     }
 
@@ -1820,8 +1821,8 @@ class DeviceLibraryFlow(
             val device = out ?: return@act
             val held = key
             if (held?.isLastOwner == true) _notice.value = LibraryFlowNotice.RemovedDeviceKeyStays(device.name, held.name, isLastOwner = true)
-            else if (device.mayHoldKey) _notice.value = LibraryFlowNotice.RemovedDeviceMayHoldKey(device.name)
             else if (held != null) removeKeyOf(session, device, held)
+            if (device.mayHoldKey && notice.value == null) _notice.value = LibraryFlowNotice.RemovedDeviceMayHoldKey(device.name, device.mayHoldKeyName ?: device.name)
             refreshDates(session)
         }
     }
