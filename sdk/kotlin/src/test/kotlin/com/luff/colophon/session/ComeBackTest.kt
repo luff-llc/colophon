@@ -763,7 +763,7 @@ class ComeBackTest {
         settled(session); settled(library)
         assertEquals(UnsentChanges(waiting = mapOf(lost to 3)), session.unsentChanges())
         assertFalse("\"one\"" in library.view("notes"))
-        asker.flow.removeDevice(lost)
+        asker.flow.removeDevice(asker.flow.facts(session.state.value).devices.single { it.id == lost })
         assertTrue(session.state.value.members.first { it.id == lost }.revokedAt != null, "${asker.flow.notice.value} ${session.lastError}")
         settled(session); settled(library)
         assertEquals(UnsentChanges(), session.unsentChanges())
