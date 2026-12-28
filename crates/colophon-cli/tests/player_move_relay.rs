@@ -28,7 +28,9 @@ impl Transport for Homes {
         } else {
             &mut self.0
         };
-        let mut reply = target.send(request)?;
+        let mut reply = target
+            .send(request)
+            .map_err(|e| format!("{:?} {}: {e}", request.method, request.url))?;
         // The other home may still be waiting for the primary to forward its signed head.
         // Only retry the same authority upload. Never supply the head from the client.
         if request.method == Method::Post && request.url.ends_with("/authority") {
@@ -217,6 +219,10 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     .unwrap_err();
     assert_eq!(denied.reason(), "revoked");
 
+    // A reader that knows the new main home goes offline before the first one retires.
+    let returning = tmp.0.join("returning");
+    join(&returning, original, "Returning reader", "--read");
+    assert_eq!(note(&returning), original_note);
     let replacement = format!("{SECOND}/v1/libraries/{account}");
     // Both slots are known before either home can see a peer. Only the transport addresses
     // change. Each relay signs and forwards its own heads through its scheduler.
@@ -240,6 +246,21 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
         advance(4 * 86_400_000);
         run(&owner, &["--as", "owner", "sync"]);
         run(&owner, &["--as", "owner", "sync"]);
+        if change[1] == "main" {
+            run(&returning, &["sync"]);
+            let known = run(&returning, &["homes"]);
+            assert!(known["syncFault"].is_null(), "{known}");
+            assert_eq!(known["homes"].as_array().unwrap().len(), 2, "{known}");
+            assert!(
+                known["homes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|home| home["main"] == true
+                        && home["endpoints"][0] == format!("{replacement}/")),
+                "{known}"
+            );
+        }
     }
     std::env::remove_var("COLOPHON_PROVISION_TOKEN");
     let homes = run(&owner, &["homes"]);
@@ -256,6 +277,15 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
         assert_eq!(head.len(), 64);
     }
     drop(first);
+    run(&returning, &["sync"]);
+    let caught_up = run(&returning, &["homes"]);
+    assert!(caught_up["syncFault"].is_null(), "{caught_up}");
+    assert_eq!(caught_up["homes"], homes["homes"]);
+    assert_eq!(note(&returning), original_note);
+    assert_eq!(
+        episode(&returning)["heads"]["position"],
+        before["heads"]["position"]
+    );
 
     // The original player never learned the replacement address. A second player joins
     // there, goes offline and misses its own removal. Its next sync must reach that home.
