@@ -41,7 +41,7 @@ export interface LibraryKey {
 export interface RemovedHolder {
   readonly name?: string;
   readonly isCertain: boolean;
-  /** One with its name is in the library: it may be the same one, let in again, that still uses the key. */
+  /** Another one with its name, or one let in since, is in the library: it may be the same one, back, that still uses the key. */
   readonly mayBeBack: boolean;
 }
 

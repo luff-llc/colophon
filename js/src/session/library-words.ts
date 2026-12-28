@@ -232,7 +232,7 @@ export class LibraryFlowWords {
           : `“${notice.name}” becomes a key ${when(notice.dueMs, nowMs)}. Until then it waits, so a lost or stolen key can’t add keys unseen. Come back to ${KeysWords.title} then to finish.`;
       case 'keyChangeUnread': return `“${notice.name}” isn’t a key yet. Read the change that adds it in ${KeysWords.waitingChanges} and finish it there, then choose ${KeysWords.finishAdding}.`;
       case 'lastKey': return 'This is the last key that can change your library’s keys, so it can’t be removed. Add another key first.';
-      case 'deviceKeyStays': return `The device was removed, but its key ${this.quotedKey(notice.key)} is still a key of your library. Remove it in ${KeysWords.title}, so it can’t change your library’s keys.`;
+      case 'deviceKeyStays': return `The device was removed, but ${notice.wasChosen ? 'the' : 'its'} key ${this.quotedKey(notice.key)}${notice.wasChosen ? ', which you chose to remove too,' : ''} is still a key of your library. Remove it in ${KeysWords.title}, so it can’t change your library’s keys.`;
       case 'deviceMayHoldKey': return `${notice.isApp ? 'Its access' : 'The device'} was removed, but it may still hold a key of your library: a key ${notice.name === undefined ? 'without a name' : `called “${notice.name}”`} stays. Check ${KeysWords.title}, and remove that key if it was ${notice.isApp ? 'its own' : 'this device’s'}.`;
       case 'changeNeedsProposal':
         return `Your library’s own rules make this change wait, so it has to be proposed. On the computer that made your library, run colophon keys remove or colophon revoke with its name. It could take effect ${when(nowMs + notice.delayMs, nowMs)}.`;
@@ -340,14 +340,14 @@ export class LibraryFlowWords {
     return sentenceCase([
       ...(!key.isBeingRemoved ? [] : [until === undefined ? 'being removed' : until <= nowMs ? finish : `being removed: gone ${when(until, nowMs)}`]),
       ...(key.madeMs === undefined ? [] : [`made ${day(key.madeMs, nowMs)}`]),
-      ...(!key.removedHolder ? [] : [key.removedHolder.isCertain ? 'its device was removed' : key.removedHolder.mayBeBack ? 'may be a removed device’s, or one’s that is back' : 'may be a removed device’s']),
+      ...(!key.removedHolder ? [] : [key.removedHolder.isCertain ? 'its device was removed' : key.removedHolder.mayBeBack ? 'may be a removed device’s, or another’s that is in your library' : 'may be a removed device’s']),
     ].join(' · '));
   }
   /** Over the Library page, for each of `keys.ofRemovedDevices`: a removed device's key is still a key. */
   removedDeviceKey(key: LibraryKey): string {
     const { name, isCertain, mayBeBack } = key.removedHolder ?? { isCertain: false, mayBeBack: false }, who = name === undefined ? 'A device without a name' : `“${name}”`;
     if (key.isBeingRemoved) return `${who} was removed. ${isCertain ? 'Its key' : `The key ${this.quotedKey(key)}, which may be its own,`} is being removed too: ${KeysWords.title} shows until when.`;
-    if (mayBeBack) return `${who} was removed, and a device with that name is in your library again. A key called ${this.quotedKey(key)} may be either’s. If you use the one that is back, keep the key.`;
+    if (mayBeBack) return `${who} was removed. A key called ${this.quotedKey(key)} may be its own, or that of a device that is in your library. Open ${KeysWords.title} on your other devices: if one shows it as its own key, keep it. If none does, ${key.isLastOwner ? 'add another key first, then remove it' : 'remove it'}.`;
     const what = isCertain ? 'but its key can still change your library.' : `but it may still hold a key of your library: a key called ${this.quotedKey(key)} stays.`;
     return `${who} was removed, ${what} ${key.isLastOwner ? 'Add another key first, then remove' : isCertain ? `Open ${KeysWords.title} and remove` : `Check ${KeysWords.title}, and if it was that device’s, remove`} ${this.quotedKey(key)}.`;
   }

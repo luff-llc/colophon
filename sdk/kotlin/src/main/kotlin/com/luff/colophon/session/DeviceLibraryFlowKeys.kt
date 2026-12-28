@@ -418,12 +418,24 @@ private fun holderDevice(key: Controller, st: SessionState, nowMs: Long): Accoun
 }
 
 /**
- * Who may hold [key] because they made the library: the first device, app or agent let in, removed or not. Only for a key the
+ * The computer that works with [key], while it is in: the `colophon` tool calls the device it makes "<key's label>'s device". It
+ * can have come after another first device, one whose name the key has or not: it is this one's key all the same.
+ */
+internal fun toolsDeviceOf(key: Controller, members: List<AccountMember>): AccountMember? {
+    if (key.holder != null || key.form == SignForm.WEBAUTHN) return null
+    val names = toolDeviceLabels(key.label.trim())
+    return members.firstOrNull { m -> m.kind == AccountMemberKind.DEVICE && m.revokedAt == null && !m.provisional && names.any { it.equals(m.label.trim(), ignoreCase = true) } }
+}
+
+/**
+ * Who may hold [key] because they made the library: a computer called after the key ([toolsDeviceOf]), else the first device,
+ * app or agent let in, removed or not. Only for a key the
  * library was made with that changes keys and names no holder, as every one did before a new library's key named its
  * device. Nothing in the library proves it, so such a key goes with them only when the person says so.
  */
 internal fun makerOf(key: Controller, members: List<AccountMember>): AccountMember? {
     if (key.holder != null || key.form == SignForm.WEBAUTHN || key.provisional || key.addedSeq != 1uL || ControllerRole.CONTROL !in key.roles) return null
+    toolsDeviceOf(key, members)?.let { return it }
     val people = setOf(AccountMemberKind.DEVICE, AccountMemberKind.APP, AccountMemberKind.AGENT)
     val first = members.filter { it.kind in people && !it.provisional }.minByOrNull { it.since } ?: return null
     // Let in again under the same ID, it holds the key now.

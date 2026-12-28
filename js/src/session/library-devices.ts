@@ -36,8 +36,9 @@ export interface LibraryDevice extends MemberAccess {
    */
   readonly mayHoldKey?: true;
   /**
-   * That key, where it can be removed along with the device if the person says so (`remove(row, { alsoKey: true })`). Not the
-   * last one that can change the library, this device's own or a computer's, nor one that another device may still use.
+   * That key, where it can be removed along with the device if the person says so (`remove(row, { alsoKey: true })`): only the
+   * one the library was made with, for its first device. Not where it is the last that can change the library, this device's own
+   * or a computer's, or where another device may still use it.
    */
   readonly offeredKey?: LibraryKey;
 }
@@ -73,7 +74,7 @@ export class LibraryDevices {
     let left: LibraryKey[] = [];
     await this.flow.step(async () => {
       const { flow, session } = this;
-      if (left.length > 0) return this.takeOutKeys(left);
+      if (left.length > 0) return this.takeOutKeys(left, alsoKey ? shown.offeredKey?.id : undefined);
       const device = this.rows.find(d => d.id === shown.id);
       if (!device || device.isThisDevice) throw new SessionError('invalidCommand');
       if (!flow.canChangeKeys) return flow.set({ notice: { kind: 'cannotChangeKeys' } });
@@ -82,27 +83,27 @@ export class LibraryDevices {
       const possible = device.mayHoldKey && member ? flow.keys.rows.find(k => k.id === this.possibleKey(member, session.libraryKeys.find(c => c.id === key?.id))?.id) : undefined;
       if (!await flow.putOut(device.id)) return;
       left = [...(key ? [key] : []), ...(alsoKey && device.offeredKey ? [device.offeredKey] : [])];
-      await this.takeOutKeys(left);
+      await this.takeOutKeys(left, alsoKey ? device.offeredKey?.id : undefined);
       // What went wrong with its own key is said first; Keys lists the other one all the same.
       if (device.mayHoldKey && !alsoKey && !flow.state.notice) flow.set({ notice: { kind: 'deviceMayHoldKey', ...(possible?.name === undefined ? {} : { name: possible.name }) } });
     });
   }
-  /** One after the other, each as it is by then. `left` keeps what is still to do, for a step that asks about someone first. */
-  private async takeOutKeys(left: LibraryKey[]): Promise<void> {
+  /** One after the other, each as it is by then. `left` keeps what is still to do, for a step that asks about someone first. `chosen` is the one the person chose. */
+  private async takeOutKeys(left: LibraryKey[], chosen?: string): Promise<void> {
     while (left.length > 0) {
       const now = this.flow.keys.rows.find(k => k.id === left[0]!.id);
-      if (now) await this.takeOutKey(now);
+      if (now) await this.takeOutKey(now, now.id === chosen);
       left.shift();
     }
   }
-  private async takeOutKey(key: LibraryKey): Promise<void> {
+  private async takeOutKey(key: LibraryKey, wasChosen: boolean): Promise<void> {
     const { flow } = this;
     try {
       if (key.isLastOwner) throw new SessionError('invalidCommand');
       await flow.keys.takeOut(key);
     } catch (error) {
       // The device is out, its key is not: never "nothing changed".
-      flow.set({ notice: { kind: 'deviceKeyStays', key } });
+      flow.set({ notice: { kind: 'deviceKeyStays', key, ...(wasChosen ? { wasChosen: true as const } : {}) } });
       if (error instanceof LeavesBehindError) throw error;
     }
   }
@@ -132,16 +133,27 @@ export class LibraryDevices {
   }
   private possibleKey(member: AccountMember, held?: Controller): Controller | undefined {
     if (member.id === this.session.memberId) return undefined;
-    const own = this.flow.ownKeyNow;
-    return this.session.libraryKeys.find(k => k.form === glue.SignForm.Raw && !k.provisional && k.holder === undefined && k.id !== own && k.id !== held?.id &&
-      (this.makerOf(k)?.id === member.id || member.kind === glue.AccountMemberKind.Device && !held && k.label === member.label));
+    const own = this.flow.ownKeyNow, keys = this.session.libraryKeys.filter(k => k.form === glue.SignForm.Raw && !k.provisional && k.holder === undefined && k.id !== own && k.id !== held?.id);
+    return keys.find(k => this.makerOf(k)?.id === member.id)
+      ?? (member.kind === glue.AccountMemberKind.Device && !held ? keys.find(k => k.label === member.label && !this.toolsDeviceOf(k)) : undefined);
   }
   /**
-   * Who may hold `key` because they made the library with it: the first device, app or agent in it, removed or not. Only for a
-   * key that names no holder. Nothing in the library proves it, so such a key goes with them only when the person says so.
+   * The computer that works with `key`, while it is in: the `colophon` tool calls the device it makes "<the key's name>'s device".
+   * A computer can have come after another first device, one whose name the key has or not: it is this one's key all the same.
+   */
+  private toolsDeviceOf(key: Controller): AccountMember | undefined {
+    if (key.holder !== undefined || key.form !== glue.SignForm.Raw) return undefined;
+    const label = key.label.trim().toLowerCase(), names = [`${label}'s device`, `${label}’s device`];
+    return this.session.state.members.find(m => m.kind === glue.AccountMemberKind.Device && m.revokedAt === undefined && !m.provisional && names.includes(m.label.trim().toLowerCase()));
+  }
+  /**
+   * Who may hold `key` because they made the library with it: a computer called after the key, else the first device, app or
+   * agent in it, removed or not. Only for a key that names no holder. Nothing in the library proves it, so such a key goes with them only when the person says so.
    */
   private makerOf(key: Controller): AccountMember | undefined {
     if (key.holder !== undefined || key.form !== glue.SignForm.Raw || key.provisional || key.addedSeq !== 1n || !key.roles.includes(glue.ControllerRole.Control)) return undefined;
+    const computer = this.toolsDeviceOf(key);
+    if (computer) return computer;
     const { members } = this.session.state, kinds: glue.AccountMemberKind[] = [glue.AccountMemberKind.Device, glue.AccountMemberKind.App, glue.AccountMemberKind.Agent];
     const first = members.filter(m => kinds.includes(m.kind) && !m.provisional).reduce<AccountMember | undefined>((a, m) => a && a.since <= m.since ? a : m, undefined);
     // Let in again under the same ID, it holds the key now.
@@ -149,13 +161,13 @@ export class LibraryDevices {
   }
   /** Whether an app or agent may hold a key, because it made the library. @internal */
   keyMadeBy(member: AccountMember): Controller | undefined { return this.possibleKey(member); }
-  /** The key `member` may hold, as a row, where it can be removed with it. */
+  /** The key `member` may hold as the one that made the library, as a row, where it can be removed with it. A key that only has its name isn't offered. */
   private offered(member: AccountMember, keyId?: string): LibraryKey | undefined {
     const { flow, session } = this, held = session.libraryKeys.find(k => k.id === keyId), key = this.possibleKey(member, held);
     // The computer that made the library works with this key, and is no device with the app.
-    if (!key || !flow.canChangeKeys || /['’]s device$/i.test(member.label.trim())) return undefined;
+    if (!key || this.makerOf(key)?.id !== member.id || !flow.canChangeKeys || /['’]s device$/i.test(member.label.trim())) return undefined;
     // Another one with its name may be the one that uses it.
-    if (session.members.some(m => m.id !== member.id && m.revokedAt === undefined && m.label === member.label)) return undefined;
+    if (session.members.some(m => m.id !== member.id && m.revokedAt === undefined && !m.provisional && m.label === member.label)) return undefined;
     const row = flow.keys.rows.find(k => k.id === key.id);
     return row && !row.isLastOwner && !row.isBeingRemoved ? row : undefined;
   }
@@ -163,9 +175,11 @@ export class LibraryDevices {
   removedHolderOf(key: Controller): RemovedHolder | undefined {
     if (key.form !== glue.SignForm.Raw || key.id === this.flow.ownKeyNow) return undefined;
     const { members } = this.session.state, isHere = (m: AccountMember): boolean => m.revokedAt === undefined && !m.provisional;
+    // The same one can come back under any name.
+    const cameLater = (o: AccountMember, m: AccountMember): boolean => (o.kind === glue.AccountMemberKind.Device || o.kind === glue.AccountMemberKind.App) && m.revokedAt !== undefined && o.since > m.revokedAt;
     const told = (m: AccountMember, isCertain: boolean): RemovedHolder => {
       const name = m.label ? glue.account_shown_name(m.label) : undefined;
-      return { ...(name === undefined ? {} : { name }), isCertain, mayBeBack: !isCertain && members.some(o => isHere(o) && o.label === m.label) };
+      return { ...(name === undefined ? {} : { name }), isCertain, mayBeBack: !isCertain && members.some(o => isHere(o) && o.id !== this.session.memberId && (o.label === m.label || cameLater(o, m))) };
     };
     if (key.holder !== undefined) {
       const holder = members.some(m => m.id === key.holder && isHere(m)) ? undefined : members.filter(m => m.id === key.holder && m.revokedAt !== undefined).at(-1);
@@ -174,8 +188,8 @@ export class LibraryDevices {
     const maker = this.makerOf(key);
     if (maker) return isHere(maker) ? undefined : told(maker, false);
     // A name proves nothing: while a device has it, the key is taken for that one's.
-    if (members.some(m => isHere(m) && m.label === key.label)) return undefined;
-    const named = members.filter(m => m.kind === glue.AccountMemberKind.Device && m.revokedAt !== undefined && m.label === key.label).at(-1);
+    if (this.toolsDeviceOf(key) || members.some(m => isHere(m) && m.label === key.label)) return undefined;
+    const named = members.filter(m => m.kind === glue.AccountMemberKind.Device && m.revokedAt !== undefined && key.addedSeq < m.revokedAt && m.label === key.label).at(-1);
     return named && told(named, false);
   }
 

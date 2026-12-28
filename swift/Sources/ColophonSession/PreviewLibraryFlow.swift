@@ -385,7 +385,7 @@ import Observation
         await work {
             devices.removeAll { $0.id == shown.id && !$0.isThisDevice }
             if alsoKey, let key = shown.offeredKey { keys.removeAll { $0.id == key.id } }
-            else if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name)) }
+            else if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name, key: shown.mayHoldKeyName)) }
         }
     }
     public func removeAccess(_ shown: LibraryAccess) async {

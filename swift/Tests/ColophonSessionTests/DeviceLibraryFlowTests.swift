@@ -3151,7 +3151,7 @@ import ColophonHosts
         let row = try #require(pad.flow.devices.first { $0.id == gone })
         #expect(row.mayHoldKey && row.makesThisDeviceAKey, "\(row)")
         await pad.flow.removeDevice(row)
-        #expect(pad.flow.notice?.kind == .becameKeyAnd(.deviceMayHoldKey(name: row.name), stillIn: nil),
+        #expect(pad.flow.notice?.kind == .becameKeyAnd(.deviceMayHoldKey(name: row.name, key: row.mayHoldKeyName), stillIn: nil),
                 "\(String(describing: pad.flow.notice)) \(String(describing: pad.flow.lastFailure))")
         #expect(!pad.flow.devices.contains { $0.id == gone })
         await pad.session.lock()
@@ -3504,8 +3504,9 @@ import ColophonHosts
 
     /// The device that made the library holds a key from the start: it goes with the device, as any other device's does. In a
     /// library made before that key named its device nothing proves it, so it stays, and the person hears it before and after,
-    /// unless they choose to remove it too.
-    @Test(arguments: [(false, false), (true, false), (true, true)]) func theDeviceThatMadeTheLibraryAndItsKey(older: Bool, alsoKey: Bool) async throws {
+    /// unless they choose to remove it too. When the home then refuses that second change, they hear which key stays.
+    @Test(arguments: [(false, false, false), (true, false, false), (true, true, false), (true, true, true)])
+    func theDeviceThatMadeTheLibraryAndItsKey(older: Bool, alsoKey: Bool, refused: Bool) async throws {
         let fixture = try Fixture()
         let passkey = TestPasskey(rp: "example.org")
         let (account, home) = try await fixture.libraryWithPasskey(passkey)
@@ -3546,6 +3547,43 @@ import ColophonHosts
         #expect(shown.name == maker.label, "\(shown.name)")
         let question = words.removeDeviceConfirmation(lost, unsent: flow.unsent).message
         #expect(question.contains(older ? "the key “\(lost.name)” of your library, which stays unless you choose" : "its key is removed too"), "\(question)")
+        if older {
+            let people = session.members
+            // Out, and one let in since, under any name: the key may be either's. One that was in before is another.
+            var gone = maker
+            gone.revokedAt = 900
+            let others = people.filter { $0.id != maker.id }
+            func mark(since: UInt64) -> Bool? {
+                var back = maker
+                (back.id, back.label, back.since) = ("back", "New phone", since)
+                session.members = others + [gone, back]
+                return flow.keys.first { $0.id == made.id }?.removedDeviceMayBeBack
+            }
+            #expect(mark(since: 901) == true)
+            #expect(mark(since: 899) == false)
+            // A computer called after the key works with it, whichever device was first: it isn't offered, and nobody is told
+            // to remove it once that first device is out.
+            var first = maker, computer = maker
+            first.label = "Owner"
+            (computer.id, computer.label, computer.since) = ("computer", "Owner's device", 899)
+            session.members = others + [first, computer]
+            let old = try #require(flow.devices.first { $0.id == maker.id }), works = try #require(flow.devices.first { $0.id == "computer" })
+            #expect(!old.mayHoldKey && old.offeredKey == nil && old.keyID == nil, "\(old)")
+            #expect(works.mayHoldKey && works.offeredKey == nil, "\(works)")
+            first.revokedAt = 900
+            session.members = others + [first, computer]
+            let its = try #require(flow.keys.first { $0.id == made.id })
+            #expect(!its.mayBeOfRemovedDevice && !its.isOfRemovedDevice && its.kind == .computer, "\(its)")
+            // An app that made the library: its key is said by the name Keys has for it.
+            var app = maker
+            app.kind = .app
+            session.members = others + [app]
+            let row = try #require(flow.access.first { $0.id == maker.id })
+            let inKeys = try #require(flow.keys.first { $0.id == made.id }).name
+            #expect(row.mayHoldKey && row.mayHoldKeyName == inKeys, "\(row)")
+            #expect(words.removeAccessConfirmation(row).message.contains("the key named “\(inKeys)” in Keys"))
+            session.members = people
+        }
         #expect(lost.offeredKey?.id == (older ? made.id : nil) && (words.alsoRemoveKey(lost)?.hasPrefix("Also remove the key “\(lost.name)”") ?? false) == older)
         if !older {
             // Nobody was shown a choice there.
@@ -3553,15 +3591,36 @@ import ColophonHosts
             #expect(flow.notice?.cause == .changedMeanwhile && flow.devices.contains { $0.id == maker.id }, "\(String(describing: flow.notice))")
         }
 
+        // The home takes the device's removal, whose rules still name the key, and refuses the rules without it.
+        if refused {
+            home.answer = { request in
+                guard request.method == .post, request.url.hasSuffix("/authority"),
+                      let sent = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any], let entries = sent["entries"] as? [[String: Any]],
+                      entries.contains(where: { entry in
+                          guard let body = (entry["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                                let change = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
+                          return change["law"] is [String: Any] && body.range(of: Data(made.id.utf8)) == nil
+                      }) else { return nil }
+                return HttpAnswer(status: 403, headers: [], body: refusalBody("refused:notGranted"))
+            }
+        }
         await flow.removeDevice(lost, alsoKey: alsoKey)
         #expect(!flow.devices.contains { $0.id == maker.id }, "\(String(describing: flow.notice))")
+        if refused {
+            home.answer = nil
+            #expect(session.libraryKeys.contains { $0.id == made.id })
+            #expect(flow.notice?.kind == .removedDeviceKeyStays(device: lost.name, key: lost.name, isLastOwner: false, wasChosen: true),
+                    "\(String(describing: flow.notice))")
+            await session.lock()
+            return
+        }
         guard older, !alsoKey else {
             #expect(flow.notice == nil, "\(String(describing: flow.notice))")
             #expect(!session.libraryKeys.contains { $0.id == made.id })
             await session.lock()
             return
         }
-        #expect(flow.notice?.kind == .deviceMayHoldKey(name: maker.label), "\(String(describing: flow.notice))")
+        #expect(flow.notice?.kind == .deviceMayHoldKey(name: maker.label, key: shown.name), "\(String(describing: flow.notice))")
         asOlder()
         // Keys shows it by the name the notice gives, not as the key of the one device that is left or of a computer.
         let left = try #require(flow.keys.first { $0.id == made.id })
@@ -3580,7 +3639,7 @@ import ColophonHosts
         asOlder()
         #expect(session.members.contains { $0.id != maker.id && $0.label == maker.label && $0.revokedAt == nil })
         let either = try #require(flow.keys.first { $0.id == made.id })
-        #expect(either.removedDeviceMayBeBack && words.keyLine(either).contains("one’s that is back"), "\(either)")
+        #expect(either.removedDeviceMayBeBack && words.keyLine(either).contains("another’s that is in your library"), "\(either)")
         await session.lock()
     }
 
@@ -3619,7 +3678,8 @@ import ColophonHosts
         // An agent whose name reads the same is let in after the person was asked: nothing is removed.
         let agent = try await letIn("sam’s iphone", .agent)
         let doubted = try row(phone)
-        #expect(doubted.keyID == nil && doubted.mayHoldKey)
+        // Only the key the library was made with is offered: here nothing but a name speaks for it.
+        #expect(doubted.keyID == nil && doubted.mayHoldKey && doubted.offeredKey == nil)
         await flow.removeDevice(first)
         #expect(flow.notice != nil && flow.devices.contains { $0.id == phone })
         flow.dismissNotice()
@@ -3627,7 +3687,7 @@ import ColophonHosts
         #expect(words.removeDeviceConfirmation(doubted, unsent: flow.unsent).message.contains("It may also hold the key named “Sam’s iPhone”"))
         await flow.removeDevice(doubted)
         #expect(!flow.devices.contains { $0.id == phone } && session.libraryKeys.contains { $0.id == phoneKey })
-        #expect(flow.notice?.kind == .deviceMayHoldKey(name: "Sam’s iPhone"), "\(String(describing: flow.notice))")
+        #expect(flow.notice?.kind == .deviceMayHoldKey(name: "Sam’s iPhone", key: doubted.mayHoldKeyName), "\(String(describing: flow.notice))")
         flow.dismissNotice()
         try await session.revoke(memberID: agent, publish: true)
 
