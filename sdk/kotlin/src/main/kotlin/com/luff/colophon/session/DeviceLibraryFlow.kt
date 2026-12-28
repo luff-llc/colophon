@@ -678,8 +678,12 @@ class DeviceLibraryFlow(
             when (state.value) {
                 is LibraryFlowState.FoundRecords -> ColophonDevice.waitingAdmission(app)?.let { _notice.value = LibraryFlowNotice.WaitsToBeLetIn(it.knownEnd(settings.now())) }
                 // After a wait nobody handed it the library's keys yet: a passkey doesn't, a device with a key of its own does.
-                is LibraryFlowState.Unavailable -> candidate?.takeIf { it.worker.isOwedKeys() }?.let {
-                    _notice.value = LibraryFlowNotice.OpensWithAnotherDevice(exists = it.state.value.libraryKeys.any(Controller::handsOnKeys))
+                is LibraryFlowState.Unavailable -> candidate?.takeIf { it.worker.isOwedKeys() }?.let { session ->
+                    val own = KeyCustody.keyId(deviceOwner)
+                    fun another() = session.state.value.libraryKeys.any { it.id != own && it.handsOnKeys() }
+                    // The history kept here can be older than such a key: that there is none is said only after a whole sync.
+                    val exists = another() || withTimeoutOrNull(LOOK_FOR_KEYS_MS) { session.syncWhole() } != true || another()
+                    _notice.value = LibraryFlowNotice.OpensWithAnotherDevice(exists)
                 }
                 else -> {}
             }
@@ -2377,6 +2381,8 @@ class DeviceLibraryFlow(
     companion object {
         /** How often the app looks whether another device allowed the bring-in, while the person is here. */
         private const val JOURNEY_CHECK_MS = 30_000L
+        /** How long an app without the library's keys looks for another key that could hand them on. */
+        private const val LOOK_FOR_KEYS_MS = 10_000L
         /**
          * How long a device's request to join can be allowed after it was made: the rule Swift and the `colophon` CLI
          * keep (`JOIN_REQUEST_LIFETIME_MS`). The waiting screen shows when its request ends.

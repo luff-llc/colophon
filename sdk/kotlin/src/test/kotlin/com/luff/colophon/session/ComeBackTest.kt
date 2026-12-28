@@ -1051,6 +1051,12 @@ class ComeBackTest {
             delay(until + 1_500 - System.currentTimeMillis())
             fawn.flow.signInWithPasskey(address)
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = false), fawn.flow.notice.value)
+            fawn.restart()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = false), fawn.flow.notice.value)
+            // A device can have become a key since: without the home the app doesn't say that there is none.
+            fawn.online = false
+            fawn.restart()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = true), fawn.flow.notice.value)
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
     }
 

@@ -430,10 +430,8 @@ data class WaitingChange(
     internal var letsInOnly: String? = null
         private set
     /** It lets [member] in by [request] and does nothing beside it. */
-    internal fun letsIn(member: String, request: ByteArray) = letsInOnly(member) &&
+    internal fun letsIn(member: String, request: ByteArray) = letsInOnly != null && admits.singleOrNull()?.id == member &&
         java.util.Base64.getDecoder().decode(letsInOnly).contentEquals(request)
-    /** It lets [member] in and does nothing beside it. */
-    internal fun letsInOnly(member: String) = letsInOnly != null && admits.singleOrNull()?.id == member
     internal companion object {
         /** `lawWaitingJson`'s rows. */
         @Suppress("UNCHECKED_CAST")

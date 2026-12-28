@@ -4262,9 +4262,9 @@ import os
                     throw error
                 }
             }
-            // A device's or a computer's own key reads, so it can hand the library's keys on.
+            // Another device's or a computer's own key reads, so it can hand the library's keys on.
             let anotherCan = admissionSession.libraryKeys.contains {
-                $0.form != .webauthn && $0.roles.contains(.control) && !$0.suspended && !$0.provisional
+                $0.id != deviceOwner && $0.form != .webauthn && $0.roles.contains(.control) && !$0.suspended && !$0.provisional
             }
             await admissionSession.lock()
             if owed { throw KeysNotHandedOn(anotherCan: anotherCan) }

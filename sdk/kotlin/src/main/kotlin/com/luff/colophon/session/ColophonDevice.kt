@@ -660,17 +660,18 @@ object ColophonDevice {
     }
 
     /**
-     * The change that lets this app into the library its records are of, while that waits, as the history kept here says it.
-     * Nothing is asked or written.
+     * The change that lets this app into the library its records are of by the request stored here, as the next sign-in
+     * takes it up, while that waits and as the history kept here says it. Nothing is asked or written.
      */
     internal suspend fun waitingAdmission(app: DeviceApp): WaitingChange? {
         val library = DeviceAuthority.localLibrary(app.medium, app.now()) ?: return null
         val me = app.memberKeyId()
+        val request = try { app.medium.read(OwnRequest.path(me)) } catch (_: StorageException) { return null }
         val engine = app.deviceSecrets.key(library).use { key ->
             ColophonEngine.open(source = MediumSource(app.medium), listing = app.medium.listing().map { ListedPath(it.path, it.version) },
                 identity = AccountIdentity(AccountIdentityKind.MEMBER, me), account = library, deviceKey = key, nowMs = app.now())
         }
-        try { return WaitingChange.list(engine.run { it.lawWaitingJson() }).filter { it.letsInOnly(me) }.minByOrNull { it.dueMs } }
+        try { return WaitingChange.list(engine.run { it.lawWaitingJson() }).filter { it.letsIn(me, request) }.minByOrNull { it.dueMs } }
         finally { engine.lock() }
     }
 
