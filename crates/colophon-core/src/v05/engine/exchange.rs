@@ -448,7 +448,7 @@ struct Home {
     split: Option<Split>,
     /// The seq and digest of the history entry this pass's latest head covers, when the account accepted it.
     accepted_head: Option<(u64, String)>,
-    /// Up to where the head kept beside the files says that this home has the history, as last read or written here.
+    /// Up to where the head kept beside the files says that this home has the history, as read or written in this pass.
     kept_seq: u64,
     /// The request in flight, and whether it carried a call (for the 401 retry).
     last_item: Option<Queued>,
@@ -1087,6 +1087,8 @@ impl<S: RecordSource> Engine<S> {
                 h.ahead = None;
                 h.split = None;
                 h.accepted_head = None;
+                // Another engine may have written that file since, or a write of this one been lost.
+                h.kept_seq = 0;
                 h.refreshed_for_call = false;
                 h.authority_refused = false;
                 h.authority_conflict = false;
@@ -3482,10 +3484,13 @@ impl<S: RecordSource> Engine<S> {
         report.store.push((path, head));
     }
 
-    /// The head file at `path` as it is now, whichever engine wrote it last. `None` where there is none: a host is never
-    /// asked for a file that isn't listed.
+    /// The head file at `path` as it is now, whichever engine wrote it last, also one that came since the files were
+    /// listed. `None` where there is none.
     fn head_beside(&self, path: &str) -> Option<crate::Result<Vec<u8>>> {
-        self.ix.listing.contains(path).then(|| self.source.read(path))
+        match self.ix.listing.contains(path) {
+            true => Some(self.source.read(path)),
+            false => self.source.read_unlisted(path).ok().map(Ok),
+        }
     }
 
     /// Keep this `head` of the home that decides if it says more than the one beside the files: that the home has more of
@@ -3507,7 +3512,8 @@ impl<S: RecordSource> Engine<S> {
                 None => None,
             },
         };
-        let known = kept.as_deref().and_then(|kept| {
+        // What this home didn't sign says nothing, whatever it claims.
+        let known = kept.as_deref().filter(|kept| self.account.signed_by(home, kept)).and_then(|kept| {
             let (seq, digest) = claimed_head(kept)?;
             Some((seq, digest, claims(kept)?.1))
         });

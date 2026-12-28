@@ -833,10 +833,12 @@ struct Meanwhile<'a> {
     inner: &'a mut dyn Wire,
     src: &'a MemSource,
     file: (&'a str, &'a [u8]),
+    again: bool,
 }
 impl Wire for Meanwhile<'_> {
     fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
-        if req.method == Method::Post {
+        // Where none is there yet it comes once, before the home's first answer.
+        if self.src.get(self.file.0).is_none() || (self.again && req.method == Method::Post) {
             self.src.put(self.file.0, self.file.1.to_vec());
         }
         self.inner.call(host, req, now_ms)
@@ -847,7 +849,8 @@ impl Wire for Meanwhile<'_> {
 /// nothing back that another engine brought there.
 #[test]
 fn a_home_that_went_back_takes_nothing_back_that_another_engine_sent() {
-    for seen in [true, false] {
+    // In the last of these no word is there when this engine lists the files.
+    for (seen, listed) in [(true, true), (false, true), (false, false)] {
         let mut w = world();
         let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
         let (f, _) = w.pass('l', Mode::Honest, NOW);
@@ -868,8 +871,10 @@ fn a_home_that_went_back_takes_nothing_back_that_another_engine_sent() {
         let made = owner.account().head();
         assert_eq!(w.s.sim.head_seq(), made.0, "the home has it");
         let word = src.get(&path).filter(|word| *word != old).expect("the home's word that it has it");
-        if !seen {
-            src.put(&path, old);
+        match (seen, listed) {
+            (true, _) => {}
+            (false, true) => src.put(&path, old),
+            (false, false) => src.remove(&path),
         }
         if seen {
             w.laptop.refresh(src.listing()).unwrap();
@@ -879,7 +884,7 @@ fn a_home_that_went_back_takes_nothing_back_that_another_engine_sent() {
         for at in [now, now + 1_000] {
             let mut stale = Wrapped { inner: &mut w.s.sim, mode: Mode::Stale(Box::new(frozen.clone())), seen: vec![] };
             // The word comes while this engine syncs, between what it read of the files and the refusal.
-            let mut meanwhile = Meanwhile { inner: &mut stale, src: &src, file: (&path, &word) };
+            let mut meanwhile = Meanwhile { inner: &mut stale, src: &src, file: (&path, &word), again: listed };
             let faults = sync_pass(&mut w.laptop, &src, &home, &mut meanwhile, &w.host, at);
             assert!(!faults.is_empty() && (!seen || faults == [Fault::Rollback { home: home.clone() }]), "{seen} {faults:?}");
             assert_eq!((w.laptop.account().head(), w.laptop.late_changes()), (made.clone(), vec![]), "{seen}");
@@ -922,6 +927,120 @@ fn a_lost_write_of_the_homes_word_is_made_up_for() {
     engine_finish(&mut anew, &w.host, &src, action);
     assert_eq!(sync_pass(&mut anew, &src, &home, &mut w.s.sim, &w.host, now + 3_000), []);
     assert_eq!(w.s.sim.head_seq(), before.0 + 1);
+}
+
+/// One exchange pass of which no `heads/` file reaches the storage.
+fn pass_losing_the_word(e: &mut Engine<MemSource>, src: &MemSource, home: &str, sim: &mut SimHome, host: &Host, now: i64) -> usize {
+    let mut lost = 0;
+    e.advance(now).unwrap();
+    e.refresh(src.listing()).unwrap();
+    loop {
+        match e.exchange_next(home).unwrap() {
+            Step::Done => return lost,
+            Step::Request(r) => {
+                let answer = sim.call(host, &r, now);
+                for (path, bytes) in e.exchange_answer(home, r.ticket, answer).unwrap().store {
+                    match path.starts_with("heads/") {
+                        true => lost += 1,
+                        false => src.put(&path, bytes),
+                    }
+                }
+            }
+            _ => panic!("no call was asked for"),
+        }
+    }
+}
+
+/// The word that the home has a change is written at the next sync if its write was lost, though the home says nothing new.
+#[test]
+fn a_lost_write_of_what_the_home_has_is_made_up_for() {
+    for versioned in [false, true] {
+        let mut w = world();
+        let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+        let src = if versioned { MemSource::versioned() } else { MemSource::new() };
+        let files = device_source(&w.s);
+        files.listing().iter().for_each(|path| src.put(path, files.get(path).unwrap()));
+        let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+        let path = format!("heads/{home}.json");
+        let old = src.get(&path).unwrap();
+        let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+        engine_finish(&mut owner, &w.host, &src, action);
+        assert!(pass_losing_the_word(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 1_000) > 0);
+        assert_eq!((w.s.sim.head_seq(), src.get(&path)), (owner.account().head().0, Some(old.clone())));
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000), []);
+        let word = src.get(&path).unwrap();
+        assert_ne!(word, old, "{versioned}");
+        // It is written once.
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 3_000), []);
+        assert_eq!(src.get(&path), Some(word), "{versioned}");
+    }
+}
+
+/// The proof of a change that came too late was lost, and so was the state of the engine that took it back. The home's
+/// earlier word beside the files says that it never had the change, so the next to open them gets on as well.
+#[test]
+fn a_lost_proof_is_found_again_by_whoever_opens_the_files_next() {
+    let mut w = world();
+    let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+    let before = owner.account().head();
+    let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+    engine_finish(&mut owner, &w.host, &src, action);
+    let made = owner.account().head();
+    let now = NOW + 600_000;
+    assert!(pass_losing_the_word(&mut owner, &src, &home, &mut w.s.sim, &w.host, now) > 0);
+    assert_eq!((owner.account().head(), owner.late_changes().len()), (before.clone(), 1));
+    drop(owner);
+    let mut anew = controller_engine(&w.s.f, &w.host, &src, &d, now + 1_000);
+    assert_eq!(anew.account().head(), made);
+    sync_pass(&mut anew, &src, &home, &mut w.s.sim, &w.host, now + 1_000);
+    assert_eq!((anew.account().head(), anew.late_changes()), (before.clone(), vec![made.1]));
+    let third = controller_engine(&w.s.f, &w.host, &src, &d, now + 2_000);
+    assert_eq!((third.account().head(), third.late_changes().len()), (before, 1));
+}
+
+/// A file in the place of the home's word that the home never signed is replaced, however far it claims to go.
+#[test]
+fn what_the_home_did_not_sign_is_no_word_of_it() {
+    let mut w = world();
+    let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+    let path = format!("heads/{home}.json");
+    let mut word: Value = serde_json::from_slice(&src.get(&path).unwrap()).unwrap();
+    let body = decode_base64(word["body"].as_str().unwrap(), 4_096).unwrap();
+    let mut body: Value = serde_json::from_slice(&body).unwrap();
+    body["authority"]["seq"] = json!(999);
+    word["body"] = json!(STANDARD.encode(serde_json::to_vec(&body).unwrap()));
+    let planted = serde_json::to_vec(&word).unwrap();
+    src.put(&path, planted.clone());
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 1_000), []);
+    assert_ne!(src.get(&path), Some(planted));
+    let anew = controller_engine(&w.s.f, &w.host, &src, &d, NOW + 2_000);
+    assert_eq!(anew.account().head(), owner.account().head());
+}
+
+/// The receipt that a home gave for a change stays with the files, and says that it had the change: a copy of that home
+/// from before takes nothing back from whoever opens them.
+#[test]
+fn a_receipt_says_that_the_home_had_the_change() {
+    let (mut s, ci, mut e, src) = approver(NOW + HOUR);
+    assert!(sync_pass(&mut e, &src, &s.home, &mut s.sim, &s.f.host, NOW).is_empty());
+    let without = s.sim.clone();
+    let agent = lets_an_agent_in(&mut s, &ci, &mut e, &src, NOW);
+    assert!(sync_pass(&mut e, &src, &s.home, &mut s.sim, &s.f.host, NOW + 1_000).is_empty());
+    let stands = e.account().head();
+    assert_eq!((stands.0, is_in(&e, &agent)), (without.head_seq() + 1, true));
+    let path = format!("heads/{}.json", s.home);
+    src.put(&path, without.head_env(&s.f.host, NOW + 600_000).unwrap());
+    let open = || controller_engine(&s.f, &s.f.host, &src, &s.f.d.clone(), NOW + 601_000);
+    assert_eq!((open().account().head(), open().late_changes()), (stands.clone(), vec![]));
+    let receipts: Vec<_> = src.listing().into_iter().filter(|path| path.starts_with("receipts/")).collect();
+    assert!(!receipts.is_empty());
 }
 
 /// The home's word beside the files goes on while an app is closed, as another engine hears more. That is no damage to a
