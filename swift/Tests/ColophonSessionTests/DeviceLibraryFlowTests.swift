@@ -2829,6 +2829,112 @@ import ColophonHosts
         await owner.lock()
     }
 
+    /// A phone, let in by the passkey, that writes two things its home never gets, and another device that owns the library.
+    private func phoneWithUnsentChanges() async throws -> (fixture: Fixture, app: DeviceApp, ceremonies: FlowPasskey, home: SimHome, owner: ColophonSession, member: String) {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8))
+        let other = fixture.flow(fixture.app("Other", items: MemoryKeychainItems(), transport: home), named: "Other", ceremonies: ceremonies)
+        await other.signInWithPasskey()
+        let owner = try #require(other.session, "\(String(describing: other.lastFailure))")
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems())
+        let line = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = line
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        let member = try #require(session.memberID)
+        #expect(await session.syncNow())
+        #expect(await owner.syncNow())
+        line.breaksOff = true
+        for title in ["One", "Two"] {
+            _ = try await session.perform(try .saveLink(url: try #require(URL(string: "https://example.org/\(title)")), title: title),
+                                          observed: session.observedRevision)
+        }
+        await session.lock()
+        app.homeTransport = home
+        return (fixture, app, ceremonies, home, owner, member)
+    }
+
+    /// The records and the app's own files came back from a backup, and the keys didn't: the device gets a new key from
+    /// the passkey, and still knows the old one was its own. What that one never sent is listed once it is removed.
+    @Test func aRestoredDeviceKnowsItsOldKey() async throws {
+        let (fixture, phone, ceremonies, home, owner, old) = try await phoneWithUnsentChanges()
+        var app = phone
+        #expect(try app.earlierMembers().isEmpty)
+        app.keychain = fixture.keychain(MemoryKeychainItems())
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        guard case .foundRecords = flow.state else { Issue.record("expected records without a key: \(flow.state)"); return }
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        let new = try #require(session.memberID)
+        #expect(new != old)
+        #expect(try app.earlierMembers() == [old])
+        #expect(await session.syncNow())
+        // The phone the backup is of may still be in use, and sends its own changes.
+        #expect(try await session.unsentChanges() == UnsentChanges())
+        #expect(await owner.syncNow())
+        try await owner.revoke(memberID: old, publish: true)
+        #expect(await session.syncNow())
+        let left = try await session.unsentChanges()
+        #expect(left.changes.count == 2 && left.changes.allSatisfy { $0.refusal == nil }, "\(left)")
+        await session.lock()
+
+        // The next start finds the new key noted, and the old one still.
+        let again = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await again.start()
+        let reopened = try #require(again.session, "\(again.state)")
+        #expect(reopened.memberID == new)
+        #expect(await reopened.syncNow())
+        #expect(try await reopened.unsentChanges() == left)
+        let rest = try await reopened.writeUnsent(left.changes)
+        #expect(rest.changes.isEmpty, "\(rest)")
+        #expect(await reopened.syncNow())
+        #expect(home.holds(prefix: "ops/\(new)/reading.saved/").count == 2)
+        #expect(home.holds(prefix: "ops/\(old)/reading.saved/").isEmpty, "no old signature leaves the device")
+        await reopened.lock()
+        await owner.lock()
+    }
+
+    /// The note names a key that was never this device's. What the device holds of that key is at most shown, and only
+    /// once the library removed the key: nothing leaves without a pick.
+    @Test func aNoteThatNamesAnotherDevicesKeySendsNothing() async throws {
+        let (fixture, phone, ceremonies, home, owner, theirs) = try await phoneWithUnsentChanges()
+        let app = fixture.app("Tablet", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(app, named: "Tablet", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        let first = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        let member = try #require(first.memberID)
+        #expect(await first.syncNow())
+        await first.lock()
+        let from = try phone.records.resolve(), to = try app.records.resolve()
+        let held = Set(try to.listing().map(\.path))
+        let unsent = try from.listing(prefix: "ops/\(theirs)/").map(\.path).filter { !held.contains($0) }
+        #expect(!unsent.isEmpty)
+        try to.write(try unsent.map { MediumWrite(path: $0, bytes: try from.read($0)) })
+        let note = OwnKeys(in: app.privateContainer)
+        try note.note(theirs)
+        try note.note(member)
+
+        let again = fixture.flow(app, named: "Tablet", ceremonies: ceremonies)
+        await again.start()
+        let session = try #require(again.session, "\(again.state)")
+        #expect(try app.earlierMembers() == [theirs])
+        #expect(await session.syncNow())
+        #expect(try await session.unsentChanges() == UnsentChanges())
+        #expect(await owner.syncNow())
+        try await owner.revoke(memberID: theirs, publish: true)
+        #expect(await session.syncNow())
+        #expect(try await session.unsentChanges().changes.count == 2)
+        #expect(await session.syncNow())
+        #expect(home.holds(prefix: "ops/\(theirs)/reading.saved/").isEmpty)
+        #expect(home.holds(prefix: "ops/\(member)/reading.saved/").isEmpty)
+        await session.lock()
+        await owner.lock()
+    }
+
     /// The device knows how far this library's history went, and a home that serves another one gets no signature.
     @Test(arguments: [true, false]) func thePasskeyHoldsToTheHistoryTheDeviceKnew(asking: Bool) async throws {
         let fixture = try Fixture()
