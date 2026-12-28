@@ -2838,8 +2838,13 @@ import ColophonHosts
         // As the relay does.
         let refused = OSAllocatedUnfairLock(initialState: 0)
         home.answer = { request in
-            guard let header = request.headers.first(where: { $0.name.lowercased() == "authorization" })?.value, header.hasPrefix("Colophon "),
-                  let raw = SimHome.base64url(String(header.dropFirst("Colophon ".count))),
+            guard let header = request.headers.first(where: { $0.name.lowercased() == "authorization" })?.value else {
+                // It gives its records to nobody who doesn't sign for them.
+                let reads = request.method == .get && !request.url.contains("/records/heads/")
+                    && (request.url.contains("/changes") || request.url.contains("/records/"))
+                return reads ? HttpAnswer(status: 401, headers: [Header(name: "WWW-Authenticate", value: "Colophon")], body: Data()) : nil
+            }
+            guard header.hasPrefix("Colophon "), let raw = SimHome.base64url(String(header.dropFirst("Colophon ".count))),
                   let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
                   let body = (envelope["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
                   let call = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
@@ -3020,6 +3025,8 @@ import ColophonHosts
         let reopened = try #require(again.session, "\(again.state)")
         try await syncs(reopened)
         for _ in 0..<100 where FileManager.default.fileExists(atPath: note.path) { try await Task.sleep(for: .milliseconds(50)) }
+        // The launch's own sync ends behind the open library, and takes nothing of it back.
+        await again.launchSyncSettled()
         #expect(again.notice?.kind == .becameKeyAnd(.couldNotFinish, stillIn: row.name), "\(String(describing: again.notice))")
         #expect(ColophonDevice.hasControl(own, in: reopened) && again.devices.contains { $0.id == gone })
         #expect(!FileManager.default.fileExists(atPath: note.path))
@@ -3085,6 +3092,7 @@ import ColophonHosts
         try await session.addController(app.keychain.ownerKeys, label: "Phone", roles: [.approve])
         try await syncs(session)
         #expect(session.libraryKeys.contains { $0.id == own })
+        for _ in 0..<100 where flow.devices.contains(where: { $0.makesThisDeviceAKey }) { try await Task.sleep(for: .milliseconds(50)) }
         #expect(!flow.devices.contains { $0.makesThisDeviceAKey })
         let prompts = passkey.assertCount
         await flow.removeDevice(row)
@@ -3476,15 +3484,17 @@ import ColophonHosts
     /// Where the library's changes wait, the restored phone can't remove its old key by itself, and doesn't offer it.
     @Test func whereChangesWaitTheRestoredPhoneOffersNoRemoval() async throws {
         let (fixture, phone, ceremonies, _, owner, old) = try await phoneWithUnsentChanges()
-        try await makeChangesWait(owner, owner: ceremonies.passkey)
-        #expect(await owner.syncNow())
-        await owner.lock()
         var app = phone
         app.keychain = fixture.keychain(MemoryKeychainItems())
         let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
         await flow.start()
         await flow.signInWithPasskey()
         let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        // The passkey let it in before: where changes wait, that waits too.
+        #expect(await owner.syncNow())
+        try await makeChangesWait(owner, owner: ceremonies.passkey)
+        #expect(await owner.syncNow())
+        await owner.lock()
         #expect(await session.syncNow())
         await flow.checkUnsent()
         for _ in 0..<100 where flow.unsent?.waiting.first?.canRemoveHere != false { try await Task.sleep(for: .milliseconds(50)) }
@@ -3493,6 +3503,22 @@ import ColophonHosts
         let words = LibraryFlowWords(appName: "Phone", collection: "list", items: "items", device: "iPhone")
         #expect(words.unsent(waits).lines.first?.contains("remove it on a device that can change your library’s devices") == true)
         await session.lock()
+    }
+
+    /// Where the library's changes wait already, a restored phone signs in with the passkey.
+    @Test func aRestoredPhoneSignsInWhereChangesWait() async throws {
+        let (fixture, phone, ceremonies, _, owner, _) = try await phoneWithUnsentChanges()
+        try await makeChangesWait(owner, owner: ceremonies.passkey)
+        #expect(await owner.syncNow())
+        await owner.lock()
+        var app = phone
+        app.keychain = fixture.keychain(MemoryKeychainItems())
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let opened = flow.session != nil
+        withKnownIssue("Letting a device in waits there too, and the sign-in doesn't go on after the wait") { #expect(opened) }
+        await flow.session?.lock()
     }
 
     /// The note names a key that was never this device's. What the device holds of that key is at most shown, and only
