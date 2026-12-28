@@ -1103,11 +1103,11 @@ impl<S: RecordSource> Engine<S> {
         // A checkpoint covers a path only for the exact bytes it saw. Where the bytes now at a
         // covered path are other bytes, the memo did not apply (it is keyed by the exact
         // bytes), the path was judged again, and the open says so instead of claiming a clean
-        // resume (0.3 §7.1).
+        // resume (0.3 §7.1). A home's head is written anew whenever the home has more, and judged by its signature.
         let mut changed: Vec<String> = self
             .restored
             .iter()
-            .filter(|(p, e)| self.ix.have.get(*p).is_some_and(|h| h.sha != sha_of(e)))
+            .filter(|(p, e)| !is_replaceable(p) && self.ix.have.get(*p).is_some_and(|h| h.sha != sha_of(e)))
             .map(|(p, _)| p.clone())
             .collect();
         changed.sort();

@@ -924,6 +924,31 @@ fn a_lost_write_of_the_homes_word_is_made_up_for() {
     assert_eq!(w.s.sim.head_seq(), before.0 + 1);
 }
 
+/// The home's word beside the files goes on while an app is closed, as another engine hears more. That is no damage to a
+/// file the app had read, so it opens from its saved state as before and may do what needs every file read.
+#[test]
+fn a_newer_word_of_the_home_is_no_damage_to_the_files() {
+    let mut w = world();
+    let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+    let path = format!("heads/{home}.json");
+    let old = src.get(&path).unwrap();
+    let saved = owner.save([7; 32]).unwrap();
+    let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+    engine_finish(&mut owner, &w.host, &src, action);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 1_000), []);
+    assert_ne!(src.get(&path), Some(old));
+    let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(support::data_modules::registry());
+    let me = colophon_core::v05::account::Identity::Controller(d);
+    let mut kept = Engine::open(src.clone(), src.listing(), me, options, Some(&saved), NOW + 2_000).unwrap();
+    kept.load().unwrap();
+    assert_eq!((kept.open_mode(), kept.source_faults()), (&colophon_core::v05::engine::OpenMode::Resumed, &[][..]));
+    kept.check_final_sync_reads().unwrap();
+    assert_eq!(kept.account().head(), owner.account().head());
+}
+
 /// Whoever reads the files alone comes to the same as the engine: when a change came too late, once it is made again, and
 /// long after.
 #[test]
