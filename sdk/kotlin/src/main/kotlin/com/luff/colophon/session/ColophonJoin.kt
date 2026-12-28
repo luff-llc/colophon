@@ -365,7 +365,12 @@ class ColophonJoin(
         }
         session.restore()
         if (session.libraryId != account) throw JoinError.Rejected("refused:conflict", "the session opened another account")
-        session.approveOwnRequest(request)
+        // This device's key can be in already, as when the app left and kept it. A library never lets a removed one in again.
+        val own = session.state.value.members.filter { it.id == member && !it.provisional }
+        if (own.none { it.revokedAt == null }) {
+            if (own.isNotEmpty()) { session.shutdown(); throw JoinError.Rejected("refused:revoked", OWN_KEY_REMOVED) }
+            session.approveOwnRequest(request)
+        }
         // Returned once the home holds the grant: this member's own key then reads the history there.
         repeat(ATTEMPTS) {
             session.syncNow()
@@ -546,6 +551,8 @@ class ColophonJoin(
         /** The result a home gives a call from a key no grant names (spec 0.5 keeps it; `refused:notGranted` is reserved). */
         const val WAITING_CODE = "refused:revoked"
         private const val MAX_PAGES = 4096
+        /** What a passkey's verified history says of this device's key, unlike a home that refuses the passkey. */
+        internal const val OWN_KEY_REMOVED = "the library removed this device's key"
         /** Reads of the history and head in one [fetchHistory] when the signed head moved meanwhile. */
         const val ATTEMPTS = 3
         /** Spec §2.4's portability floor for envelopes: the most entry bytes a joining device holds. */

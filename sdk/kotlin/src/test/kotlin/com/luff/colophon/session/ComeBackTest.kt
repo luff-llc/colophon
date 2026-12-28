@@ -880,6 +880,31 @@ class ComeBackTest {
         assertEquals(asker.keys.id, Json.obj(file.readText())!!["current"])
     }
 
+    /** An app that left comes back with the passkey over the records it kept, with the key it still has. */
+    @Test(timeout = 300_000)
+    fun anAppThatLeftComesBackWithThePasskey() = inWorld {
+        val key = asker.keys.id
+        note(asker.open(), "before"); settled(asker.open()); settled(library)
+        asker.flow.leave()
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.signInWithPasskey(address)
+        assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
+        assertEquals(key, asker.keys.id)
+        assertTrue("\"before\"" in asker.open().view("notes"))
+        note(asker.open(), "after"); settled(asker.open()); settled(library)
+        assertTrue("\"after\"" in library.view("notes"))
+        asker.restart()
+        assertEquals(library.libraryId, asker.open().libraryId)
+        // One that was removed after it left comes back with a new key.
+        asker.flow.leave()
+        library.revoke(key); settled(library)
+        asker.restart()
+        asker.flow.signInWithPasskey(address)
+        assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
+        assertNotEquals(key, asker.keys.id)
+    }
+
     /** Another library's passkey doesn't let the app in: it goes on asking. */
     @Test(timeout = 300_000)
     fun aForeignPasskeyLeavesTheAppAsking() = inWorld {

@@ -337,7 +337,8 @@ object ColophonDevice {
         val home = note.home
         val session = if (home != null) {
             ColophonJoin.recoverWithPasskey(app.configuration(note, NoOwner), note.account, home, passkey, note.passkey) { found ->
-                ColophonSession(app.configuration(note, owner(found)))
+                // An app that left this library kept its records: they are in use again once the passkey opened the library.
+                ColophonSession(app.configuration(note, owner(found))).also { it.worker.takeUp() }
             }
         } else {
             val id = note.passkey ?: throw SessionError.OwnerRequired()

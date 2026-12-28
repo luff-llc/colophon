@@ -896,7 +896,21 @@ class DeviceLibraryFlow(
         app.memberKeyId()
         val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, previous?.passkey)
         app.notes.write(attempt)
-        try { letInWithPasskey(attempt, passkey) }
+        try {
+            try { letInWithPasskey(attempt, passkey) }
+            catch (e: JoinError.Rejected) {
+                if (e.detail != ColophonJoin.OWN_KEY_REMOVED || app !== original || journeys.hasPair || !app.canReplaceMemberKey) throw e
+                // It was removed after it left: it asks with a new key, as [askToBeLetInAgain] does, and the passkey answers. When the
+                // person closes that prompt, it goes on waiting.
+                app.checkReplaceMemberKey()
+                ColophonDevice.owe(app, target.libraryId, target)
+                candidate = null
+                machine.reset()
+                ColophonDevice.settleRemoval(app)
+                waitForAnswer()
+                if (state.value is LibraryFlowState.Waiting) letInWithPasskey(app.notes.read() ?: throw SessionError.DestinationChanged(), passkeys.authenticator())
+            }
+        }
         catch (e: Exception) {
             // Never clear a different selection, or a passkey already saved by a successful sign-in.
             if (app.notes.read() == attempt) {
