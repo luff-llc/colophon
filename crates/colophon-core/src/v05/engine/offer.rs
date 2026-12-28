@@ -240,7 +240,7 @@ fn result_of(answer: &Response) -> Option<String> {
 fn may_pass(code: &str) -> bool {
     matches!(
         code.strip_prefix("refused:").unwrap_or(code),
-        "newerFormat" | "early" | "window" | "overQuota" | "historyQuota" | "pendingFull" | "proposerFull" | "vetoFull"
+        "newerFormat" | "early" | "window" | "overQuota" | "historyQuota" | "diskFull" | "pendingFull" | "proposerFull" | "vetoFull"
             | "subscriptionLapsed"
     )
 }

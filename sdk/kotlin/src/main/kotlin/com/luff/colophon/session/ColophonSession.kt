@@ -86,7 +86,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     @Volatile private var syncOn = false
     @Volatile private var dueOn = false
     private var plannedDue: Long? = null
-    private var syncFailures = 0
+    @Volatile internal var syncFailures = 0
+        private set
     /** Every home of this library is on a live stream, so none is polled: it says when something changed. */
     @Volatile internal var homesLive = false
         set(value) {
@@ -94,6 +95,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             field = value
             if (lost) requestSync(JobTrigger.HOME_EVENT)
         }
+    /** What the homes that asked for time left of the last exchange. */
+    @Volatile private var homeWait: SessionWorker.HomeWait? = null
     private var watchJob: Job? = null
     private var batchJob: Job? = null
     private var usable = false
@@ -915,7 +918,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         val started = System.currentTimeMillis()
         set { copy(syncState = HomeSyncState.Syncing) }
         return try {
+            homeWait = null
             val result = worker.exchange()
+            homeWait = result?.wait
             // Locking can discard the engine after the phase check. Keep the last real exchange.
             if (result == null || phase == SessionPhase.Locked) {
                 set { copy(syncState = previous) }
@@ -977,19 +982,22 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     /**
      * One exchange, then when the next one is wanted without a trigger: never while every home is on a live stream, the
-     * fallback poll otherwise, and a capped, jittered backoff after a failure. All only in the foreground: away from it
+     * fallback poll otherwise, and as [retrySync] says after a failure. All only in the foreground: away from it
      * the network's return, a home's event or the next write tries again.
      */
-    private suspend fun syncPass(): JobNext {
+    internal suspend fun syncPass(): JobNext {
         if (!syncOn) return JobNext.Idle
+        homeWait = null
         val ok = syncNow()
         return facade {
             if (!syncOn || phase.isStopped) { syncFailures = 0; return@facade JobNext.Idle }
-            syncFailures = if (ok) 0 else syncFailures + 1
+            val wait = homeWait
+            // A home still waited for is no failure of this exchange, whether the others were all in order or there is none.
+            if (ok) syncFailures = 0 else if (wait?.failed != false) syncFailures++
             when {
                 ok && homesLive -> JobNext.Idle
                 ok -> JobNext.After(duties.pollIntervalMs)
-                else -> JobNext.After((minOf(60.0, Math.pow(2.0, (syncFailures - 1).toDouble())) * Random.nextDouble(0.5, 1.0) * 1000).toLong())
+                else -> JobNext.After(retrySync(syncFailures, Random.nextDouble(0.5, 1.0), wait, worker.configuration.now(), duties.pollIntervalMs))
             }
         }
     }
@@ -1107,6 +1115,19 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun flushCheckpoint() = facade { worker.saveCheckpoint() }
 
     companion object {
+        /**
+         * The wait before the exchange that follows a failed one: a backoff, twice as long each time up to a minute, and never
+         * before the time a home asked for. The backoff still grows under it, so a home that says "in two seconds" for an hour
+         * is not asked every two seconds. While another home can be asked, its next poll comes no later for the busy one,
+         * however often that failed.
+         */
+        internal fun retrySync(failures: Int, jitter: Double, wait: SessionWorker.HomeWait?, nowMs: Long, pollMs: Long): Long {
+            val backoff = (minOf(60.0, Math.pow(2.0, maxOf(0, failures - 1).toDouble())) * jitter * 1000).toLong()
+            if (wait == null) return backoff
+            val next = maxOf(backoff, wait.untilMs - nowMs)
+            return if (wait.everyHome) next else minOf(next, pollMs)
+        }
+
         /** The most commands one batch [perform] takes. A longer import is split into batches of at most this many. */
         const val MAXIMUM_BATCH_COUNT = 256
     }

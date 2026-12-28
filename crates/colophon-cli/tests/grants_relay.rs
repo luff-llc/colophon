@@ -228,12 +228,30 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     run(&agent, p, &["session", "end"]);
     assert!(check(&by(STAGING), STAGING).is_err(), "an ended session is refused");
 
+    // The lead ends one it let in, by itself, and no one else's: not the owner's agent, nor the gate.
+    for label in ["Both", "Gate"] {
+        let said = refused(&lead, p, &["revoke", label]);
+        assert!(said.starts_with("notGranted") && said.contains("only access it gave itself"), "{said}");
+    }
+    let too = tmp.join("a6");
+    let last = run(&too, p, &sign)["call"].as_str().unwrap().to_string();
+    let ended = run(&lead, p, &["revoke", "Greedy too"]);
+    assert!(ended["waiting"].is_null() && ended["revoked"].is_string(), "{ended}");
+    assert_eq!(check(&last, STAGING).unwrap_err().reason(), "revoked");
+    assert_eq!(try_run(&too, p, &["sync"]).unwrap_err().reason(), "revoked");
+    let live = |root: &Path| run(root, p, &["members"])["members"].as_array().unwrap().iter()
+        .filter(|m| m["member"]["revokedAt"].is_null()).map(|m| m["member"]["label"].to_string()).collect::<Vec<_>>().join(" ");
+    let left = live(&owner);
+    assert!(!left.contains("Greedy too") && left.contains("Deployer") && left.contains("Both"), "{left}");
+    // The one it let in beside it goes on.
+    check(run(&agent, p, &sign)["call"].as_str().unwrap(), STAGING).unwrap();
+
     // The lead goes, and whoever it let in goes with it: a call signed just before is refused.
     let members = run(&owner, p, &["members"]).to_string();
     assert!(members.contains(STAGING), "members says what each may do: {members}");
     let last = run(&agent, p, &sign)["call"].as_str().unwrap().to_string();
     let removed = run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
-    assert_eq!(removed["losesAccess"].as_array().unwrap().len(), 2, "{removed}");
+    assert_eq!(removed["losesAccess"].as_array().unwrap().len(), 1, "{removed}");
     let gone = check(&last, STAGING).unwrap_err();
     assert_eq!(gone.reason(), "revoked", "{gone:?}");
     assert!(try_run(&agent, p, &sign).is_err(), "the agent the lead let in is out");

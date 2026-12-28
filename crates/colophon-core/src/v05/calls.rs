@@ -727,6 +727,27 @@ impl AccountView {
             .map(|m| (m.id.clone(), m.signing.clone()))
             .collect()
     }
+    /// Whether a new head of `home` is all that is missing to judge calls now (§12.3 step 4): it is a current home
+    /// without a fresh head here, and with one the head quorum would be met.
+    pub fn lacks_only_head_of(&self, home: &str, now_ms: i64) -> bool {
+        let homes = self.current_homes(now_ms);
+        let Some(policy) = self.policy_at(self.v.history.len() as u64) else { return false };
+        if self.v.vouched_fork || !homes.iter().any(|(id, _)| id == home) {
+            return false;
+        }
+        let fresh: BTreeSet<String> = self
+            .v
+            .heads
+            .iter()
+            .filter_map(|envelope| {
+                let ctx = HeadContext { account: &self.v.account, history: &self.v.history, homes: &homes, now_ms };
+                verify_head(envelope, ctx).ok()
+            })
+            .filter(|h| h.fresh(now_ms, policy.head_max_age()))
+            .map(|h| h.by().to_string())
+            .collect();
+        !fresh.contains(home) && u64::try_from(fresh.len()).is_ok_and(|n| n + 1 == policy.head_quorum())
+    }
 }
 
 /// The verifier's own configuration.

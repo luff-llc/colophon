@@ -3103,7 +3103,10 @@ import os
                 state = .open(await libraryArrival(arrival))
             }
             openedNow = false
-            notice = alreadyOpen ? keepingOwnKey(shown) : shown
+            let before = notice
+            notice = alreadyOpen ? joined(shown) : shown
+            // One that stayed is still not the machine's.
+            if !alreadyOpen || notice != before { machineNotice = notice }
         case .foundRecords:
             dropPendingCandidate()
             if let records = launchRecords {
@@ -3167,9 +3170,18 @@ import os
         notice = shown
     }
 
-    /// What the machine says of the open library, and still that this device became a key of it: the machine doesn't know
-    /// of that, and names the open library again when the launch's sync ends.
-    private func keepingOwnKey(_ said: LibraryNotice?) -> LibraryNotice? {
+    /// The notice the machine last had for the open library. Any other is of something done in it.
+    @ObservationIgnored private var machineNotice: LibraryNotice?
+
+    /// What the machine says of the open library, and still what was said of something done in it, as that this device
+    /// became a key: the machine doesn't know of that, and names the open library again when the launch's sync ends.
+    private func joined(_ said: LibraryNotice?) -> LibraryNotice? {
+        if let notice, notice != machineNotice, notice.kind != .notSyncing, said == nil || said?.kind == .notSyncing {
+            switch notice.kind {
+            case .becameKey, .becameKeyAnd: break
+            default: return notice
+            }
+        }
         let still: String?, before: LibraryNotice.Kind?
         switch notice?.kind {
         case .becameKey?: (still, before) = (nil, nil)
@@ -3518,7 +3530,12 @@ import os
     private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession) {
         let member = launchMember
         launchSyncReport = Task { [weak self] in
-            let passed = await pass.value
+            var passed = await pass.value
+            // Turned away by a change the person made meanwhile, it says nothing of the home: it runs again after that.
+            while !passed, await candidate.worker.waitIfTurnedAway() {
+                guard let self, self.session === candidate || self.pendingCandidate === candidate else { return }
+                passed = await candidate.syncNow()
+            }
             guard let self, self.session === candidate || self.pendingCandidate === candidate else { return }
             var removed: DeviceMachine.Removal?
             if let member, candidate.members.contains(where: { $0.id == member && $0.revokedAt != nil }) {

@@ -941,6 +941,8 @@ fn a_full_home_is_one_refusal_on_every_platform() {
         Some(HomeRefusal::NeedsAccess)
     );
     assert_eq!(HomeRefusal::from_code("refused:conflict"), None);
+    // Its disk is full, not the library's room: it comes with a time to try again.
+    assert_eq!(HomeRefusal::from_code("refused:diskFull"), None);
     assert_eq!(home_refusal_json("refused:historyQuota"), "\"full\"");
     let info = Reason::HomeRefusedChanges {
         refusal: HomeRefusal::Full,

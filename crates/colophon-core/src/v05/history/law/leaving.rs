@@ -15,7 +15,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use super::ruling::{permitted, ruled_open, willing, Asked};
 use colophon_law::leaving::{Departure, JointStatement, LeaveStatement};
 use colophon_law::rules::ruled_leave;
-use colophon_law::modules::grant;
+use colophon_law::modules::{grant, grants::parse_record_act};
 use colophon_law::signed::Signable;
 use colophon_law::{Grant, Law, Validator, World};
 use serde::{Deserialize, Serialize};
@@ -447,7 +447,27 @@ impl State {
                 })
     }
 
-    /// Members ended by signers the law lets do that without a change of law (`member.remove`).
+    /// Whether a member is named anywhere but as the holder of its own grant: in a rule or another
+    /// grant, of the library or an account it owns. A grant that has ended names nobody, and one that is
+    /// only past its date still does. Its own grant counts too once it is more than membership: held with
+    /// others, by a rule, or for acts beside `member` and those that limit its records.
+    pub(super) fn named_beside(&self, id: &str) -> bool {
+        let me = self.account().as_str();
+        let owned = self.constitution.owned.iter().map(|(id, law)| (id.as_str(), &law.0));
+        std::iter::once((me, self.law_in_force())).chain(owned).any(|(account, law)| {
+            ruled_by(law, id)
+                || law.grants.iter().filter(|g| !self.has_ended(account, g)).any(|g| {
+                    let own = account == me
+                        && g.id == id
+                        && matches!(&g.holder, Validator::Key(key) if key == id)
+                        && g.acts.iter().all(|act| act == "member" || parse_record_act(act).is_some());
+                    !own && g.holder.keys().iter().any(|key| key == id)
+                })
+        })
+    }
+
+    /// Members ended by signers the law lets do that without a change of law (`member.remove`), or
+    /// that let them in ([`State::check_own_end`]).
     /// `removed` names all of them, so nobody ends unsaid. A change that waits stands: it may
     /// end the same member, and can't bring one back.
     pub(super) fn end_members(

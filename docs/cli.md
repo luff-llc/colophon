@@ -163,7 +163,13 @@ it signs against its grant: another service or purpose, an end past its own, no 
 than `--longest` at a time is refused. Without `--expires` it gives the most it may, up to 30
 days. It opens none of the library, so it can't give anyone the library's records. `colophon keys`
 shows its limits and how many are in through it; their number is not limited, only what each may do
-and for how long. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
+and for how long. The lead ends one it let in with `revoke`, at once and without asking anyone. It ends nobody else, and not one
+that can write or suggest, that an owner gave a later end, or that the library's rules give anything more: an owner does
+that. Every home, app and command that follows the library has to be updated first: one from before this takes no such
+change and stops following the library without a word (`revoke` says so unless it knows they all are). Whoever holds the
+same grant ends whom another holder of it let in, and an ended key never comes back, also one that had only run out:
+no owner can renew it then, so let in a new one. If a change of rules that names the member is waiting, ending it doesn't take its
+key out of that change: cancel it, or its key stays named in the rules. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
 and names them first; adding it again with other limits does the same. Someone you renewed yourself since is in on your
 word, and stays. If you wrote your own rules and these limits would fill in a level they leave out, of
 `member.add`, `member.access` or something another grant gives, they are refused: set that level first. So are limits for
@@ -1394,7 +1400,7 @@ what it asked for and would not get, then asks. `--json` answers with `asked`, `
 | --- | --- |
 | `status` | per key on this computer: what it can do and until when, changes left, last catch-up; or what it waits for and where; or when its access ended and how to extend it |
 | `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked. Where the library's home keeps it, also when each was last seen, with which app and version, and whether it stopped following the library or needs a newer version, and since when (`seen` in `--json`). `keys` says the same of keys |
-| `revoke <key>` | ends that access; the parts it read get a new key. Where owners decide together, any one of them can do it; anything its key holds together with others stays, and is named with the change that takes it out |
+| `revoke <key>` | ends that access; the parts it read get a new key. Where owners decide together, any one of them can do it. A key that only lets others in ends only what it let in itself, and what such a member read gets its new key at an owner's next `sync`; anything its key holds together with others stays, and is named with the change that takes it out |
 | `access <key> ...` | changes what one already in may do, in place: `--read`, `--propose` and `--write` give each part named that level, more or less than it has; `--none` takes a part away; `--until` gives an earlier or later end. Less is held by the library's law (`member.limit`): the parts it stops reading get a new key, and writing it loses is closed after this computer's device syncs. The preview says what it may do now and from then on. For an expired grant, use `--until 30d --dry-run` alone to review the access that would return under current limits. Renewal preserves operation restrictions and includes missing history for permitted collections. Review changes to permissions separately |
 | `conflicts` | Lists the versions and who wrote each. Copy the command beside the version you want, `conflicts keep <alternative or current> --review <review> [--yes]`. The review identifies one part of a book or note, its head and the listed alternatives for this library and key. If these change, list them again. Deleting a note and starting another reading are separate actions. Notes with app-specific fields stay open for review in the originating app. |
 | `purchases` | the purchases the library keeps: which app bought each, what it covers (that app's kind of data, or the whole library for a rented home), and whether it is live until a date, renewing, or ended; no receipt is printed |

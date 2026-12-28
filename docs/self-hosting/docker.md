@@ -54,6 +54,7 @@ curl http://127.0.0.1:8080/healthz          # {"ok":true}
 | `COLOPHON_PROVISION_PER_ADDRESS_PER_HOUR` | `10` | `provision.perAddressPerHour` |
 | `COLOPHON_PROVISION_UNCLAIMED_HOURS` | `24` | `provision.unclaimedHours` |
 | `COLOPHON_SLOT_HISTORY_BYTES` | `67108864` (64 MiB) | `limits.historyBytes`: the most bytes of one slot's history (authority entries, receipts, heads). Writes past it answer 507 `refused:historyQuota`; reads never are. Real histories are far smaller; `0` turns it off. |
+| `COLOPHON_DISK_RESERVE_BYTES` | `536870912` (512 MiB) | `limits.diskReserveBytes`: free space kept back on the volume (or a tenth of it, if smaller). Below it data writes answer 507 `refused:diskFull` with `Retry-After`; the account's history is still taken until a sixteenth of it is left. `/healthz` warns, `/metrics` says `disk.level` (relay README, "A full disk"). `0` turns the check off. |
 | `COLOPHON_SLOT_BYTES` | `0` (no quota) | `limits.slotBytes`: the most bytes of data one slot may hold. Only data counts (records, live values, blob chunks); a write over it answers 507 `refused:overQuota`, while the account's history and every read go on. Set it on a hosted home. |
 | `COLOPHON_CORS_ORIGINS` | none | A comma-separated list of exact `scheme://host[:port]` origins |
 | `COLOPHON_METRICS_TOKEN_SHA256` | none (off) | The SHA-256 of a token (`bun relay/server.js token`) that may read `GET /metrics` (see "Metrics"). |
@@ -103,10 +104,12 @@ curl -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:8080/metrics
 | `requestsInFlight` | Requests being handled, other than this one |
 | `eventLoopLagMs` | How late the last once-a-second timer ran: the event loop's recent delay |
 | `slots`, `stoppedSlots` | Slots this relay holds, and homes whose last scheduler pass found them stopped (they need an update) |
+| `admission` | Requests admitted, refused for a bad signature (`badSignature`), over a key's or a signer's budget (`keyLimited`, `signerLimited`), made to wait (`queued`), turned away busy (`shed`), and running and waiting now (see relay/admission.js) |
+| `disk` | The volume's free space as last read: `level` (`ok`, `low`: data writes refused, `full`: every write refused, `unknown`), `freeBytes`, `totalBytes`, `freeInodes`, `reserveBytes`, and writes refused for it (`refusedData`, `refusedHistory`) or that hit `ENOSPC`/`EDQUOT` (`noSpace`) |
 | `containerLockAgeSeconds` | Since the container lock's last successful update (see "One container per volume"); `null` outside the container |
 
 Use a token of its own, not the provisioning token: it lets its holder read these numbers
-only. Alert on `stoppedSlots` above 0, `containerLockAgeSeconds` above 15, and `rssBytes` near
+only. Alert on `stoppedSlots` above 0, `disk.level` other than `ok`, `containerLockAgeSeconds` above 15, and `rssBytes` near
 the container's memory limit.
 
 ## What the volume holds

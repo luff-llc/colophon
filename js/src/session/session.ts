@@ -15,7 +15,7 @@ import { BrowserPush, type PushOptions, type PushState } from './web-push.js';
 import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
 import { fellShort } from './sync-status.js';
-import { cannotReadHistory, canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult, type OnlyThese } from './worker.js';
+import { cannotReadHistory, canonicalJson, narrowedTerms, retrySync, SessionWorker, type ExchangeResult, type HomeWait, type OnlyThese } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise(resolve => {
@@ -97,6 +97,8 @@ export class ColophonSession {
   private readonly loadJob: LibraryJob;
   private loading: Promise<void> | undefined;
   private syncFailures = 0;
+  /** What the homes that asked for time left of the last exchange. */
+  private homeWait: HomeWait | undefined;
   private exchanging = false;
   /** The record store changed and this session has not read it since. */
   private changedOutside = false;
@@ -885,8 +887,10 @@ export class ColophonSession {
     let more = false;
     let finished = [...this.exchanges].map(started => started());
     const ended = (why?: LibraryReason): void => { for (const tell of finished) tell(why); finished = []; };
+    this.homeWait = undefined;
     try {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
+      this.homeWait = result.wait;
       ended(exchangeReason(result, this.current.homes) ?? (more ? { code: 'notSyncing' } : undefined));
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
       // Keep records received from a reachable home, but only date a successful exchange: a refused write is no sync.
@@ -936,16 +940,19 @@ export class ColophonSession {
     this.scheduler.resume(this.syncJob);
     this.scheduler.run(this.syncJob, 'foreground');
   }
-  /** One exchange. While the page is shown it runs again after `duties.pollIntervalMs`, or sooner after a failure (capped, jittered). */
+  /** One exchange. While the page is shown it runs again after `duties.pollIntervalMs`, or as `retrySync` says after a failure. */
   private async runSyncJob(): Promise<JobNext> {
     const signal = this.syncing?.signal;
     if (!signal || signal.aborted) return undefined;
     await this.finishLoad();
+    this.homeWait = undefined;
     const ok = this.phase.kind === 'locked' ? true : await this.syncNow(signal);
-    this.syncFailures = ok ? 0 : this.syncFailures + 1;
+    const wait = this.homeWait as HomeWait | undefined;
+    // A home still waited for is no failure of this exchange, whether the others were all in order or there is none.
+    if (ok) this.syncFailures = 0; else if (wait?.failed !== false) this.syncFailures++;
     // Stopped or locked: nothing to repeat. Only an event asks again, and a stopped pass returns without contacting a home.
     if (this.phase.kind === 'stopped' || this.phase.kind === 'locked') return undefined;
-    return { afterMs: ok ? this.duties.pollIntervalMs : Math.min(60, 2 ** Math.max(0, this.syncFailures - 1)) * (0.5 + Math.random() / 2) * 1000 };
+    return { afterMs: ok ? this.duties.pollIntervalMs : retrySync(this.syncFailures, 0.5 + Math.random() / 2, wait, this.duties.pollIntervalMs) };
   }
   /** Records what came due when it comes due, without waiting for an exchange. */
   private async runDueJob(): Promise<JobNext> {

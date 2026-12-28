@@ -54,14 +54,15 @@ import ColophonSavedKit
         "phase \(session.phase) error \(session.lastError ?? "-") homes \(session.homes.map { "\($0.endpoints.first ?? "?") \($0.status)" }) issues \(session.homeIssues) faults \(session.homeFaults.map { "\($0.fault.kind) \($0.fault.status.map(String.init) ?? "") \($0.fault.code ?? "")" })"
     }
     /// Exchanges until clean (and `until` holds), one pass of each running relay after each exchange; a pass that is not
-    /// clean moves the clock a second on, past a home's `Retry-After` (a head that is due but not yet signed). Bounded.
+    /// clean moves the clock past a home's `Retry-After` of a second (a head that is due but not yet signed) and the quarter more it
+    /// is given. Bounded.
     private func settle(_ session: ColophonSession, _ relays: [RelayHome], clock: Clock, passes: Int = 12,
                         until done: (ColophonSession) -> Bool = { _ in true }) async throws {
         for _ in 0..<passes {
             let ok = await session.syncNow()
             for relay in relays { try await relay.tick() }
             if ok, session.homeIssues.isEmpty, session.homeFaults.isEmpty, done(session) { return }
-            clock.advance(1_000)
+            clock.advance(1_300)
         }
         Issue.record("did not settle: \(describe(session))")
     }

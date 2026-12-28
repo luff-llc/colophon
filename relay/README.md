@@ -215,9 +215,11 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | Scheduler tick | `COLOPHON_RELAY_TICK_MS` or `tickMs` | `2000` |
 | Other homes | config `resolve`: `{"https://other.example/v1/libraries/acct": "http://10.0.0.7:8787/v1/libraries/acct"}` (the endpoint an account names, to the URL to reach it) | the endpoint itself |
 | Request rate | `limits.requestsPerMinute` (per address) | `1200` |
+| Admission | config `admission` (relay/admission.js): a member's call whose signature fails is refused 403 `badSignature` before the module runs; calls are budgeted per key (`perKeyPerMinute`, `perKeyBurst`) and per signer, a member with all its links and agents (`perSignerPerMinute`, `perSignerBurst`), over which 429 `refused:window`; at most `maxInFlight` requests run at once and `maxQueue` wait at most `queueMs`, past which 503 with a jittered `Retry-After` (`retryJitterS`). History uploads, pending objects and the stream upgrade take no turn, and a request gives its turn back while its body arrives or its long poll waits. `{"enabled": false}` turns it off | `3000`, `600`, `6000`, `1200`, `32`, `2048`, `5000`, `9` |
 | Records without effect | `limits.refusedBytesPerDay` and `limits.refusedRecordsPerDay`: the most a home takes in a day, from one writer of a 1.0 library, of records that the law refuses or whose writer may not write there now. One member hands in at most 4 times as much of them, whoever wrote them, and the whole library takes 16 times. Over a limit the home answers 429 `{"result":"refused:overQuota"}` with `Retry-After`. Keys that the law's `sensitive` or `amend` names hand in without limit. Not kept: a restart starts the day again | `16777216` (16 MiB) and `2000`; `0`: none |
 | Slot quota | `limits.slotBytes` (`COLOPHON_SLOT_BYTES` in the container): the most bytes of data one slot may hold. At a home slot only data counts (records under `ops/` and `history/`, live values under `state/`, blob chunks), and a data write over it answers 507 `{"result":"refused:overQuota"}`; the account's history, and everything the module stores, is never refused, and reads never are. A hosted home should set it | `0`: none |
 | History quota | `limits.historyBytes` (`COLOPHON_SLOT_HISTORY_BYTES`): the most bytes of a home slot's history and the module's other files (authority entries, transitions, vetoes, receipts, heads). A history upload, pending objects, a forwarded head that would pass it answers 507 `{"result":"refused:historyQuota"}`, checked before anything commits; what the home appends itself, and every read, is never refused. Real account histories are far smaller: the default is a ceiling against abuse, not a plan limit | `67108864` (64 MiB); `0`: none |
+| Disk reserve | `limits.diskReserveBytes` (`COLOPHON_DISK_RESERVE_BYTES` in the container): free space on the data directory's file system kept back for the account's history and the home's own upkeep, the smaller of this and a tenth of the file system. Below it every data write (records, live values, blob chunks, notice routes, join requests) answers 507 `{"result":"refused:diskFull"}` with `Retry-After: 60`, before its body is read or anything is stored; history uploads, pending objects and forwarded heads are still taken until less than a sixteenth of the reserve is free, and then refused the same way, with a message saying that nothing was stored. See "A full disk" | `536870912` (512 MiB); `0`: no check |
 | Forwarding bounds | `limits.peerAnswerBytes` (the most decoded bytes read of one peer's answer; a longer answer is cancelled and the object offered again later), `limits.forwardPeersPerSlot` and `limits.forwardPasses` (forwarding passes running at once for one slot, and for the whole home; a peer left out gets its pass at a later tick, peers take turns within a slot and each pass of the scheduler starts from the next slot, so early ones cannot take every pass) | `1048576`, `8`, `64` |
 | TLS | `COLOPHON_RELAY_TLS_CERT`, `COLOPHON_RELAY_TLS_KEY`, or `"tls":{…}` | off |
 | CORS origins | `COLOPHON_RELAY_CORS_ORIGINS="https://app.example,…"` or `cors.origins`: each exactly `scheme://host[:port]`, lower case, compared whole; `*`, `null`, a path or a default port refuse start-up | none: no CORS header |
@@ -225,6 +227,23 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | Push notices | config `push: {"apns": {"keyFile", "keyId", "teamId", "topics"}}`: the path of an Apple push key (`.p8`), its two IDs, and the bundle IDs of the apps to push to. For browsers, beside it or alone, `"web": {"keyFile", "contact"}`: the path of a key you make, and a `mailto:` or `https:` address for the browsers' push services to reach you at. See “Notices” | off |
 | Private listener | `COLOPHON_PRIVATE_LISTEN=unix:/path/to.sock` (preferred) or `host:port`, or config `privateListen: {"path"}` / `{"host","port"}`: serves `/v1/provision` and `/v1/operator/*` only, and the public listener answers 404 for them (below) | none: the public listener serves both |
 | Client address | config `clientAddress`: `{"header": "CF-Connecting-IP", "trustedPeers": ["127.0.0.1", "::1", "172.16.0.0/12"]}` (addresses or CIDR ranges; a `/0` or a range with host bits set refuses start-up) | the socket address |
+
+**A full disk.** The relay reads the free space (and free inodes) of its data directory's file
+system at most every five seconds (relay/disk.js), on its own timer and before a write. While less
+than the disk reserve is free, `GET /healthz` still answers 200 (a restart frees no space) with
+`"warnings":["disk low"]` (`"disk full"` once even the history is refused), `GET /metrics` has
+`disk` (`level`: `ok`, `low`, `full` or `unknown`; `freeBytes`, `totalBytes`, `freeInodes`,
+`reserveBytes`, and the counts `refusedData`, `refusedHistory`, `noSpace`), and the log says it
+once each time the level changes. An `ENOSPC` or `EDQUOT` anywhere in a write answers the same 507
+`refused:diskFull` with `Retry-After`, marks the disk full until the next reading, and loses
+nothing: a staged file is removed, a change-log line that could not be written is written before
+the slot's next change (the files and the index never part past it), a state committed whose files
+could not all be stored is stored whole before the next commit and before a head is served, and a
+reservation in the replay table that did not end stays pending and is decided from what is on
+disk. Such an answer was not acknowledged: the write may or may not have taken effect, so read
+before writing again. The home takes writes again by itself once space is freed. A revocation is
+never lost: it is refused only when even the history has no room, and then the client is told to
+send it again, here later or to another home of the account.
 
 **Provisioning.** A home slot serves one account, by its account ID, from before anything is
 uploaded. Its first upload is accepted only if it starts with the genesis whose digest is that ID;
@@ -697,11 +716,14 @@ A pending POST takes up to 16 objects within 10 MiB (`limits.pendingBodyBytes`).
 accept up to 64 KiB and notice-route registration accepts up to 4 KiB. Stream ticket requests
 and WebSocket upgrades take no HTTP body.
 
-The relay reserves each upload's declared length until its handler finishes. The process
-defaults to 10 MiB of concurrent uploads (`limits.inFlightBodyBytes`) and four concurrent
-uploads per client address (`limits.bodyRequestsPerAddress`). A request larger than the
-whole budget receives 413. A request that would exceed the available capacity receives 503
-with `Retry-After`. Protected record PUTs require a call declaring a body
+The relay counts an upload's bytes as they arrive, until its handler finishes; a declared length
+takes no room. The process defaults to 10 MiB of uploads at once for data, and as much again for
+the history (`authority`, `pending`), so neither keeps the other out (`limits.inFlightBodyBytes`),
+and to four at once of each kind per client address (`limits.bodyRequestsPerAddress`). A request
+larger than the whole budget receives 413. When there is no room, the address that holds the most
+gives way with what is still arriving, and that upload receives 503 with `Retry-After`; an upload
+that would itself hold the most is refused the same way. One that sends nothing for ten seconds
+receives 408 (`limits.bodyIdleMs`). Protected record PUTs require a call declaring a body
 digest before the relay buffers the upload. The module checks the digest against the received
 bytes under the slot lock. Each home slot defaults to 1,200 requests per minute per address and
 65,536 replay rows.

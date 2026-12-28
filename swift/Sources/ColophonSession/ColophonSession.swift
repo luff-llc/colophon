@@ -95,7 +95,7 @@ import Observation
     nonisolated static let resealDelay: Duration = .seconds(2)
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
-    @ObservationIgnored private var syncFailures = 0
+    @ObservationIgnored private(set) var syncFailures = 0
     /// Exchanges of the loop in a row that a home refused something in, or that left something open and brought it no
     /// further. A sync that every home took, whoever asked for it, and a new start of the loop begin again.
     @ObservationIgnored private var syncRefusals = 0
@@ -108,6 +108,8 @@ import Observation
     @ObservationIgnored private(set) var syncsThatBrought = 0
     /// The shortest wait before the exchange that follows one that brought something. Tests change it.
     @ObservationIgnored var followingSync: Duration = .seconds(1)
+    /// What the homes that asked for time left of the last exchange.
+    @ObservationIgnored private var homeWait: SessionWorker.HomeWait?
     @ObservationIgnored private var plannedDue: Int64?
     /// Scheduler calls in the order the session made them (a start then a stop never arrive reversed).
     @ObservationIgnored private var schedulerChain: Task<Void, Never>?
@@ -1372,11 +1374,13 @@ import Observation
             syncState = .syncing
         }
         do {
+            homeWait = nil
             let result: SessionWorker.ExchangeResult
             do { result = try await worker.exchange(checkingUnused: check != nil) } catch {
                 await worker.keepKnownHistory()
                 throw error
             }
+            homeWait = result.wait
             check?.freed = result.freed
             // However it ended: what a home acknowledged stands.
             await worker.keepKnownHistory()
@@ -1519,19 +1523,22 @@ import Observation
 
     /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
     /// home says when something changed. Without one, the fallback poll, in the foreground only. One that brought something
-    /// is followed by another soon (`nextSync`), since there may be something to send for it. A failure backs off
-    /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
+    /// is followed by another soon (`nextSync`), since there may be something to send for it. A failure waits as
+    /// `retrySync` says, in the foreground only: away from it the network's return or the next write tries again.
     /// A refusal is asked again slowly (`refusedRetry`): a home that has room again, or is paid for, doesn't say so. So is
     /// what else an exchange left open, a device that waits to be let in among it. Where there was only more to read than
     /// one exchange takes, the next follows soon. A home that names a time (`Retry-After`) isn't asked before it: that is
-    /// a failure here, and the worker keeps the time (`pause`).
+    /// a failure here, and the worker keeps the time (`HomeWait`).
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
-        syncBrought = false
+        syncBrought = false; homeWait = nil
         let outcome = await sync(asking: nil)
         guard syncOn else { return .idle }
         if phase.isStopped { syncFailures = 0; syncRefusals = 0; return .idle }
-        syncFailures = outcome == .failed ? syncFailures + 1 : 0
+        // A home still waited for is no failure of this exchange, whether the others were all in order or there is none.
+        if outcome != .failed { syncFailures = 0 } else if homeWait?.failed != false { syncFailures += 1 }
+        syncsThatBrought = syncBrought ? syncsThatBrought + 1 : 0
+        let poll = min(duties.pollInterval, livePollCeiling ?? duties.pollInterval)
         if outcome != .failed {
             var again: Duration?
             if outcome != .synced {
@@ -1543,7 +1550,6 @@ import Observation
                     again = Self.refusedRetry(syncRefusals, jitter: jitter)
                 }
             }
-            syncsThatBrought = syncBrought ? syncsThatBrought + 1 : 0
             // With more to read the next exchange is due anyway, at the pace chosen for that.
             if syncBrought, !moreToRead {
                 let next = Self.nextSync(after: syncsThatBrought, shortest: followingSync)
@@ -1554,11 +1560,27 @@ import Observation
                 guard let again else { return JobNext.idle }
                 return JobNext.after(again, inBackground: false)
             }
-            let poll = min(duties.pollInterval, livePollCeiling ?? duties.pollInterval)
             return .after(min(poll, again ?? poll), inBackground: false)
         }
-        let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
-        return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)
+        let wait = homeWait.map { wait in
+            (time: Duration.milliseconds(Int64(max(0, wait.until.timeIntervalSince(worker.configuration.now()) * 1_000).rounded(.up))),
+             everyHome: wait.everyHome)
+        }
+        let following = syncBrought ? Self.nextSync(after: syncsThatBrought, shortest: followingSync) : nil
+        return .after(Self.retrySync(failures: syncFailures, jitter: .random(in: 0.5...1.0), wait: wait, following: following, poll: poll),
+                      inBackground: false)
+    }
+
+    /// The wait before the exchange that follows a failed one: a backoff, twice as long each time up to a minute, and never
+    /// before the time a home asked for. The backoff still grows under it, so a home that says "in two seconds" for an hour
+    /// is not asked every two seconds. While another home can be asked, its next poll comes no later for the busy one,
+    /// however often that failed. `following`: something came, and what is sent for it goes out no later than that (`nextSync`).
+    nonisolated static func retrySync(failures: Int, jitter: Double, wait: (time: Duration, everyHome: Bool)?,
+                                      following: Duration?, poll: Duration) -> Duration {
+        let backoff = Duration.milliseconds(Int64(min(60.0, pow(2.0, Double(max(0, failures - 1)))) * jitter * 1_000))
+        guard let wait else { return backoff }
+        if wait.everyHome { return max(backoff, wait.time) }
+        return min(following ?? max(backoff, wait.time), poll)
     }
 
     /// The wait before the exchange that follows the `count`th in a row that brought something: twice as long each time, up

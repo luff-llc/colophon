@@ -205,19 +205,49 @@ actor SessionWorker {
     private var issues: [HomeIssue] = []
     /// Up to where each home took the changes offered to it (`keep`): the engine that syncs learns it only with a sync.
     private var tookOffer: (account: String, homes: [String: UInt64]) = ("", [:])
+    private typealias Wait = (until: Date, issue: HomeIssue, denied: Bool)
     /// Keep a home's Retry-After and the reason to show during the wait together.
-    private var retry: [String: (until: Date, issue: HomeIssue, denied: Bool)] = [:]
+    private var retry: [String: Wait] = [:]
+    /// Tests only: the engine alone still knows which homes asked for time.
+    func forgetWaits() { retry = [:] }
     private func pause(_ issue: HomeIssue, seconds: Int, denied: Bool = false) {
-        retry[issue.home] = (now.addingTimeInterval(Double(seconds)), issue, denied)
+        pause(issue, until: now.addingTimeInterval(Double(seconds)), denied: denied)
     }
-    private func waiting(for home: String) -> Bool { retry[home].map { now < $0.until } ?? false }
+    private func pause(_ issue: HomeIssue, until: Date, denied: Bool = false) {
+        retry[issue.home] = (until, issue, denied)
+    }
+    /// The homes that asked for time (`Retry-After`), as an exchange left them.
+    struct HomeWait: Equatable, Sendable {
+        /// The soonest of the times they may be asked again.
+        var until: Date
+        /// No other home can be asked before then.
+        var everyHome: Bool
+        /// A home that was asked something failed. False when the only thing amiss is one still waited for since an earlier
+        /// exchange.
+        var failed: Bool
+    }
+    private func homeWait(among homes: [String], failed: Bool) -> HomeWait? {
+        let times = homes.filter { waiting(for: $0) }.compactMap { retry[$0]?.until }
+        return times.min().map { HomeWait(until: $0, everyHome: times.count == homes.count, failed: failed) }
+    }
+    /// A time further ahead than any home is waited for is from before a clock correction, and counts no more.
+    private func waiting(for home: String) -> Bool {
+        guard let left = retry[home]?.until.timeIntervalSince(now) else { return false }
+        // A second more, because the sums of a `Date` are not exact.
+        return left > 0 && left <= HomeLimits.longestWait(asked: HomeLimits.retryAfterCapSeconds) + 1
+    }
 
     private func deferred(_ home: String, in result: inout ExchangeResult) -> Bool {
         guard waiting(for: home), let entry = retry[home] else { return false }
+        noteWaiting(entry, in: &result)
+        return true
+    }
+    /// Notes in `result` that a home was only waited for.
+    private func noteWaiting(_ entry: Wait, in result: inout ExchangeResult) {
+        if !result.issues.contains(entry.issue) { result.waited.insert(result.issues.count) }
         result.record(entry.issue)
         result.deferred = true
         if entry.denied { result.unauthorized = true }
-        return true
     }
     /// Homes `appointHomes` appointed while this session runs, beside the configuration's: the exchange reaches them at once.
     private var appointedHomes: [HomeConfiguration] = []
@@ -4575,6 +4605,17 @@ actor SessionWorker {
         case invalidated
     }
     private var finalExchange: FinalExchange?
+    /// A pass came while a change was being signed, which lets no other in.
+    private var turnedAway = false
+    /// Whether a pass was turned away since this was last asked. Then it returns once that change is done.
+    func waitIfTurnedAway() async -> Bool {
+        guard turnedAway else { return false }
+        turnedAway = false
+        while finalExchange != nil {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return true
+    }
     /// Tests: refreshes that ran a full reconcile, and those answered from the mark.
     private(set) var markedReconciles = 0
     private(set) var coalescedRefreshes = 0
@@ -4682,6 +4723,18 @@ actor SessionWorker {
         var passes = 0; var faults: [HomeFault] = []; var issues: [HomeIssue] = []; var changed = false; var unauthorized = false
         // A waiting-for-approval issue has no associated deadline. Keep its retry state separately.
         var deferred = false
+        /// Set while a home that asked for time is waited for.
+        var wait: HomeWait?
+        /// Which of `issues` only repeat what a home said in an earlier exchange, still waited for.
+        var waited = Set<Int>()
+        /// A home asked for time in this exchange.
+        var paused = false
+        /// This exchange asked a home something and that went wrong, whatever is still waited for.
+        var askedFailed: Bool {
+            let amiss: [SyncBearing] = [.fails, .unavailable, .unauthorized]
+            return paused || failed || faults.contains { amiss.contains($0.bearing) }
+                || issues.enumerated().contains { !waited.contains($0.offset) && amiss.contains($0.element.problem.bearing) }
+        }
         /// A home refused to say what it has, so the pass did not read all of it.
         var readRefused = false
         /// The faults of the last pass with each home. Each pass reads the home anew, so what an earlier one left open and
@@ -4776,7 +4829,10 @@ actor SessionWorker {
     func exchange(nowMsOverride: Int64? = nil, signingAs owner: CombineSigningSession? = nil, checkingUnused: Bool = false) async throws -> ExchangeResult {
         let trackInputs = finalExchange != nil
         if let finalExchange {
-            guard case .signing(let expected) = finalExchange, owner?.engine === expected else { throw SessionError.notReady }
+            guard case .signing(let expected) = finalExchange, owner?.engine === expected else {
+                if owner == nil { turnedAway = true }
+                throw SessionError.notReady
+            }
         }
         exchanges += 1
         defer {
@@ -4842,6 +4898,16 @@ actor SessionWorker {
                                    uniquingKeysWith: { first, _ in first })
             // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
             if try await Self.isStopped(engine) { result.stopped = true; break }
+            if let early = try await engine.run({ try $0.exchangeRetryAt(home: home.id) }) {
+                // By the engine's clock it is too soon: a pass now would ask nothing and look like a sync.
+                let until = min(Date(timeIntervalSince1970: Double(early) / 1000),
+                                now.addingTimeInterval(HomeLimits.longestWait(asked: HomeLimits.retryAfterCapSeconds)))
+                let seconds = max(1, Int(until.timeIntervalSince(now).rounded(.up)))
+                let entry: Wait = (until, HomeIssue(home: home.id, problem: .homeUnavailable(retryAfterSeconds: seconds)), false)
+                retry[home.id] = entry
+                noteWaiting(entry, in: &result)
+                continue
+            }
             let started = ContinuousClock.now
             var progress = true
             var passIndex = 0
@@ -4952,8 +5018,14 @@ actor SessionWorker {
                     // the result grammar and bounded (`HomeRefusal`), never any other byte of the body. It is the home's
                     // word about one request, not a verified state of the account.
                     var pendingRefusal: (issue: HomeIssue, wait: Int?)?
+                    // A busy answer from this home (429, or 503 with `Retry-After`) goes to the engine, which ends the pass
+                    // and names when to try again (`exchangeRetryAt`), capped and jittered.
+                    let busy = destination == home.id && (answer.status == 429 || answer.status == 503)
+                    var busyIssue: HomeIssue?
+                    var askedWait: Int?
                     if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body) {
                         let wait = refusal.retryAfterSeconds
+                        askedWait = wait
                         let authority = request.method == .post && request.url == homePrefix + "authority"
                             && (answer.status == 403 || answer.status == 422)
                         let signed = answer.status == 403 && request.headers.contains {
@@ -4971,10 +5043,12 @@ actor SessionWorker {
                             if authority || signed {
                                 // The engine handles newer-format uploads and classifies signed refusals.
                                 if !authority || wait != nil { pendingRefusal = (issue, wait) }
+                            } else if busy && (answer.status == 429 || wait != nil) {
+                                busyIssue = issue
                             } else if wait != nil || refusal.isHomeUnavailable {
                                 if let wait {
                                     pause(issue, seconds: wait)
-                                    result.deferred = true
+                                    result.deferred = true; result.paused = true
                                 }
                                 result.record(issue)
                                 if !optionalPeer { abandon = true; break homeLoop }
@@ -4983,17 +5057,20 @@ actor SessionWorker {
                             }
                         }
                     }
-                    let (report, next) = try await gated { () -> (Report, Result<ExchangeStep, any Error>?) in
+                    let (report, next, busyUntil) = try await gated { () -> (Report, Result<ExchangeStep, any Error>?, UInt64?) in
                         if trackInputs, case .invalidated? = finalExchange { throw SessionError.staleRevision }
                         guard owner != nil || self.engine === engine else { throw SessionError.destinationChanged }
+                        // The engine counts a busy home's time from its own clock, so that is set first: a pass can last a while.
+                        if busy { try await advance(engine, to: nowMs) }
                         let report = try await trackInterruptedAuthorityChange(in: engine) {
                             try await engine.run { try $0.exchangeAnswer(home: home.id, ticket: request.ticket, answer: answer) }
                         }
                         try await persist(report, on: engine)
                         if owner != nil { try await persistDueWrites(engine) }
+                        if busy, let at = try await engine.run({ try $0.exchangeRetryAt(home: home.id) }) { return (report, nil, at) }
                         // Resolve a signed refusal before asking for another step.
-                        guard pendingRefusal == nil else { return (report, nil) }
-                        do { return (report, .success(try await nextStep())) } catch { return (report, .failure(error)) }
+                        guard pendingRefusal == nil else { return (report, nil, nil) }
+                        do { return (report, .success(try await nextStep()), nil) } catch { return (report, .failure(error), nil) }
                     }
                     prefetched = next
                     for fault in report.faults {
@@ -5016,12 +5093,27 @@ actor SessionWorker {
                         result.changed = true; progress = true; unpublished = true
                     }
                     problemHome = home.id
+                    if let busyUntil {
+                        // The engine's clock never goes back, so it can be ahead of this device's: never longer than was asked.
+                        let until = min(Date(timeIntervalSince1970: Double(busyUntil) / 1000), now.addingTimeInterval(HomeLimits.longestWait(asked: askedWait)))
+                        let seconds = max(1, Int(until.timeIntervalSince(now).rounded(.up)))
+                        let issue = busyIssue ?? HomeIssue(home: home.id, problem: .homeUnavailable(retryAfterSeconds: seconds))
+                        result.record(issue)
+                        pause(issue, until: until)
+                        result.deferred = true; result.paused = true
+                        abandon = true; break homeLoop
+                    }
+                    if let busyIssue {
+                        // It is full for one writer's records without effect, or can't sign its head now, which waiting may not fix (a fork): the pass went on without it.
+                        result.record(busyIssue)
+                        result.deferred = true; result.paused = true
+                    }
                     if let (issue, wait) = pendingRefusal {
                         let denied = report.faults.contains { $0.kind == .unauthorized }
                         result.record(issue)
                         if let wait {
                             pause(issue, seconds: wait, denied: denied)
-                            result.deferred = true
+                            result.deferred = true; result.paused = true
                         }
                         if denied || wait != nil { abandon = true; break homeLoop }
                     }
@@ -5055,6 +5147,7 @@ actor SessionWorker {
         faults = result.faults
         issues = result.issues
         result.owesRefresh = deferredHint
+        result.wait = homeWait(among: homes.filter { transport(for: $0) != nil }.map(\.id), failed: result.askedFailed)
         return result
     }
 
