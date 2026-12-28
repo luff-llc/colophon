@@ -3822,6 +3822,9 @@ pub(crate) fn member_with_access(
     }
 }
 
+/// The reading level that takes an end by whoever let the member in (docs/older-builds.md).
+const ENDS_OWN: u32 = 10;
+
 fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &[], &[])?;
     let [target] = o.positionals.as_slice() else {
@@ -3842,7 +3845,13 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let account = s.engine.account();
     let any = account.keys_may("member.remove", &me)?;
     let own = !any && account.may_end_own(&m.member.id, &me)?;
-    if !any && !own && crate::second_key::approver_grant(account, s.id()).is_some() {
+    // Whoever lets others in only by a grant, whatever its name, starts no change of law here.
+    let (id, world) = account.law_world();
+    let approves = world.accounts.get(&id).is_some_and(|law| {
+        let lets_in = |g: &colophon_law::Grant| g.pass_on && g.acts.iter().any(|act| act == "member.add") && g.holder.keys().contains(&me[0]);
+        !law.amend.keys().contains(&me[0]) && law.grants.iter().any(lets_in)
+    });
+    if !any && !own && approves {
         return Err(CliError::refused(
             "notGranted",
             &format!(
@@ -3851,6 +3860,12 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
                 m.member.label
             ),
         ));
+    }
+    if own && !s.engine.every_app_reads(ENDS_OWN) {
+        eprintln!(
+            "Every home, app and command that follows this library needs this version first: an older one takes no \
+             such change, and stops following the library without a word."
+        );
     }
     let done = if own || (any && crate::cosign::together(account)) {
         // Owners decide together who comes in; each may end a member's access alone. So may a

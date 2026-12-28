@@ -134,6 +134,26 @@ pub fn cases(out: &mut Out) {
     c.refuse(ends(&c, &[&mine], sg![K1], 120), "badSignature");
     c.write(out, "own-end-kept-by-the-law");
 
+    // The grant stands as it was, and gives nothing at that level.
+    let (mut c, _) = library("A law that keeps letting members in for the amend level", json!({}));
+    comes_in(&mut c, &mine, &K1, 100);
+    let mut l = c.next(json!({}));
+    l["levels"]["member.add"] = json!("amend");
+    c.amend(&l, sg![A], 110);
+    c.refuse(ends(&c, &[&mine], sg![K1], 120), "badSignature");
+    c.write(out, "own-end-when-letting-in-is-kept");
+
+    let (mut c, _) = library("An approver's end signed before another change of law", json!({}));
+    comes_in(&mut c, &mine, &K1, 100);
+    let before = ending::end(&c, json!([nothing_kept(&mine.0)]), sg![K1], 120).statement;
+    let same = c.law.clone();
+    c.amend(&same, sg![A], 110);
+    let mut e = ending::end(&c, json!([nothing_kept(&mine.0)]), sg![K1], 120);
+    e.statement = before;
+    c.refuse(c.sign(&e), "malformed");
+    out_goes_at(&mut c, &mine, 130);
+    c.write(out, "own-end-signed-before-a-change");
+
     // As a change of law leaves the grant, it goes on; the member's key gets a second part in the law.
     let hands = |more: Value| with(&grant("hands", more, &["publish"]), json!({"reach": "sensitive"}));
     for (name, title, part) in [

@@ -165,7 +165,11 @@ days. It opens none of the library, so it can't give anyone the library's record
 shows its limits and how many are in through it; their number is not limited, only what each may do
 and for how long. The lead ends one it let in with `revoke`, at once and without asking anyone. It ends nobody else, and not one
 that can write or suggest, that an owner gave a later end, or that the library's rules give anything more: an owner does
-that. An ended key never comes back: let in a new one. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
+that. Every home, app and command that follows the library has to be updated first: one from before this takes no such
+change and stops following the library without a word (`revoke` says so unless it knows they all are). Whoever holds the
+same grant ends whom another holder of it let in, and an ended key never comes back, also one that had only run out:
+no owner can renew it then, so let in a new one. If a change of rules that names the member is waiting, ending it doesn't take its
+key out of that change: cancel it, or its key stays named in the rules. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
 and names them first; adding it again with other limits does the same. Someone you renewed yourself since is in on your
 word, and stays. If you wrote your own rules and these limits would fill in a level they leave out, of
 `member.add`, `member.access` or something another grant gives, they are refused: set that level first. So are limits for
