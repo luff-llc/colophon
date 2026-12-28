@@ -152,6 +152,9 @@ pub struct Persisted {
     /// was already here when this state began, and what the home that decides served. A home that lacks any of it
     /// went back, so nothing up to here is ever late. `None` until the engine that opened the files says.
     recorded: Option<u64>,
+    /// The place up to which the home is only supposed to have had it, because of who made what is there: 0 for none.
+    /// It counts against what a home says, and not against what whoever made a change says of it beside the files.
+    supposed: u64,
 }
 
 /// Current format of a local history checkpoint.
@@ -222,6 +225,13 @@ struct Checkpoint {
     /// [`Persisted::recorded`] (additive: absent means none, as in a home's own state).
     #[serde(default, skip_serializing_if = "nothing_recorded")]
     recorded: Option<u64>,
+    /// [`Persisted::supposed`] (additive: absent means none).
+    #[serde(default, skip_serializing_if = "nothing_supposed")]
+    supposed: u64,
+}
+
+fn nothing_supposed(seq: &u64) -> bool {
+    *seq == 0
 }
 
 /// A mark at the start says no more than none: a state that was saved is never taken for a new one.
@@ -268,6 +278,7 @@ impl Persisted {
             folded_here: false,
             late: BTreeSet::new(),
             recorded: None,
+            supposed: 0,
         }
     }
 
@@ -293,6 +304,15 @@ impl Persisted {
     /// The home may have the history up to `seq`. It never goes back.
     pub(crate) fn note_recorded(&mut self, seq: u64) {
         self.recorded = self.recorded.max(Some(seq));
+    }
+
+    /// Up to where the home is only supposed to have had the history.
+    pub(crate) fn supposed(&self) -> u64 {
+        self.supposed
+    }
+
+    pub(crate) fn suppose(&mut self, seq: u64) {
+        self.supposed = seq;
     }
 
     /// The late entries among these, which come in the order of their seqs, and all that goes on
@@ -458,6 +478,7 @@ impl Persisted {
             folded_here: !resumed || previous.folded_here,
             late: previous.late.clone(),
             recorded: previous.recorded,
+            supposed: previous.supposed,
             checkpoint: Some(SharedCheckpoint(Arc::new(Checkpoint {
                 libraries,
                 version: CHECKPOINT_VERSION,
@@ -475,6 +496,7 @@ impl Persisted {
                 stop_floor: previous.stop_floor,
                 late: previous.late.clone(),
                 recorded: previous.recorded,
+                supposed: previous.supposed,
             }))),
         }
     }
@@ -515,6 +537,7 @@ impl Persisted {
             checkpoint: None,
             late: self.late.clone(),
             recorded: self.recorded,
+            supposed: self.supposed,
         };
         if let Some(seq) = self.stopped() {
             p = p.with_stop_floor(seq, None);
@@ -533,6 +556,7 @@ impl Persisted {
             && cp.head_marks == self.head_marks
             && cp.stop_floor == self.stop_floor
             && cp.recorded.unwrap_or(0) == self.recorded.unwrap_or(0)
+            && cp.supposed == self.supposed
         {
             Cow::Borrowed(cp)
         } else {
@@ -541,6 +565,7 @@ impl Persisted {
             cp.head_marks = self.head_marks.clone();
             cp.stop_floor = self.stop_floor;
             cp.recorded = self.recorded;
+            cp.supposed = self.supposed;
             Cow::Owned(cp)
         };
         serde_json::to_vec(cp.as_ref()).map_err(|e| crate::v05::malformed(e.to_string()))
@@ -567,6 +592,7 @@ impl Persisted {
             folded_here: false,
             late: cp.late.clone(),
             recorded: Some(cp.recorded.unwrap_or(0)),
+            supposed: cp.supposed,
             checkpoint: Some(SharedCheckpoint(Arc::new(cp))),
         })
     }
@@ -601,6 +627,7 @@ impl Persisted {
             stop_floor: floor,
             late: serde_json::from_value(saved["late"].clone()).unwrap_or_default(),
             recorded: Some(saved["recorded"].as_u64().unwrap_or(0)),
+            supposed: saved["supposed"].as_u64().unwrap_or(0),
             ..Self::default()
         };
         Self::checkpoint(objects, &previous, now_ms)

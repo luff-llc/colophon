@@ -2005,7 +2005,7 @@ impl<S: RecordSource> Engine<S> {
             self.refused_authority_prefix(home)
         };
         // What waits for the person's answer to a change that came second.
-        let held = self.account.held_records();
+        let held = self.held_records(home);
         let chunks = if blobs && !self.home_mut(home).authority_conflict {
             self.admitted_chunk_paths(&held)?
         } else {
@@ -2305,6 +2305,20 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
+    /// What isn't sent to `home` for who could read it there: what waits for the person's answer to a change that came
+    /// second, and what was written under a change that this home doesn't have. Whatever the reason, whoever that change
+    /// removed is still in there, and it may never happen.
+    fn held_records(&self, home: &str) -> HeldRecords {
+        let mut held = self.account.held_records();
+        let acked = self.exchange.homes[home].acked;
+        if acked < self.account.head().0 {
+            if let Some(there) = self.account.authority_prefix(acked) {
+                self.account.hold_for_those_still_in(&there, &mut held);
+            }
+        }
+        held
+    }
+
     fn record_waits_for_authority(
         &self,
         home: &str,
@@ -2544,7 +2558,7 @@ impl<S: RecordSource> Engine<S> {
             .map(|h| (h.path.clone(), h.bytes.clone(), h.generation))
             .collect();
         let prefix = self.refused_authority_prefix(home);
-        let held = self.account.held_records();
+        let held = self.held_records(home);
         for (p, bytes, generation) in mine {
             let http_path = format!("/records/{p}");
             if !self.can_push_path(endpoint, &http_path)
@@ -3502,11 +3516,11 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// The head file at `path` as it is now, whichever engine wrote it last, also one that came since the files were
-    /// listed. `None` where there is none.
-    fn head_beside(&self, path: &str) -> Option<crate::Result<Vec<u8>>> {
+    /// listed. `None` where there is none, and an error where it is there and can't be read now.
+    fn head_beside(&self, path: &str) -> crate::Result<Option<Vec<u8>>> {
         match self.ix.listing.contains(path) {
-            true => Some(self.source.read(path)),
-            false => self.source.read_unlisted(path).ok().map(Ok),
+            true => self.source.read(path).map(Some),
+            false => self.source.read_unlisted(path),
         }
     }
 
@@ -3515,6 +3529,11 @@ impl<S: RecordSource> Engine<S> {
     /// what the home had, though it was told to this one, and a write that was lost is made up for.
     fn keep_furthest(&mut self, home: &str, head: Vec<u8>, report: &mut Report) {
         let Some((seq, digest)) = claimed_head(&head) else { return };
+        // It had more, for all this device knows, so this is no word on how far it came: whoever opens the files next would
+        // take it for that.
+        if self.account.had_beyond(home, seq) {
+            return;
+        }
         if self.home_mut(home).kept_seq >= seq && !self.account.has_late() {
             return;
         }
@@ -3523,10 +3542,9 @@ impl<S: RecordSource> Engine<S> {
         let kept = match stored {
             Some(stored) => Some(stored),
             None => match self.head_beside(&path) {
-                Some(Ok(kept)) => Some(kept),
+                Ok(kept) => kept,
                 // It is there and can't be read now: the next pass looks again.
-                Some(Err(_)) => return,
-                None => None,
+                Err(_) => return,
             },
         };
         // What this home didn't sign says nothing, whatever it claims.
@@ -3978,10 +3996,12 @@ impl<S: RecordSource> Engine<S> {
         if crate::v05::heads::head_by(&head).as_deref() != Some(home) {
             return Ok(());
         }
-        // Another engine on these files may have heard since that the home has it.
+        // Another engine on these files may have heard since that the home has it. While that can't be read, this waits.
+        let Ok(beside) = self.head_beside(&format!("{}/{home}.json", paths::HEADS)) else { return Ok(()) };
         let mut heads = vec![head.clone()];
-        heads.extend(self.head_beside(&format!("{}/{home}.json", paths::HEADS)).and_then(crate::Result::ok));
-        let late = self.account.proven_late(&heads);
+        heads.extend(beside);
+        let mut late = self.account.proven_late(&heads, false);
+        late.extend(self.account.proven_late(&heads[1..], true));
         for digest in &late {
             self.take_back(digest, &mut report.changes)?;
         }
@@ -4000,7 +4020,7 @@ impl<S: RecordSource> Engine<S> {
                 super::absorb(total, changes);
             }
         }
-        for digest in self.account.proven_late(heads) {
+        for digest in self.account.proven_late(heads, true) {
             self.take_back(&digest, total)?;
         }
         Ok(())
