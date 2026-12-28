@@ -204,18 +204,20 @@ extension DeviceLibraryFlow {
                 guard let self, let session = self.session, session === watched else { return }
                 // A locked library answers nothing: its watch ends, and the next open starts a new one.
                 guard session.phase != .locked else { return }
-                let seen = session.revision
+                let seen = session.revision, synced = session.lastSynced
                 await self.refreshDates(session)
                 await self.adoptDeviceKey(session)
                 await self.keepEverydayUse(session)
                 self.reloadPendingKey()
                 await self.refreshUnsent(session)
-                // A sync may bring what is left without any change to the devices or keys.
-                let watchesRecords = self.unsent != nil || self.unsentUnread
-                if watchesRecords, session.revision != seen { continue }
+                // Nothing is counted before a home said what it holds, and a later sync may bring what is left: neither
+                // changes the devices or keys. A device that always had one key has nothing to look for.
+                let watchesRecords = session.worker.configuration.earlierMembers?.isEmpty != true
+                    && (self.unsent != nil || self.unsentUnread || session.lastSynced == nil)
+                if watchesRecords, session.revision != seen || session.lastSynced != synced { continue }
                 await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
                     withObservationTracking {
-                        if watchesRecords { _ = session.revision; _ = session.phase }
+                        if watchesRecords { _ = session.revision; _ = session.phase; _ = session.lastSynced }
                         _ = session.libraryKeys
                         _ = session.members
                         _ = session.notices
