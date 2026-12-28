@@ -262,12 +262,14 @@ impl State {
     }
 
     /// Whether the signers may end these members because they let them in: every one came through one and
-    /// the same grant, which stands as it was, and which the signers hold now and let members in by. As
-    /// for letting in, a rule in that grant's holder is asked about `member.add`.
+    /// the same grant, which stands as it was, covers `member.add`, and which the signers hold now. A rule in
+    /// that grant's holder is asked about `member.add`, as for letting in. Whether a member could be let in
+    /// now doesn't matter: a law that makes changes wait lets nobody in, and these are ended all the same.
     ///
     /// It is for members that never could suggest or write (what such a one wrote is kept only as far as the
     /// entry says, and these signers may not hold it all) and that are named nowhere else: in no other
-    /// grant and no rule, of the library or an account it owns. Nor where the law names `member.remove`
+    /// grant and no rule, of the library or an account it owns. A change that waits is not looked at, as
+    /// when an owner ends someone. Nor where the law names `member.remove`
     /// and keeps it for its amenders.
     pub(crate) fn check_own_end(
         &self,

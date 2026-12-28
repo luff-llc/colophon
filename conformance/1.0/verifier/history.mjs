@@ -1248,7 +1248,7 @@ function endsOwn(s, world, signers, members, { removed = [] }, asked) {
   for (const id of members) {
     ours(s.members.get(id).reads.every((r) => r.access === "read") && s.closed.every((c) => c.member !== id));
     ours(laws.every(([account, l]) => !ruling(l).includes(id) && l.grants.every((g) =>
-      (account === s.library && g.id === id) || over(account, g) || !keysOf(g.holder).includes(id))));
+      (account === s.library && g.id === id && g.holder.key === id && g.acts.every((a) => a === "member" || isRecordAct(a))) || over(account, g) || !keysOf(g.holder).includes(id))));
   }
   ours(removed.every((row) => row.kept.length === 0 && row.heads.length === 0));
   const [act, now] = ["member.add", liveAt(asked)];

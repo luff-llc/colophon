@@ -3,7 +3,7 @@
 use super::rules::{both, digest, documents, foreign, hours, unknown};
 use super::*;
 
-const OWN: &str = "Signers whom the law does not permit member.remove may still sign an end of members they let in. All of them came in through one grant, which stands as it was and which the signers hold now. No owner has given them a later end since, they never could suggest or write, and no rule and no other grant names them.";
+const OWN: &str = "Signers whom the law does not permit member.remove may still sign an end of members they let in. All of them came in through one grant, which stands as it was and which the signers hold now. No owner has given them a later end since, they never could suggest or write, and the law gives them nothing beside their membership.";
 
 /// Whoever is let in here: its key and its agreement key.
 struct Guest(Key, Key);
@@ -171,6 +171,7 @@ pub fn cases(out: &mut Out) {
         out_goes_at(&mut c, &too, 130);
         c.write(out, name);
     }
+    more_than_a_member(out);
     beside_an_owner(out);
     one_that_writes(out);
     asked_of_a_rule(out);
@@ -270,3 +271,68 @@ fn asked_of_a_rule(out: &mut Out) {
     c.write(out, "own-end-by-an-unknown-rule");
 }
 
+
+/// What the law says of the member beside its membership, now or once a change that waits is in force.
+fn more_than_a_member(out: &mut Out) {
+    let (mine, too) = (guest("mine"), guest("mine too"));
+    let own = |c: &Case, fields: Value| {
+        let mut l = c.next(json!({}));
+        l["grants"].as_array_mut().unwrap().iter_mut().filter(|g| g["id"] == json!(mine.0.id)).for_each(|g| *g = with(g, fields.clone()));
+        l
+    };
+    for (name, title, fields, may) in [
+        ("own-end-with-another-act", "The member's own grant lists another act", json!({"acts": ["member", "publish"]}), false),
+        ("own-end-held-with-others", "The member's own grant can be held by another key", json!({"holder": at_least(1, &[key(&*A), key(&mine.0)])}), false),
+        ("own-end-with-record-acts", "The member's own grant limits its records", json!({"acts": ["member", "notes.read"]}), true),
+    ] {
+        let (mut c, _) = library(title, json!({}));
+        comes_in(&mut c, &mine, &K1, 100);
+        comes_in(&mut c, &too, &K1, 101);
+        let l = own(&c, fields);
+        c.amend(&l, sg![A], 110);
+        if may {
+            let env = ends(&c, &[&mine], sg![K1], 120);
+            // A grant written anew dates from the change.
+            let (me, since) = (c.id(), c.revision());
+            c.left(env, &me, &mine.0.id, since);
+        } else {
+            c.refuse(ends(&c, &[&mine], sg![K1], 120), "badSignature");
+        }
+        out_goes_at(&mut c, &too, 130);
+        c.write(out, name);
+    }
+
+    for (name, title, part) in [
+        ("own-end-before-a-grant", "A change that waits gives the member a grant", 0),
+        ("own-end-before-a-rule", "A change that waits names the member in a rule", 1),
+        ("own-end-while-nobody-comes-in", "A law whose changes wait lets nobody in, and an approver still ends", 2),
+    ] {
+        let (mut c, home) = library(title, json!({}));
+        comes_in(&mut c, &mine, &K1, 100);
+        let slow = c.next(json!({"amendDelay": 100}));
+        c.amend(&slow, sg![A], 105);
+        if part == 2 {
+            out_goes_at(&mut c, &mine, 120);
+            c.write(out, name);
+            continue;
+        }
+        let mut wanted = c.next(json!({}));
+        if part == 0 {
+            wanted["grants"].as_array_mut().unwrap().push(with(&grant("hands", key(&mine.0), &["publish"]), json!({"reach": "sensitive"})));
+        } else {
+            wanted["veto"] = key(&mine.0);
+        }
+        let p = c.sign(&c.change("propose", &wanted, sg![A], 110));
+        c.accept(p.clone());
+        c.receipts.push(c.receipt(&home, &p, 110));
+        c.waiting.push(sha(&body_of(&p)));
+        out_goes_at(&mut c, &mine, 120);
+        let env = c.enact(&p, 210);
+        c.installed(env, &wanted);
+        if part == 0 {
+            c.ended.push((c.id(), "hands".into(), c.revision()));
+        }
+        c.answer(sg![mine.0], "publish", 240, false);
+        c.write(out, name);
+    }
+}

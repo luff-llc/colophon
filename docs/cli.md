@@ -164,7 +164,7 @@ than `--longest` at a time is refused. Without `--expires` it gives the most it 
 days. It opens none of the library, so it can't give anyone the library's records. `colophon keys`
 shows its limits and how many are in through it; their number is not limited, only what each may do
 and for how long. The lead ends one it let in with `revoke`, at once and without asking anyone. It ends nobody else, and not one
-that can write or suggest, that an owner renewed, or that the library's rules name elsewhere: an owner does
+that can write or suggest, that an owner gave a later end, or that the library's rules give anything more: an owner does
 that. An ended key never comes back: let in a new one. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
 and names them first; adding it again with other limits does the same. Someone you renewed yourself since is in on your
 word, and stays. If you wrote your own rules and these limits would fill in a level they leave out, of

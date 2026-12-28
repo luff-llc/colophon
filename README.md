@@ -27,7 +27,7 @@ There is no prose specification of 1.0. It is defined by files that programs are
 | Read | For |
 | --- | --- |
 | [Format list](conformance/1.0/format.json) | Every version marker, kind of entry, bound and rule of 1.0, what is open, and what only one reader judges so far |
-| [Signed cases for 1.0](conformance/1.0) | 413 law cases, 65 imports, 160 first entries, and the cases for records, with [a second reader](conformance/1.0/verifier/run.mjs) that shares no code with the core, and [cases of what it leaves to the core](conformance/1.0/second/run.mjs), answered by more of it |
+| [Signed cases for 1.0](conformance/1.0) | 419 law cases, 65 imports, 160 first entries, and the cases for records, with [a second reader](conformance/1.0/verifier/run.mjs) that shares no code with the core, and [cases of what it leaves to the core](conformance/1.0/second/run.mjs), answered by more of it |
 | [Law](crates/colophon-law/README.md) and [rules](crates/colophon-rules/README.md) | Who may do what in a 1.0 library, and the part of Cedar a rule may use |
 | [Translations](conformance/translation/README.md) | Reading and changing one app's records as another app's kind |
 | Apps with their own library screens | What to draw and call: [Android](docs/android-app-screens.md), [web](docs/web-app-screens.md) |
