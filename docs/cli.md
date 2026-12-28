@@ -1510,6 +1510,18 @@ Before shutting down the old home, sync each device and check that `colophon hom
 shows the new main home. A key that missed the whole move can still catch up with
 `colophon --as <name> sync` if another joined key of the same library in the same
 `--dir` has the newer verified history. The original key keeps its membership.
-An isolated computer that knows only the offline address has no way to discover the
-move through `sync` alone. Sharing `colophon address` from a computer that caught up
-lets another device ask to join with a new key.
+
+An isolated computer that knows only the offline address needs the current address
+from a device that caught up. Copy the line printed by `colophon address` on that
+device through a channel you trust. On the isolated computer, use the existing
+member's directory and name. Quote the whole line, including the library ID.
+
+```sh
+colophon --as reader sync --address "$address"
+```
+
+This works for an already joined member key. It asks the named HTTPS home for
+history and verifies that it continues this computer's last verified entry, names
+that home and still admits the same member. A normal sync follows. No new key is
+made and no approval is requested. A library controller cannot use this option.
+To add a new device instead, use the ordinary request and approval steps.

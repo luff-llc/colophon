@@ -1642,6 +1642,44 @@ impl Session {
         Ok(true)
     }
 
+    /// An address from another device tells us where to ask for history. It never
+    /// changes the stored request or chooses the homes for the regular exchange.
+    pub(crate) fn catch_up_at(&mut self, env: &mut Env, address: &str) -> CliResult<()> {
+        let (id, home) = colophon_core::v05::terms::typed_library(address, false)
+            .ok_or_else(|| CliError::Usage("sync --address needs the full library address from `colophon address`".into()))?;
+        if id != self.member.account || self.member.controller {
+            return Err(CliError::Usage("Use a joined member of the library named by this address.".into()));
+        }
+        if let Some(e) = self.not_following() {
+            return Err(e);
+        }
+        self.check_backoff(env.now())?;
+        // Pin the read to the latest verified local entry, not the earlier invitation.
+        let mut member = self.member.clone();
+        member.home = home;
+        (member.seq, member.head) = self.engine.account().head();
+        let colophon_core::v05::join::AtHead::Admitted(files) =
+            crate::join::verified_history(env, &member, &self.identity)?
+        else {
+            return Err(CliError::standing("notGranted", "That home did not confirm this member's access."));
+        };
+        let here = self.replica.listing()?;
+        let new = files.into_iter().filter(|(p, _)| here.binary_search(p).is_err()).collect();
+        self.replica.store_together(&standing_here(&self.member, &self.replica, new, env.now())?)?;
+        self.reopen(env)
+    }
+
+    fn check_backoff(&self, now: i64) -> CliResult<()> {
+        if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
+            return Err(CliError::wait(
+                ASKED_TO_WAIT,
+                now,
+                ((until - now) as u64).div_ceil(1000),
+            ));
+        }
+        Ok(())
+    }
+
     /// Visit the main home first. Its verified history may retire an older home that
     /// is already offline. Every home still current after that pass is still required.
     fn next_home(&self, visited: &[String]) -> Option<String> {
@@ -1664,13 +1702,7 @@ impl Session {
             self.persist()?;
             return Ok(out);
         }
-        if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
-            return Err(CliError::wait(
-                ASKED_TO_WAIT,
-                now,
-                ((until - now) as u64).div_ceil(1000),
-            ));
-        }
+        self.check_backoff(now)?;
         let mut visited: Vec<String> = Vec::new();
         if self.next_home(&visited).is_none() {
             return Err(CliError::refused(

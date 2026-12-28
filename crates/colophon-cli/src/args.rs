@@ -235,6 +235,8 @@ commands:
                       call a read tool
   sync                catch up with the library's home once, take up a key that was let in, and
                       do what is due (renew a key a removed member still had). It says what it did
+  sync --address \"<library ID> <home>\"
+                      catch up an existing member after a move with a current library address
   sync --watch [--every <time>]
                       stay running and print one JSON line each time parts of the library
                       changed elsewhere, with when and which (`changed`). It hears from
@@ -505,6 +507,8 @@ pub enum Command {
     },
     /// `sync`.
     Sync,
+    /// `sync --address`: a member that missed a move has the library's new address.
+    SyncAt(String),
     /// `log`.
     Log {
         /// Only what this member wrote (the only mode in this version).
@@ -551,6 +555,7 @@ impl Command {
             | Command::Tools
             | Command::Call { .. }
             | Command::Sync
+            | Command::SyncAt(_)
             | Command::Log { .. }
             | Command::Migrate { .. }
             | Command::Leave { .. }
@@ -662,6 +667,12 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "tools" => {
             no_more(&mut c)?;
             Command::Tools
+        }
+        "sync" if c.items.get(c.at).is_some_and(|a| a == "--address") => {
+            c.next();
+            let address = c.value("--address")?;
+            no_more(&mut c)?;
+            Command::SyncAt(address)
         }
         "sync" if c.items.len() > c.at => Command::Ext {
             name: name.clone(),
@@ -1140,6 +1151,8 @@ mod tests {
         assert!(p(&["status", "x"]).is_err());
         assert_eq!(p(&["tools", "--json"]).unwrap().command, Command::Tools);
         assert_eq!(p(&["sync"]).unwrap().command, Command::Sync);
+        assert!(p(&["sync", "--address"]).is_err());
+        assert!(p(&["sync", "--address", "here", "--watch"]).is_err());
         assert_eq!(p(&["--as", "a", "mcp"]).unwrap().command, Command::Mcp);
         // Options go to the relay server, which refuses what it doesn't know.
         assert!(matches!(

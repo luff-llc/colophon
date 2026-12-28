@@ -77,7 +77,7 @@ fn only_reads(command: &Command) -> bool {
     match command {
         Command::Help | Command::Version | Command::Status | Command::Tools | Command::Log { .. } => true,
         Command::Call { read_only, .. } => *read_only,
-        Command::Join { .. } | Command::Mcp | Command::Sync | Command::Leave { .. } | Command::Migrate { .. } => false,
+        Command::Join { .. } | Command::Mcp | Command::Sync | Command::SyncAt(_) | Command::Leave { .. } | Command::Migrate { .. } => false,
         Command::Ext { name, rest } => crate::owner::only_reads(name, rest),
     }
 }
@@ -86,7 +86,7 @@ fn only_reads(command: &Command) -> bool {
 /// someone behind. What `sync` or a standing agent does by itself and what an MCP client asks never may.
 pub(crate) fn a_person_changes(command: &Command) -> bool {
     !only_reads(command)
-        && !matches!(command, Command::Sync | Command::Mcp)
+        && !matches!(command, Command::Sync | Command::SyncAt(_) | Command::Mcp)
         && !matches!(command, Command::Ext { name, rest } if name.starts_with("mcp")
             || name == "agent" && rest.first().is_some_and(|verb| verb == "mcp" || verb == "run"))
 }
@@ -225,8 +225,15 @@ fn run_command(env: &mut Env, args: &Args) -> CliResult<Reply> {
         Command::Mcp => Err(CliError::Usage(
             "mcp serves standard input and output: run it as its own process".into(),
         )),
-        Command::Sync => {
-            let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
+        Command::Sync | Command::SyncAt(_) => {
+            let dir = select_member(&env.root, wanted)?;
+            let mut s = if let Command::SyncAt(address) = &args.command {
+                let mut s = Session::open(env, dir)?;
+                s.catch_up_at(env, address)?;
+                s
+            } else {
+                crate::join::open(env, dir)?
+            };
             let synced = s.sync_active(env)?;
             for f in &synced.faults {
                 env.say(f);

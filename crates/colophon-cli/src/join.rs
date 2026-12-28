@@ -501,6 +501,25 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
     }
     let key = KeyFile::load(dir)?;
     let identity = identity_of(&key)?;
+    match verified_history(env, &member, &identity)? {
+        AtHead::NotAdmitted => Ok(None),
+        AtHead::Admitted(files) => {
+            crate::dir::Replica::open(dir)?.store(&files)?;
+            member.joined = true;
+            member.store(dir)?;
+            drop(held);
+            Session::open(env, dir.clone()).map(Some)
+        }
+    }
+}
+
+/// Check a member's exact request, history prefix and the serving home's signed head
+/// before either a first admission or an existing member's catch-up after a move.
+pub(crate) fn verified_history(
+    env: &mut Env,
+    member: &MemberFile,
+    identity: &SoftwareIdentity,
+) -> CliResult<AtHead> {
     let request = member.request_bytes()?;
     let account = AccountId::parse(&member.account)?;
     let mut retries = 2;
@@ -512,8 +531,8 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
                 "that home now keeps another library",
             ));
         }
-        let Some(entries) = read_history(env, &member, &identity)? else {
-            return Ok(None);
+        let Some(entries) = read_history(env, member, identity)? else {
+            return Ok(AtHead::NotAdmitted);
         };
         let now = env.now();
         match verify_at_head(
@@ -527,14 +546,7 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
             entries,
             now,
         ) {
-            Ok(AtHead::NotAdmitted) => return Ok(None),
-            Ok(AtHead::Admitted(files)) => {
-                crate::dir::Replica::open(dir)?.store(&files)?;
-                member.joined = true;
-                member.store(dir)?;
-                drop(held);
-                return Session::open(env, dir.clone()).map(Some);
-            }
+            Ok(answer) => return Ok(answer),
             // The head may have moved. Preserve the verifier's reason if retrying fails.
             Err(Failure::Unavailable(_)) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
@@ -575,8 +587,8 @@ impl HistoryPages {
     }
 }
 
-/// Every page of the history, read with this member's or library key's own `colophon.history.read` calls; none
-/// when the home says no grant names this key yet (`refused:revoked`, §13.4).
+/// Every page of the history, read with this member's or library key's own `colophon.history.read` calls.
+/// A refusal can mean approval is still pending only for a key that has never joined (§13.4).
 pub(crate) fn read_history(
     env: &mut Env,
     member: &MemberFile,
@@ -617,7 +629,7 @@ pub(crate) fn read_history(
             }
             403 => {
                 return match home_result(&r).as_deref() {
-                    Some("refused:revoked") | Some("refused:notGranted") => Ok(None),
+                    Some("refused:revoked") | Some("refused:notGranted") if !member.joined => Ok(None),
                     Some(code) => Err(CliError::refused(
                         code.trim_start_matches("refused:"),
                         &crate::words::home_refused("a read of the library's history", code),
