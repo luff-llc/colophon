@@ -909,13 +909,13 @@ class DeviceLibraryFlow(
             local != null && local != target.libraryId ||
             previous != null && previous.account != target.libraryId) throw SessionError.DestinationChanged()
         // A device that can't keep its keys is told so with nothing written.
-        val key = app.memberKeyId(); val named = DeviceAuthority.names(key, app.medium)
+        app.memberKeyId()
         val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, previous?.passkey)
         app.notes.write(attempt)
         try {
             try { letInWithPasskey(attempt, passkey) }
-            catch (e: JoinError.OwnKeyRemoved) {
-                if (app !== original || journeys.hasPair || !app.canReplaceMemberKey) throw e
+            catch (e: JoinError.Rejected) {
+                if (!e.isOwnKeyRemoved || app !== original || journeys.hasPair || !app.canReplaceMemberKey) throw e
                 app.checkReplaceMemberKey()
                 ColophonDevice.owe(app, target.libraryId, target)
                 candidate = null
@@ -928,8 +928,7 @@ class DeviceLibraryFlow(
             // Never clear a different selection, or a passkey already saved by a successful sign-in.
             if (app.notes.read() == attempt) {
                 if (previous != null) app.notes.write(previous)
-                // The passkey let this key in, and only the home doesn't know yet: the library here is this app's.
-                else if (local != null) { if (named || !DeviceAuthority.names(key, app.medium)) app.notes.clear() }
+                else if (local != null) app.notes.clear()
                 else if (DeviceAuthority.localLibrary(app.medium, app.now()) == null) ColophonDevice.leave(app)
             }
             throw e
@@ -1216,15 +1215,16 @@ class DeviceLibraryFlow(
 
     private suspend fun letInWithPasskey(note: DeviceNote, passkey: PasskeyAuthenticator) {
         if (app.notes.read()?.account != note.account) throw SessionError.DestinationChanged()
-        val key = app.memberKeyId(); val named = DeviceAuthority.names(key, app.medium)
+        app.memberKeyId()
         var descriptor: ByteArray? = null
         val session = try {
-            ColophonDevice.letIn(app, passkey) { found -> found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore) }
-        } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            // Let in here, and the home doesn't know yet: the library opens as at the next start, and its sync says it to the home.
-            if (named || !DeviceAuthority.names(key, app.medium)) throw e
+            ColophonDevice.letInOrKeep(app, passkey) { found -> found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore) }
+        } catch (e: LetInHere) {
+            descriptor?.let(::storeDescriptor)
+            if (e.why is CancellationException) throw e.why
+            // It opens as at the next start, and its sync tells the home.
             machine.reset(); launch()
-            if (state.value !is LibraryFlowState.Open) throw e
+            ColophonDevice.keepsItsOwnSigner(app, (state.value as? LibraryFlowState.Open)?.session ?: throw e.why, deviceOwner)
             return
         }
         descriptor?.let(::storeDescriptor)

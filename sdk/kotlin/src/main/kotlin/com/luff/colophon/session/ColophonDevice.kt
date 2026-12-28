@@ -328,7 +328,11 @@ object ColophonDevice {
      * (on Android `PasskeyProvider.restore(passkey.registrationDescriptor(), …)`); store that descriptor and pass the same
      * provider to [open] at every launch.
      */
-    suspend fun letIn(app: DeviceApp, passkey: PasskeyAuthenticator, owner: (OwnerPasskey) -> AsyncKeyProvider): ColophonSession {
+    suspend fun letIn(app: DeviceApp, passkey: PasskeyAuthenticator, owner: (OwnerPasskey) -> AsyncKeyProvider): ColophonSession =
+        try { letInOrKeep(app, passkey, owner) } catch (e: LetInHere) { throw e.why }
+
+    /** As [letIn], and [LetInHere] when the passkey let this app in and its home doesn't know yet: the note is written, and [openOwn] opens the library. */
+    internal suspend fun letInOrKeep(app: DeviceApp, passkey: PasskeyAuthenticator, owner: (OwnerPasskey) -> AsyncKeyProvider): ColophonSession {
         settleRemoval(app)
         noteOwnKey(app)
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
@@ -338,17 +342,20 @@ object ColophonDevice {
             throw SessionError.DestinationChanged()
         val home = note.home
         if (home != null) {
-            val key = app.memberKeyId(); val named = DeviceAuthority.names(key, app.medium)
             var takenUp = false
             try {
-                val session = ColophonJoin.recoverWithPasskey(app.configuration(note, NoOwner), note.account, home, passkey, note.passkey) { found ->
+                val session = ColophonJoin.recovery(app.configuration(note, NoOwner), note.account, home).approveOwnJoinOrKeep(passkey, note.passkey) { found ->
                     // An app that left this library kept its records: the session reads them as a library in use.
                     ColophonSession(app.configuration(note, owner(found))).also { takenUp = it.worker.takeUp() }
                 }
                 return letIn(app, note, session)
+            } catch (e: LetInHere) {
+                // What the passkey signed is kept and sent later: without it, no later try fits the records here.
+                if (app.notes.read()?.account == note.account) app.notes.write(note.copy(passkey = e.passkey, asked = null, signsWithPasskey = true))
+                throw e
             } catch (e: Throwable) {
-                // They are again those of a library it left, unless the passkey let this key in here: that is kept, and sent later.
-                if (takenUp && (named || !DeviceAuthority.names(key, app.medium))) withContext(NonCancellable) {
+                // They are again those of a library it left.
+                if (takenUp) withContext(NonCancellable) {
                     try { onRecords(app, note) { it.worker.leave() } } catch (f: Exception) { e.addSuppressed(f) }
                 }
                 throw e

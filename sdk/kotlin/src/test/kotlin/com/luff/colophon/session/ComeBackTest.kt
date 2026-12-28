@@ -2,6 +2,7 @@ package com.luff.colophon.session
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -48,13 +49,19 @@ class ComeBackTest {
         private val transport = relay.transport()
         /** The home went back: it has this many entries, with the head it had signed then. */
         var wentBack: Pair<Int, com.luff.colophon.HttpAnswer>? = null
+        /** The home gives a key it refuses the page it gave another one before. */
+        var replays = false
+        private var page: com.luff.colophon.HttpAnswer? = null
         private val line = object : HomeTransport by transport {
             override suspend fun send(request: com.luff.colophon.HttpRequest): com.luff.colophon.HttpAnswer {
                 beforeSend(request)
                 if (garbled) throw IllegalStateException("garbled")
                 if (!online) throw HomeTransportException.Offline("test")
                 sent++
-                val answer = transport.send(request)
+                var answer = transport.send(request)
+                if ("/authority?after=0&" in request.url) {
+                    if (answer.status == 200u) page = answer else if (replays && answer.status == 403u) answer = page ?: answer
+                }
                 val (count, head) = wentBack?.takeIf { answer.status == 200u } ?: return answer
                 if (request.url.endsWith("/head")) return head
                 if ("/authority?after=0&" !in request.url) return answer
@@ -917,6 +924,7 @@ class ComeBackTest {
         assertIs<LibraryFlowState.FoundRecords>(phone.flow.state.value, "${phone.flow.notice.value}")
         assertNotNull(phone.flow.notice.value)
         assertNull(phone.device.notes.read())
+        assertTrue(assertNotNull(SessionJournal.read(SessionJournal.file(phone.device.privateDirectory))).left)
         phone.onRestored = {}; phone.online = true; phone.wentBack = null
         val sent = phone.sent
         delay(3_000)
@@ -956,6 +964,10 @@ class ComeBackTest {
     fun aSignInOfAnAppWhoseTimeRanOutLeavesTheRecordsAsTheyWere() = inWorld {
         val key = ranOut()
         asker.flow.leave()
+        asker.flow.signInWithPasskey(address)
+        staysOut(asker, key)
+        // The home's word alone doesn't let it in.
+        asker.replays = true
         asker.flow.signInWithPasskey(address)
         staysOut(asker, key)
     }
@@ -1003,11 +1015,15 @@ class ComeBackTest {
         asker.flow.signInWithPasskey(address)
         assertTrue(tried > 0)
         assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
+        val note = assertNotNull(asker.device.notes.read())
+        assertTrue(note.passkey != null && note.signsWithPasskey, "as after any other sign-in with it")
         asker.onRestored = {}; asker.beforeSend = {}; asker.online = true
-        settled(asker.open()); settled(library)
+        // Nobody asks it to sync.
+        withTimeout(120_000) { while (library.state.value.members.none { it.id == asker.keys.id }) { delay(500); library.syncNow() } }
         assertNull(member(asker.keys.id).revokedAt)
         asker.restart()
         assertEquals(library.libraryId, asker.open().libraryId)
+        settled(asker.open())
     }
 
     /** Another library's passkey doesn't let the app in: it goes on asking. */

@@ -167,12 +167,19 @@ sealed class JoinError(message: String) : Exception(message) {
      * (`refused:revoked`) or expired (`refused:expired`), a grant of another request (`refused:conflict`), a history
      * that does not reach the invite's head or a head that stayed behind (`unavailable`), or a page that is not one.
      */
-    open class Rejected(val code: String, val detail: String) : JoinError("the history was not accepted: $code $detail")
-    /** The history a passkey verified says that this device's key was removed, unlike a home that refuses the passkey. */
-    internal class OwnKeyRemoved : Rejected("refused:revoked", "the library removed this device's key")
+    class Rejected(val code: String, val detail: String) : JoinError("the history was not accepted: $code $detail") {
+        /** The history a passkey verified says that this device's key was removed, unlike a home that refuses the passkey. */
+        internal var isOwnKeyRemoved = false; private set
+        internal companion object {
+            fun ownKeyRemoved() = Rejected("refused:revoked", "the library removed this device's key").also { it.isOwnKeyRemoved = true }
+        }
+    }
     /** The request stored at `requests/<member ID>.json` names another account (an earlier join on this medium). */
     class OtherRequest(val path: String) : JoinError("the request at $path is for another account")
 }
+
+/** The controller [passkey] let this device's key in, stored here, and its home wasn't told because of [why]. */
+internal class LetInHere(val passkey: String, val why: Throwable) : Exception(why)
 
 /**
  * Joining an account at an invite's head (Colophon 0.5.2): a device that holds only the account ID, the home's base, the
@@ -344,7 +351,10 @@ class ColophonJoin(
         passkey: PasskeyAuthenticator,
         ownerKeyId: String? = null,
         open: suspend (OwnerPasskey) -> ColophonSession,
-    ): ColophonSession {
+    ): ColophonSession = try { approveOwnJoinOrKeep(passkey, ownerKeyId, open) } catch (e: LetInHere) { throw e.why }
+
+    /** As [approveOwnJoinWithPasskey], and [LetInHere] when it failed after the passkey let this device in. */
+    internal suspend fun approveOwnJoinOrKeep(passkey: PasskeyAuthenticator, ownerKeyId: String?, open: suspend (OwnerPasskey) -> ColophonSession): ColophonSession {
         val request = request()
         val member = memberId()
         val history = readHistoryWithPasskey(passkey, ownerKeyId)
@@ -355,6 +365,8 @@ class ColophonJoin(
         if (!history.signerController.ownSlot) throw JoinError.Rejected("refused:outOfScope", "the passkey holds no slot of its own")
         withContext(Dispatchers.IO) { store(history.files, request, member) }
         val session = open(history.signer)
+        fun own() = session.state.value.members.filter { it.id == member && !it.provisional }
+        var approves = false
         try {
             val owner = KeyCustody.keyId(session.worker.configuration.ownerController)
             if (owner != history.signerController.id) throw JoinError.Rejected("refused:conflict", "the session's owner controller is not this passkey")
@@ -370,14 +382,15 @@ class ColophonJoin(
             session.restore()
             if (session.libraryId != account) throw JoinError.Rejected("refused:conflict", "the session opened another account")
             // This device's key can be in already, as when the app left and kept it. A library never lets a removed one in again.
-            val own = session.state.value.members.filter { it.id == member && !it.provisional }
-            if (own.isNotEmpty()) {
-                if (own.none { it.revokedAt == null }) throw JoinError.OwnKeyRemoved()
-                // The verified history has it, by whichever request, or as the library's first. Its home must still answer it.
+            if (own().isNotEmpty()) {
+                if (own().none { it.revokedAt == null }) throw JoinError.Rejected.ownKeyRemoved()
                 session.syncNow()
-                withContext(Dispatchers.IO) { readHistory() } ?: throw JoinError.Rejected("unavailable", "the home does not answer this device's key")
+                // By the request the history has: the one held here can be another. An access that ended is refused.
+                if (withContext(Dispatchers.IO) { fetch(null) } !is JoinHistory.Admitted)
+                    throw JoinError.Rejected("unavailable", "the home does not admit this device's key")
                 return session
             }
+            approves = true
             session.approveOwnRequest(request)
             // Returned once the home holds the grant: this member's own key then reads the history there.
             repeat(ATTEMPTS) {
@@ -387,8 +400,11 @@ class ColophonJoin(
             throw JoinError.Rejected("unavailable", "the grant is stored on this device but the home does not hold it yet; the next session here publishes it")
         } catch (e: Throwable) {
             // Nobody gets this session: it must not go on syncing.
-            withContext(NonCancellable) { session.shutdown() }
-            throw e
+            withContext(NonCancellable) {
+                if (approves) try { session.refresh() } catch (_: Exception) {}
+                session.shutdown()
+            }
+            throw if (approves && own().any { it.revokedAt == null }) LetInHere(history.signerController.id, e) else e
         }
     }
 
