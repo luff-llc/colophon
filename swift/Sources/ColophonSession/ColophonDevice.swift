@@ -67,19 +67,16 @@ public struct DeviceApp: Sendable {
         try keychain.noteFoundWithoutKey()
     }
 
-    /// Notes the key this device has now. An app that can't does it at its next start. It throws only where that would be too
-    /// late: the records here may be of another key, and once this app syncs they name the new one.
+    /// Notes the key this device has now. It throws where doing it later would be too late: the records here may be of another
+    /// key, or that can't be told, and once this app syncs they name the new one. Only the key's own line can wait for the next
+    /// start.
     func noteOwnKey() async throws {
-        let own = OwnKeys(in: privateContainer), isUnknown: Bool, member: String
-        do {
-            guard try keychain.hasMemberKey() else { return }
-            member = try await KeyCustody.keyID(of: keychain.keys)
-            isUnknown = try hasUnnotedRecords() && ((try? mayBeOfAnotherKey(than: member)) ?? true)
-        } catch { return Self.logNotNoted() }
-        if isUnknown { try own.noteUnknown() }
+        guard try keychain.hasMemberKey() else { return }
+        let own = OwnKeys(in: privateContainer), member = try await KeyCustody.keyID(of: keychain.keys)
+        if try hasUnnotedRecords(), (try? mayBeOfAnotherKey(than: member)) ?? true { try own.noteUnknown() }
         do { try own.note(member) } catch { Self.logNotNoted() }
     }
-    private static func logNotNoted() {
+    static func logNotNoted() {
         Logger(subsystem: "works.luff.colophon", category: "device").error("this device's key could not be noted")
     }
 }
@@ -310,7 +307,8 @@ public struct DeviceRequest: Sendable {
                 note.history = try await session.worker.saveDeviceAuthority(to: app.keychain)
             }
             try app.keychain.setAccountForOpening(note)
-            try await app.noteOwnKey()
+            // The library is made and selected: the next start notes the key.
+            do { try await app.noteOwnKey() } catch { DeviceApp.logNotNoted() }
             return session
         } catch {
             session.stopSync()
