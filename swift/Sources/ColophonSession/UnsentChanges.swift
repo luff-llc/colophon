@@ -12,9 +12,13 @@ public struct UnsentChanges: Sendable, Equatable {
     /// How many more there are in each section that a home has though the removal didn't keep them, or that may still be
     /// taken.
     public var unsettled: [String: Int] = [:]
+    /// How many changes no home has, by the ID of this device's earlier key that wrote them, while the library still lets
+    /// that key in, as after a restore from a backup. Whoever has the key may still send them, so they aren't listed.
+    /// Removing that device here (`removeDevice`) sends them. Once another device removed it, they are in `changes`.
+    public var waiting: [String: Int] = [:]
 
-    public init(changes: [UnsentChange] = [], unreadable: [String: Int] = [:], unsettled: [String: Int] = [:]) {
-        self.changes = changes; self.unreadable = unreadable; self.unsettled = unsettled
+    public init(changes: [UnsentChange] = [], unreadable: [String: Int] = [:], unsettled: [String: Int] = [:], waiting: [String: Int] = [:]) {
+        self.changes = changes; self.unreadable = unreadable; self.unsettled = unsettled; self.waiting = waiting
     }
 }
 
@@ -119,7 +123,8 @@ extension UnsentChanges {
             try JSONSerialization.data(withJSONObject: value ?? NSNull(), options: [.sortedKeys, .fragmentsAllowed])
         }
         let all = try object(JSONSerialization.jsonObject(with: Data(json.utf8)))
-        self.init(unreadable: all["unreadable"] as? [String: Int] ?? [:], unsettled: all["unsettled"] as? [String: Int] ?? [:])
+        self.init(unreadable: all["unreadable"] as? [String: Int] ?? [:], unsettled: all["unsettled"] as? [String: Int] ?? [:],
+                  waiting: all["waiting"] as? [String: Int] ?? [:])
         changes = try (all["changes"] as? [Any] ?? []).map { item in
             let fields = try object(item)
             let newer = try (fields["newer"] as? [String: Any]).map {

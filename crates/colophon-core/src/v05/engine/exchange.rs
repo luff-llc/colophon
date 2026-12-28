@@ -782,6 +782,10 @@ impl State {
     pub(super) fn at_a_home(&self, path: &str) -> bool {
         !self.homes.values().any(|h| h.built_on.contains(path)) && self.homes.values().any(|h| h.remote.contains_key(path))
     }
+    /// Whether a home ever said what it holds.
+    pub(super) fn a_home_answered(&self) -> bool {
+        self.homes.values().any(|h| h.changes_cursor.is_some())
+    }
 }
 
 /// The section of the record at `path`, and where it stands in the order of clocks.

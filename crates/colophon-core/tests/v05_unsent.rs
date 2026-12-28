@@ -392,6 +392,53 @@ fn what_got_to_a_home_is_not_listed_as_unsent() {
     }
 }
 
+/// While the library still lets the earlier key in, what it never sent is only counted: whoever has that key may send it.
+#[test]
+fn what_waits_on_a_key_that_is_let_in_is_counted() {
+    let mut w = world();
+    let home = w.s.home.clone();
+    let (src, apart) = (w.phone_src.clone(), Vec::new());
+    let mut lost = member_engine(&w.s.f, &w.host, &src, &w.phone_id, NOW + 4_600);
+    unlock(&mut lost, &w.host, &w.phone_id);
+    let faults = sync_pass(&mut lost, &src, &home, &mut w.s.sim, &w.host, NOW + 4_600);
+    assert!(faults.is_empty(), "{faults:?}");
+    let before = w.sent_by(&w.phone_id);
+    let mut paths = Vec::new();
+    for text in ["one", "two"] {
+        let written = engine_write(&mut lost, &mut w.host, &src, "work", "log", json!({"text": text}));
+        paths.extend(written.stores.iter().filter(|(path, _)| path.starts_with("ops/")).cloned());
+    }
+    // One in a section the new key may not read: no home tells it what is there.
+    engine_write(&mut lost, &mut w.host, &src, "diary", "log", json!({"text": "secret"}));
+
+    let (earlier, again) = ([w.phone_id.clone(), w.old.clone()], BTreeMap::new());
+    let ask = |e: &mut Engine<MemSource>, apart: &[HeldRecord]| {
+        e.unsent_changes(Unsent { earlier: &earlier, apart, again: &again }, &BTreeSet::new()).unwrap()
+    };
+    // On the same files with a new key, first before any home answered.
+    let mut e = member_engine(&w.s.f, &w.host, &src, &w.new, NOW + 5_000);
+    assert_eq!(ask(&mut e, &apart).waiting, BTreeMap::new());
+    w.sync(&mut e, &src, NOW + 5_000);
+    let found = ask(&mut e, &apart);
+    assert_eq!(found.waiting, BTreeMap::from([(w.phone_id.clone(), 2)]));
+    assert!(found.changes.is_empty(), "{:?}", found.changes);
+    assert_eq!(w.sent_by(&w.phone_id), before);
+
+    // Kept in another folder, they count the same. A key nobody noted counts for nothing.
+    let (mut other, _, _, _) = w.laptop(false);
+    let kept: Vec<_> = paths.iter().map(|(path, bytes)| HeldRecord { path: path.clone(), bytes: bytes.clone() }).collect();
+    assert_eq!(ask(&mut other, &kept).waiting, BTreeMap::from([(w.phone_id.clone(), 2)]));
+    let nobody = Unsent { earlier: &[], apart: &kept, again: &again };
+    assert_eq!(other.unsent_changes(nobody, &BTreeSet::new()).unwrap(), UnsentChanges::default());
+
+    // Whoever has the key sent one of them.
+    let (path, bytes) = paths[0].clone();
+    w.s.sim.files.insert(path.clone(), bytes);
+    w.s.sim.log.push(path);
+    w.sync(&mut e, &src, NOW + 6_000);
+    assert_eq!(ask(&mut e, &apart).waiting, BTreeMap::from([(w.phone_id.clone(), 1)]));
+}
+
 /// A record that was changed in the folder, or lies at a path that isn't its own, is not this device's word.
 #[test]
 fn a_record_that_was_tampered_with_is_not_listed() {

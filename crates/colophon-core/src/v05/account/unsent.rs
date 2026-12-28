@@ -103,6 +103,11 @@ pub struct UnsentChanges {
     /// How many more there are in each section that this device can't call its own unsent ones: a home has them and
     /// the removal didn't keep them, or it isn't known yet whether it did.
     pub unsettled: BTreeMap<String, u64>,
+    /// How many changes no home has, by the earlier key that wrote them, where the library still lets that key in. They
+    /// aren't listed, because whoever has the key may still send them. Once the key is removed they are. Empty while no
+    /// home has said what it holds, and without those of sections this device may not read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub waiting: BTreeMap<String, u64>,
 }
 
 /// The next change to write again.
@@ -218,7 +223,45 @@ impl Account {
                 holds_back: false,
             });
         }
-        Ok(UnsentChanges { changes, unreadable: gathered.unreadable, unsettled: gathered.unsettled })
+        Ok(UnsentChanges { changes, unreadable: gathered.unreadable, unsettled: gathered.unsettled, waiting: BTreeMap::new() })
+    }
+
+    /// [`UnsentChanges::waiting`], once a home said what it holds. `at_a_home` as for [`Self::unsent_changes`].
+    pub(crate) fn waits_on_let_in(&self, of: Unsent<'_>, at_a_home: &dyn Fn(&str) -> bool) -> BTreeMap<String, u64> {
+        let earlier: BTreeMap<&str, &[u8]> = of.earlier.iter().filter(|id| *id != self.me.id()).filter_map(|id| {
+            let member = self.d.auth.member(id).filter(|m| m.revoked_seq.is_none())?;
+            Some((id.as_str(), member.request.signing.as_slice()))
+        }).collect();
+        let mut out: BTreeMap<String, u64> = BTreeMap::new();
+        if earlier.is_empty() {
+            return out;
+        }
+        let mut held: BTreeSet<&str> = BTreeSet::new();
+        for judged in &self.d.judgement.records {
+            held.extend(judged.id.as_deref());
+            let author = judged.author.as_deref().filter(|author| earlier.contains_key(author));
+            let (Some(author), Some(ns)) = (author, &judged.namespace) else { continue };
+            // One that is refused has no effect wherever it goes.
+            let counts = !judged.live && matches!(judged.outcome, Outcome::Admitted | Outcome::Held(_));
+            if counts && !at_a_home(&judged.path) && self.access(ns).is_none() {
+                *out.entry(author.to_owned()).or_default() += 1;
+            }
+        }
+        for record in of.apart {
+            let Ok((header, envelope)) = OperationHeader::parse(&record.bytes) else { continue };
+            let Some(signing) = earlier.get(header.author.as_str()) else { continue };
+            if header.live.is_none()
+                && header.account == *self.id()
+                && header.check_path(&record.path).is_ok()
+                && OperationHeader::verify(&envelope, signing).is_ok()
+                && !at_a_home(&record.path)
+                && self.access(&header.namespace).is_none()
+                && !held.contains(header.id.as_str())
+            {
+                *out.entry(header.author).or_default() += 1;
+            }
+        }
+        out
     }
 
     /// The paths of those that `of.again` says were written again, where the new record says the same. The host's note

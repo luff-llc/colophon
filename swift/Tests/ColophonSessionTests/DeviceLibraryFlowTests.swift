@@ -2930,7 +2930,7 @@ import ColophonHosts
         #expect(try app.earlierMembers() == [old])
         #expect(await session.syncNow())
         // The phone the backup is of may still be in use, and sends its own changes.
-        #expect(try await session.unsentChanges() == UnsentChanges())
+        #expect(try await session.unsentChanges() == UnsentChanges(waiting: [old: 2]))
         #expect(await owner.syncNow())
         try await owner.revoke(memberID: old, publish: true)
         #expect(await session.syncNow())
@@ -2979,7 +2979,7 @@ import ColophonHosts
         let session = try #require(again.session, "\(again.state)")
         #expect(try app.earlierMembers() == [theirs])
         #expect(await session.syncNow())
-        #expect(try await session.unsentChanges() == UnsentChanges())
+        #expect(try await session.unsentChanges() == UnsentChanges(waiting: [theirs: 2]))
         #expect(await owner.syncNow())
         try await owner.revoke(memberID: theirs, publish: true)
         #expect(await session.syncNow())

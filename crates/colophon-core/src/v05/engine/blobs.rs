@@ -156,6 +156,9 @@ impl<S: RecordSource> Engine<S> {
             }
             Ok(None)
         }, &|path| self.exchange.at_a_home(path))?;
+        if self.exchange.a_home_answered() {
+            found.waiting = self.account.waits_on_let_in(of, &|path| self.exchange.at_a_home(path));
+        }
         let holds = self.held_back();
         for change in &mut found.changes {
             let one = |held: &HeldBack| held.namespace == change.namespace && held.waits_for.iter().any(|(_, id)| *id == change.id);
