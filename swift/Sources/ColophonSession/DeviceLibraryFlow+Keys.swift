@@ -41,6 +41,7 @@ extension DeviceLibraryFlow {
                 key.removingAt = session.notices.dropsKeyDue(controller.id).map(Self.date)
             }
             key.isOfRemovedDevice = kind != .thisDevice && removedDevice(of: controller, in: session) != nil
+            key.mayBeOfRemovedDevice = kind != .thisDevice && !key.isOfRemovedDevice && maker(of: controller, in: session)?.revokedAt != nil
             return key
         }
         // The key this device is still adding is not one yet: shown as waiting, with its date.
@@ -100,17 +101,31 @@ extension DeviceLibraryFlow {
     /// The key of the library a device holds: the one that names it as its holder (`keyRequest` does), or, for a key
     /// made before keys named their device, the one with its name, added while the device was in, when nobody else who was
     /// ever let in, device, app or agent, had a name that reads like it. Someone who only asks is no member, so
-    /// a request under that name changes nothing. Otherwise a key that reads like the device is only one it may hold.
+    /// a request under that name changes nothing. Otherwise a key that reads like the device is only one it may hold, and
+    /// so is the key the library was made with, for its first device (`maker`).
     private func deviceKey(of member: AccountMember, among keys: [Controller], in session: ColophonSession?) -> (id: String?, mayHold: Bool) {
         if member.id == session?.memberID {
             return (keys.first { $0.id == deviceOwnerID }?.id, false)
         }
-        if let held = keys.first(where: { $0.holder == member.id }) { return (held.id, false) }
+        let made = session.flatMap { session in keys.first { $0.id != deviceOwnerID && maker(of: $0, in: session)?.id == member.id }?.id }
+        if let held = keys.first(where: { $0.holder == member.id }) { return (held.id, made != nil) }
         let alike = keys.filter { $0.holder == nil && $0.id != deviceOwnerID && accountLabelsReadAlike(a: $0.label, b: member.label) }
-        guard let key = alike.first else { return (nil, false) }
+        guard let key = alike.first else { return (nil, made != nil) }
         let others = (session?.members ?? []).contains { !$0.provisional && $0.id != member.id && accountLabelsReadAlike(a: $0.label, b: member.label) }
         let its = alike.count == 1 && key.label == member.label && key.addedSeq >= member.since && !others
-        return its ? (key.id, false) : (nil, true)
+        return its ? (key.id, made != nil && made != key.id) : (nil, true)
+    }
+
+    /// The device that may hold `key` because it made the library: the first one let in, removed or not. Only for a key the
+    /// library was made with that changes keys and names no holder, as every one did before a new library's key named its
+    /// device. Nothing in the library proves it, so such a key is never removed with the device.
+    private func maker(of key: Controller, in session: ColophonSession) -> AccountMember? {
+        guard key.holder == nil, key.form != .webauthn, !key.provisional, key.addedSeq == 1, key.roles.contains(.control),
+              // Where an app or an agent came first, that made the library, and no device's name fits its key.
+              let first = session.members.filter({ [.device, .app, .agent].contains($0.kind) && !$0.provisional }).min(by: { $0.since < $1.since }),
+              first.kind == .device else { return nil }
+        // Let in again under the same ID, it holds the key now.
+        return session.members.first { $0.id == first.id && $0.revokedAt == nil } ?? first
     }
 
     /// The device `key` was made for, when it was removed from the library: by the rule that says which key goes with a device.
@@ -765,7 +780,7 @@ extension DeviceLibraryFlow {
     /// else the device whose name the key carries, else the library's one other device. Otherwise "the computer that
     /// made your library". A key's label alone is never used: a tool may have given it the library's name.
     func computerName(of key: Controller, in session: ColophonSession) -> String {
-        let named = holderDevice(of: key, in: session) ?? removedDevice(of: key, in: session)
+        let named = holderDevice(of: key, in: session) ?? removedDevice(of: key, in: session) ?? maker(of: key, in: session)
         // A device a tool named after the library ("Reading library's device") is named by what it is instead.
         let libraries = Set(lastVerifiedNames.values).union(ownApp.keychain.libraryNames().values).filter { !$0.isEmpty }
         let name = named?.label ?? ""
@@ -798,7 +813,8 @@ extension DeviceLibraryFlow {
 
     /// The device of the library that holds `key`: the one the key names as its holder, else the one whose name the key
     /// carries (or whose name is the key's with "'s device", as `colophon create` names its own), else the library's one
-    /// other device, unless the key is of a removed one.
+    /// other device, unless the key is of a removed one. The key a library was made with is its first device's, and nobody
+    /// else's once that one was removed.
     func holderDevice(of key: Controller, in session: ColophonSession) -> AccountMember? {
         let now = settings.now().timeIntervalSince1970 * 1000
         let devices = session.members.filter { member in
@@ -807,7 +823,10 @@ extension DeviceLibraryFlow {
         }
         let label = key.label.trimmingCharacters(in: .whitespacesAndNewlines)
         func trimmed(_ m: AccountMember) -> String { m.label.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return devices.first { $0.id == key.holder }
+        let made = maker(of: key, in: session)
+        if made?.revokedAt != nil { return nil }
+        let id = key.holder ?? made?.id
+        return devices.first { $0.id == id }
             ?? devices.first { trimmed($0) == label }
             ?? devices.first { Self.cliDeviceLabels(for: label).contains(trimmed($0)) }
             ?? (devices.count == 1 && removedDevice(of: key, in: session) == nil ? devices[0] : nil)
@@ -824,7 +843,7 @@ extension DeviceLibraryFlow {
     /// this device doesn't know yet is another device's (Wave 4d: a freshly erased iPhone took the other phone's key
     /// for a computer's and showed Terminal steps).
     func isComputerKey(_ key: Controller, in session: ColophonSession) -> Bool {
-        Self.isComputerKey(label: key.label, holder: key.holder, device: holderDevice(of: key, in: session)?.label)
+        Self.isComputerKey(label: key.label, holder: key.holder, device: (holderDevice(of: key, in: session) ?? maker(of: key, in: session))?.label)
     }
 
     /// `isComputerKey` over what a key and its device say: the key's label and holder, and the name of the device

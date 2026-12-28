@@ -3844,7 +3844,10 @@ actor SessionWorker {
             let ownerKey = try await configuration.ownerController.keyDescriptor()
             let ownerID = try accountKeyId(signing: ownerKey.signing)
             let isPasskey = ownerKey.form == .webauthn
-            var controllers = [ControllerSpec(key: ownerKey, label: "Owner", roles: [.approve, .control, .recover], verification: isPasskey, holder: nil, audiences: [])]
+            // This device's own key names it as its holder, so it goes with the device. A passkey is no one
+            // device's, and an app let in by itself is no device.
+            let holder: String? = try await isPasskey || configuration.memberKind != .device ? nil : KeyCustody.keyID(of: memberKeys)
+            var controllers = [ControllerSpec(key: ownerKey, label: "Owner", roles: [.approve, .control, .recover], verification: isPasskey, holder: holder, audiences: [])]
             var slots = [SlotPlan(controllers: [ownerID], label: "Owner")]
             if let kit = configuration.recoveryKeys {
                 let descriptor = try await kit.keyDescriptor()

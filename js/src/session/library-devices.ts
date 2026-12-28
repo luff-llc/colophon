@@ -5,7 +5,7 @@
 import { LeavesBehindError, SessionError } from './errors.js';
 import type { LibraryFlow } from './library-flow.js';
 import type { LibraryKey } from './library-keys.js';
-import type { AccountMember } from './records.js';
+import type { AccountMember, Controller } from './records.js';
 import type { ServiceTerms } from './types.js';
 import { glue } from './wasm.js';
 
@@ -29,8 +29,8 @@ export interface LibraryDevice extends MemberAccess {
   /** The key of the library this device holds: it goes with the device. */
   readonly keyId?: string;
   /**
-   * An older key, one that doesn't say which device holds it, has this device's name. Removing the device leaves such a
-   * key: the person looks in Keys.
+   * An older key, one that doesn't say which device holds it, has this device's name, or the library was made with it and
+   * this is its first device. Removing the device leaves such a key: the person looks in Keys.
    */
   readonly mayHoldKey?: true;
 }
@@ -67,12 +67,12 @@ export class LibraryDevices {
       if (!device || device.isThisDevice) throw new SessionError('invalidCommand');
       if (!flow.canChangeKeys) return flow.set({ notice: { kind: 'cannotChangeKeys' } });
       if (device.keyId !== shown.keyId || device.mayHoldKey !== shown.mayHoldKey || device.since !== shown.since) throw new SessionError('staleRevision');
-      const key = flow.keys.rows.find(k => k.id === device.keyId);
+      const key = flow.keys.rows.find(k => k.id === device.keyId), member = session.state.members.find(m => m.id === device.id && m.revokedAt === undefined);
+      const possible = device.mayHoldKey && member ? flow.keys.rows.find(k => k.id === this.possibleKey(member, session.libraryKeys.find(c => c.id === key?.id))?.id) : undefined;
       if (!await flow.putOut(device.id)) return;
-      if (device.mayHoldKey) return flow.set({ notice: { kind: 'deviceMayHoldKey', ...(device.name === undefined ? {} : { name: device.name }) } });
-      if (!key) return;
-      left = key;
-      await this.takeOutKey(key);
+      if (key) { left = key; await this.takeOutKey(key); }
+      // What went wrong with its own key is said first; Keys lists the other one all the same.
+      if (device.mayHoldKey && !flow.state.notice) flow.set({ notice: { kind: 'deviceMayHoldKey', ...(possible?.name === undefined ? {} : { name: possible.name }) } });
     });
   }
   private async takeOutKey(key: LibraryKey): Promise<void> {
@@ -101,14 +101,22 @@ export class LibraryDevices {
   }
   /**
    * The key a device holds: the one that names it as its holder. A key made before keys named their device is matched by
-   * name, and a name proves nothing: it is only one that the device may hold, whatever else had that name.
+   * name, and a name proves nothing: it is only one that the device may hold, whatever else had that name. So is the key
+   * the library was made with, for the first device let in, when it names no holder.
    */
   private keyOf(member: AccountMember): { keyId?: string; mayHoldKey?: true } {
     const own = this.flow.ownKeyNow, isThis = member.id === this.session.memberId;
     const keys = this.session.libraryKeys.filter(k => k.form === glue.SignForm.Raw && !k.provisional);
     const held = keys.find(k => isThis ? k.id === own : k.holder === member.id);
-    if (held) return { keyId: held.id };
-    return !isThis && keys.some(k => k.holder === undefined && k.label === member.label && k.id !== own) ? { mayHoldKey: true } : {};
+    return { ...(held ? { keyId: held.id } : {}), ...(this.possibleKey(member, held) ? { mayHoldKey: true } : {}) };
+  }
+  private possibleKey(member: AccountMember, held?: Controller): Controller | undefined {
+    if (member.id === this.session.memberId) return undefined;
+    // Where an app or an agent came first, that made the library, and no device's name fits its key.
+    const own = this.flow.ownKeyNow, kinds: glue.AccountMemberKind[] = [glue.AccountMemberKind.Device, glue.AccountMemberKind.App, glue.AccountMemberKind.Agent];
+    const first = this.session.state.members.filter(m => kinds.includes(m.kind) && !m.provisional).reduce<AccountMember | undefined>((a, m) => a && a.since <= m.since ? a : m, undefined);
+    return this.session.libraryKeys.find(k => k.form === glue.SignForm.Raw && !k.provisional && k.holder === undefined && k.id !== own && k.id !== held?.id &&
+      (k.addedSeq === 1n && k.roles.includes(glue.ControllerRole.Control) && first?.kind === glue.AccountMemberKind.Device && first.id === member.id || !held && k.label === member.label));
   }
 
   /** Reads again what each member may sign for, after the library changed. @internal */

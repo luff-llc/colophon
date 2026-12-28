@@ -3008,6 +3008,69 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// The device that made the library holds a key from the start: it goes with the device, as any other device's does. In a
+    /// library made before that key named its device nothing proves it, so it stays, and the person hears it before and after.
+    @Test(arguments: [false, true]) func theDeviceThatMadeTheLibraryAndItsKey(older: Bool) async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8), signsWithoutPRF: true)
+        var app = fixture.app("Tablet", folder: true, items: MemoryKeychainItems(), transport: home)
+        app.deviceLabel = "Tablet"
+        let first = fixture.flow(app, named: "Tablet", ceremonies: ceremonies)
+        await first.signInWithPasskey()
+        let joined = try #require(first.session, "\(String(describing: first.lastFailure))")
+        #expect(await joined.syncNow())
+        let added = try await joined.appointHomes([], adding: (key: app.keychain.ownerKeys, label: "Tablet", roles: [.approve, .control, .recover]))
+        #expect(added == .done)
+        #expect(await joined.syncNow())
+        await joined.lock()
+
+        let flow = fixture.flow(app, named: "Tablet", ceremonies: ceremonies)
+        await flow.start()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        session.stopSync()
+        #expect(await session.syncNow())
+        let words = LibraryFlowWords(appName: "Taupe", collection: "list", items: "items", device: "iPad")
+        let maker = try #require(session.members.filter { $0.kind == .device }.min { $0.since < $1.since })
+        let made = try #require(session.libraryKeys.first { $0.addedSeq == 1 && $0.form != .webauthn })
+        #expect(made.label == "Owner" && made.holder == maker.id && maker.id != session.memberID)
+        func asOlder() {
+            session.libraryKeys = session.libraryKeys.map { k in
+                k.id != made.id ? k : Controller(id: k.id, label: k.label, roles: k.roles, rolesRaw: k.rolesRaw, key: k.key, form: k.form,
+                    verification: k.verification, holder: nil, hasSlot: k.hasSlot, provisional: k.provisional, suspended: k.suspended,
+                    addedSeq: k.addedSeq, addedBy: k.addedBy)
+            }
+        }
+        if older { asOlder() }
+        let lost = try #require(flow.devices.first { $0.id == maker.id })
+        #expect(lost.keyID == (older ? nil : made.id))
+        #expect(lost.mayHoldKey == older)
+        #expect(flow.devices.filter { $0.mayHoldKey }.count == (older ? 1 : 0))
+        let shown = try #require(flow.keys.first { $0.id == made.id })
+        #expect(shown.name == maker.label, "\(shown.name)")
+        let question = words.removeDeviceConfirmation(lost).message
+        #expect(question.contains(older ? "the key named “\(lost.name)” in Keys, which stays" : "its key is removed too"), "\(question)")
+
+        await flow.removeDevice(lost)
+        #expect(!flow.devices.contains { $0.id == maker.id }, "\(String(describing: flow.notice))")
+        guard older else {
+            #expect(flow.notice == nil, "\(String(describing: flow.notice))")
+            #expect(!session.libraryKeys.contains { $0.id == made.id })
+            await session.lock()
+            return
+        }
+        #expect(flow.notice?.kind == .deviceMayHoldKey(name: maker.label), "\(String(describing: flow.notice))")
+        asOlder()
+        // Keys shows it by the name the notice gives, not as the key of the one device that is left or of a computer.
+        let left = try #require(flow.keys.first { $0.id == made.id })
+        #expect(left.name == maker.label && left.kind == .otherDevice, "\(left)")
+        #expect(left.mayBeOfRemovedDevice && !left.isOfRemovedDevice)
+        #expect(words.keyLine(left).localizedCaseInsensitiveContains("may be a removed device’s"), "\(words.keyLine(left))")
+        #expect(flow.keys.filter { $0.mayBeOfRemovedDevice }.count == 1)
+        await session.lock()
+    }
+
     /// A key made before keys named their device goes with the device of its name when it was added while the device was in
     /// and nobody else let in ever had that name. Else it stays, and the row, the question and a notice say so.
     @Test func anOlderKeyIsNotTakenForTheNextDeviceOfItsName() async throws {

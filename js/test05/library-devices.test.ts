@@ -81,3 +81,44 @@ test("a key that only shares a device's name is never removed with it, and the p
   expect(phones().map(d => [d.id, d.keyId, d.mayHoldKey])).toEqual([[second.session.memberId, undefined, true]]);
   owner.close(); first.close(); second.close();
 }, 90_000);
+
+test('the device that made the library takes its key with it, and an older key that names no device is said to stay', async () => {
+  const { owner, settle, join, flowOf } = await flowLibrary(host);
+  const phoneKey = await WebCryptoKeyProvider.generate(), phone = await join('Phone', { owner: phoneKey }), made = await keyIdOf(owner.owner);
+  await addHeldKey(owner, phone, phoneKey, 'Phone');
+  await settle(owner); await settle(phone);
+  const flow = await flowOf(phone), laptop = () => flow.devices.rows.find(d => d.name === 'Laptop')!;
+  expect([laptop().keyId, laptop().mayHoldKey]).toEqual([made, undefined]);
+
+  // A library made before its first key named the device that holds it.
+  const { session } = phone, older = session.libraryKeys.map(k => k.id === made ? { ...k, holder: undefined } : k), now = session.libraryKeys;
+  const shows = (libraryKeys: typeof older) => (session as unknown as { set(next: { libraryKeys: typeof older }): void }).set({ libraryKeys });
+  shows(older);
+  expect(flow.devices.rows.map(d => [d.name, d.keyId !== undefined, d.mayHoldKey])).toEqual([['Laptop', false, true], ['Phone', true, undefined]]);
+  expect(flow.words.removeDevice(laptop()).message).toContain('It may also hold a key of your library, which stays');
+  // With a newer key of its own beside it: that one goes with the device, the older one may be its too.
+  shows([...older, { ...older.find(k => k.id === made)!, id: 'newer', holder: laptop().id, addedSeq: 9n }]);
+  expect([laptop().keyId, laptop().mayHoldKey]).toEqual(['newer', true]);
+  shows(now);
+
+  expect(flow.words.removeDevice(laptop()).message).toContain('its key is removed too');
+  await flow.devices.remove(laptop());
+  expect(flow.state.notice).toBeUndefined();
+  expect([flow.devices.rows.map(d => d.name), session.libraryKeys.map(k => k.id)]).toEqual([['Phone'], [await keyIdOf(phoneKey)]]);
+  owner.close(); phone.close();
+}, 90_000);
+
+test('the first key of an older library stays when its device goes, and the person hears its name', async () => {
+  const { owner, settle, join, flowOf } = await flowLibrary(host);
+  const phoneKey = await WebCryptoKeyProvider.generate(), phone = await join('Phone', { owner: phoneKey }), made = await keyIdOf(owner.owner);
+  await addHeldKey(owner, phone, phoneKey, 'Phone');
+  await settle(owner); await settle(phone);
+  const flow = await flowOf(phone), { session } = phone;
+  (session as unknown as { set(next: object): void }).set({ libraryKeys: session.libraryKeys.map(k => k.id === made ? { ...k, holder: undefined } : k) });
+  await flow.devices.remove(flow.devices.rows.find(d => d.name === 'Laptop')!);
+  expect(flow.state.notice).toEqual({ kind: 'deviceMayHoldKey', name: 'Owner' });
+  expect(flow.words.notice(flow.state.notice!)).toContain('a key called “Owner” stays. Check Keys');
+  expect(flow.devices.rows.map(d => d.name)).toEqual(['Phone']);
+  expect(session.libraryKeys.some(k => k.id === made)).toBe(true);
+  owner.close(); phone.close();
+}, 90_000);
