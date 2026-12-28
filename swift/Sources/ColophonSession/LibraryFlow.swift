@@ -1209,6 +1209,7 @@ public struct LibraryUnsent: Sendable, Equatable {
 /// What `PreviewLibraryFlow` does not act out. `DeviceLibraryFlow` implements every requirement itself; a default here
 /// that both flows implement is dead and goes.
 public extension LibraryFlow {
+    // extension-only: only the required call without its choice; every flow answers that one.
     func removeDevice(_ shown: LibraryDevice) async { await removeDevice(shown, alsoKey: false) }
 
     var testLibraryEnds: Date? { nil }
