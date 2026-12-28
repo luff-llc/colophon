@@ -531,6 +531,69 @@ fn a_library_key_on_the_device_sends_nothing_unasked() {
     }
 }
 
+/// Someone's own record that only what the old key left puts within the bound on clocks, and which can be read: the
+/// device ends its writer with the library's key. The removal keeps that record, as the owner's session judges it, nothing of
+/// the old key goes, and the others see it once the clocks have caught up.
+#[test]
+fn a_removal_keeps_what_rests_on_a_held_record() {
+    let mut w = world();
+    let clock = |p: &String| p.split('/').nth(3).unwrap()[..12].parse::<u64>().unwrap();
+    let in_work = |p: &&String| p.starts_with("ops/") && p.contains("/work/");
+    let top = w.s.sim.files.keys().filter(in_work).map(clock).max().unwrap();
+    // The phone had the laptop's files from a shared folder, before it knew of the removal, and wrote on for long.
+    let sent = w.old_src.listing().into_iter().find(|p| p.contains(&w.sent)).unwrap();
+    let known = OperationHeader::parse(&w.old_src.get(&sent).unwrap()).unwrap().0.authority;
+    let folder = MemSource::new();
+    for path in w.old_src.listing() {
+        let entry = path.strip_prefix("authority/").and_then(|p| p[..8].parse::<u64>().ok());
+        if entry.is_none_or(|seq| seq <= known) {
+            folder.put(&path, w.old_src.get(&path).unwrap());
+        }
+    }
+    let mut far = member_engine(&w.s.f, &w.host, &folder, &w.phone_id, NOW + 4_600);
+    unlock(&mut far, &w.host, &w.phone_id);
+    let path = loop {
+        let id = made(&engine_write(&mut far, &mut w.host, &folder, "work", "log", json!({"text": "far"})));
+        let path = folder.listing().into_iter().find(|p| p.contains(&id)).unwrap();
+        if clock(&path) > top + 1_024 {
+            break path;
+        }
+    };
+    w.s.sim.files.insert(path.clone(), folder.get(&path).unwrap());
+    w.s.sim.log.push(path.clone());
+
+    let (before, old, home) = (w.sent_by(&w.old), w.old.clone(), w.s.home.clone());
+    let (mut e, src, apart, files) = w.laptop(true);
+    assert_eq!(e.record_verdict(&path).unwrap(), "refused:clockJump");
+    let d = w.s.f.d.clone();
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW + 6_000);
+    owner.keep_unsent_of([old.clone()]);
+    let faults = sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 6_000);
+    assert!(faults.is_empty(), "{faults:?}");
+    let judged = owner.record_verdict(&path).unwrap();
+    let removal = owner.account().begin_end_member(&w.phone_id, std::slice::from_ref(&d)).unwrap();
+    engine_finish(&mut owner, &w.host, &src, removal);
+    owner.advance(NOW + 7_000).unwrap();
+    let faults = sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 7_000);
+    assert!(faults.is_empty(), "{faults:?}");
+    assert_eq!((judged.as_str(), w.sent_by(&old)), ("admitted", before));
+
+    e.advance(NOW + 8_000).unwrap();
+    e.refresh(src.listing()).unwrap();
+    w.sync(&mut e, &src, NOW + 8_000);
+    let phone = w.phone_id.clone();
+    let seen = |e: &Engine<MemSource>| shown(e, &phone).contains(&json!({"text": "far"}));
+    assert_eq!((e.record_verdict(&path).unwrap().as_str(), seen(&e)), ("refused:clockJump", false));
+    let (earlier, again) = ([old.clone()], BTreeMap::new());
+    let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
+    assert_eq!(e.unsent_changes(of, &files).unwrap().changes.len(), 12);
+    for _ in 0..2 {
+        engine_write(&mut e, &mut w.host, &src, "work", "log", json!({"text": "new"}));
+    }
+    w.sync(&mut e, &src, NOW + 9_000);
+    assert_eq!((e.record_verdict(&path).unwrap().as_str(), seen(&e)), ("admitted", true));
+}
+
 /// A record that was changed in the folder, or lies at a path that isn't its own, is not this device's word.
 #[test]
 fn a_record_that_was_tampered_with_is_not_listed() {
