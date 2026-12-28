@@ -335,7 +335,10 @@ import Testing
         sentences += words.howItWorks.flatMap { [$0.title, $0.line] }
         sentences += [words.setAsideConfirmation(unsent: 2).title, words.setAsideConfirmation(unsent: 2).message,
                       words.leaveConfirmation.title, words.leaveConfirmation.message, words.leaveConfirmation(unsent: 2).message,
-                      words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation("Agent").message]
+                      words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation(access).message]
+        access.makesThisDeviceAKey = true
+        device.makesThisDeviceAKey = true
+        sentences += [words.removeAccessConfirmation(access).message, words.removeDeviceConfirmation(device).message]
         for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
                                          .needsHomeFirst, .notAvailableYet, .keyPending, .passkeyCancelledMadeLibrary,
                                          .passkeyLibraryNotReached, .homeRefusedChanges(.homeFull),
@@ -350,7 +353,7 @@ import Testing
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
-                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
+                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey, .becameKeyAnd(.couldNotFinish, stillIn: "Sam’s iPhone"), .becameKeyAnd(.deviceMayHoldKey(name: "Mac"), stillIn: nil),
                                          .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"),
                                          .removedDeviceKeyStays(device: "Sam’s iPhone", key: "Sam’s iPhone", isLastOwner: false),
                                          .removedDeviceKeyStays(device: "Sam’s iPhone", key: "Sam’s iPhone", isLastOwner: true), .changeWaiting(until: nil), .changeStaysWaiting,

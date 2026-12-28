@@ -407,11 +407,11 @@ import Testing
     }
 
     /// The note holds IDs and nothing else, and what is no ID counts for nothing.
-    @Test func theNoteOfOwnKeysHoldsOnlyIDs() throws {
+    @Test func theNoteOfOwnKeysHoldsOnlyIDs() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let note = OwnKeys(in: folder), file = folder.appendingPathComponent("own-keys")
-        let (first, second) = (String(repeating: "a", count: 64), String(repeating: "b", count: 64))
+        let first = try await KeyCustody.keyID(of: SoftwareKeys()), second = try await KeyCustody.keyID(of: SoftwareKeys())
         #expect(try note.earlier().isEmpty)
         try note.note(first)
         try note.note(first)
@@ -422,7 +422,7 @@ import Testing
         #expect(try String(contentsOf: file, encoding: .utf8) == first + "\n" + second)
         try note.note(first)
         #expect(try note.earlier() == [second], "a key that came back is the one it has now")
-        try Data("{\"member\": 1}\n\(first.uppercased())\n\(second)\n".utf8).write(to: file)
+        try Data("{\"member\": 1}\n\(first)\(first)\n\(first.dropLast())g\n\(second)\n".utf8).write(to: file)
         #expect(try note.earlier().isEmpty)
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)

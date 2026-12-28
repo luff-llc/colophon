@@ -1618,8 +1618,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         var custody = ownerCustody()
         val ownerKey = configuration.ownerController.keyDescriptor()
         val ownerId = accountKeyId(ownerKey.signing)
+        // This device's own key names it as its holder, so it goes with the device. A passkey is no one
+        // device's, and an app let in by itself is no device.
+        val isPasskey = ownerKey.form == SignForm.WEBAUTHN
         val controllers = mutableListOf(ControllerSpec(ownerKey, "Owner", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL, ControllerRole.RECOVER),
-            ownerKey.form == SignForm.WEBAUTHN, null, listOf()))
+            isPasskey, if (isPasskey || configuration.memberKind != AccountMemberKind.DEVICE) null else KeyCustody.keyId(memberKeys), listOf()))
         val slots = mutableListOf(SlotPlan(listOf(ownerId), "Owner"))
         configuration.recoveryKeys?.let { kit ->
             val d = kit.keyDescriptor(); val kitId = accountKeyId(d.signing)

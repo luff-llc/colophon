@@ -140,6 +140,7 @@ private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
     delayEnd(session)?.let { return say(LibraryFlowNotice.ChangeNeedsProposal(it)) }
     val own = KeyCustody.keyId(deviceOwner)
     if (!holdsPasskey(session.state.value)) throw SessionError.OwnerRequired()
+    if (heldBack(session.state.value, own)) throw SessionError.OwnerRequired()
     signWithPasskey(session)
     val label = ownKeyLabel(session, own)
     val outcome = try {
@@ -153,23 +154,45 @@ private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
 }
 
 /**
- * Whether this app can end someone's access now. That first takes in what every home holds, and a home takes a passkey's
- * signature only for reading the history. So where the passkey signs, this app's own key takes over, and becomes a key of
- * the library for it if it isn't one, with the passkey's yes. When that can't be done now, the notice says why.
+ * Whether ending someone's access makes this app's own key a key of the library first: the person is told so before they
+ * say yes ([LibraryDevice.makesThisDeviceAKey], [LibraryAccess.makesThisDeviceAKey]). Ending access first takes in what every
+ * home holds, and a home takes a passkey's signature only for reading the history.
  */
-internal suspend fun DeviceLibraryFlow.canEndAccess(session: ColophonSession): Boolean {
+internal fun DeviceLibraryFlow.becomesKeyToEndAccess(st: SessionState): Boolean {
+    val own = deviceOwnerId ?: return false
+    return st.homes.isNotEmpty() && !st.opensAlone(own) && holdsPasskey(st) && !heldBack(st, own) &&
+        st.notices.waiting.none { change -> change.addsKeys.any { it.id == own } }
+}
+
+/** Whether [own] is a key of the library that may not change it: a key that was put aside, or given less, stays so. */
+private fun heldBack(st: SessionState, own: String): Boolean =
+    st.libraryKeys.any { it.id == own && !it.provisional && (it.suspended || ControllerRole.CONTROL !in it.roles) }
+
+/** Whether a step made this app's own key a key of the library, however the step went on and as often as it runs. */
+internal class OwnKeyStep { var became = false }
+
+/**
+ * Whether this app can end someone's access now. Where the passkey signs, this app's own key takes over, and becomes a key of
+ * the library for it if it isn't one ([becomesKeyToEndAccess]), with the passkey's yes: only once every home answered, so that
+ * nobody is asked for a change that can't go on. When that can't be done now, the notice says why.
+ */
+internal suspend fun DeviceLibraryFlow.canEndAccess(session: ColophonSession, step: OwnKeyStep): Boolean {
     val own = deviceOwnerId ?: return true
     if (session.homes.isEmpty() || signingKeyId == own) return true
-    val st = session.state.value
-    if (!st.opensAlone(own)) {
-        if (!holdsPasskey(st)) return true
-        st.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }?.let {
+    if (!session.state.value.opensAlone(own)) {
+        if (!holdsPasskey(session.state.value)) return true
+        if (!session.syncWhole()) { say(LibraryFlowNotice.HomeNotAnswering); return false }
+        session.state.value.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }?.let {
             say(LibraryFlowNotice.WaitsForKeyChange(it.knownEnd(settings.now())))
             return false
         }
-        ownKeyAsked = true
-        addOwnKey(session)
-        if (!session.state.value.opensAlone(own)) return false
+        if (!session.state.value.opensAlone(own)) {
+            ownKeyAsked = true
+            try { addOwnKey(session) } finally { step.became = session.state.value.opensAlone(own) }
+            if (!step.became) return false
+            // Said with what the rest has to say, which syncs again itself.
+            say(null)
+        }
     }
     ownKeySigns = true
     chooseSigner(session)
@@ -331,17 +354,34 @@ private fun computerName(label: String): String {
 /**
  * The device of the library that holds [key]: the one the key names as its holder, else the one whose name the key carries
  * (or whose name is the key's with "'s device", as `colophon create` names its own), else the library's one other device.
+ * The key a library was made with is its first device's, and nobody else's once that one was removed.
  */
 private fun holderDevice(key: Controller, st: SessionState, nowMs: Long): AccountMember? {
+    val maker = makerOf(key, st.members)
     val devices = st.members.filter { m ->
         m.kind == AccountMemberKind.DEVICE && m.id != st.memberId && m.revokedAt == null && !m.provisional &&
             m.grant?.import != true && (m.expiresMs?.let { it >= nowMs } ?: true)
     }
     val label = key.label.trim()
-    return devices.firstOrNull { it.id == key.holder }
+    if (maker?.revokedAt != null) return null
+    return devices.firstOrNull { it.id == (key.holder ?: maker?.id) }
         ?: devices.firstOrNull { it.label.trim() == label }
         ?: devices.firstOrNull { it.label.trim() in toolDeviceLabels(label) }
         ?: devices.singleOrNull()
+}
+
+/**
+ * The device that may hold [key] because it made the library: the first one let in, removed or not. Only for a key the
+ * library was made with that changes keys and names no holder, as every one did before a new library's key named its
+ * device. Nothing in the library proves it, so such a key is never removed with the device.
+ */
+internal fun makerOf(key: Controller, members: List<AccountMember>): AccountMember? {
+    if (key.holder != null || key.form == SignForm.WEBAUTHN || key.provisional || key.addedSeq != 1uL || ControllerRole.CONTROL !in key.roles) return null
+    val people = setOf(AccountMemberKind.DEVICE, AccountMemberKind.APP, AccountMemberKind.AGENT)
+    // Where an app or an agent came first, that made the library, and no device's name fits its key.
+    val first = members.filter { it.kind in people && !it.provisional }.minByOrNull { it.since }?.takeIf { it.kind == AccountMemberKind.DEVICE } ?: return null
+    // Let in again under the same ID, it holds the key now.
+    return members.firstOrNull { it.id == first.id && it.revokedAt == null } ?: first
 }
 
 private fun toolDeviceLabels(keyLabel: String) = listOf("$keyLabel's device", "$keyLabel’s device")
@@ -353,7 +393,7 @@ private fun toolDeviceLabels(keyLabel: String) = listOf("$keyLabel's device", "$
  */
 private fun isComputerKey(key: Controller, st: SessionState, nowMs: Long): Boolean {
     val label = key.label.trim()
-    val device = holderDevice(key, st, nowMs)?.label?.trim() ?: return key.holder == null && label.equals("owner", ignoreCase = true)
+    val device = (holderDevice(key, st, nowMs) ?: makerOf(key, st.members))?.label?.trim() ?: return key.holder == null && label.equals("owner", ignoreCase = true)
     return toolDeviceLabels(label).any { it.equals(device, ignoreCase = true) } ||
         device.endsWith("'s device", ignoreCase = true) || device.endsWith("’s device", ignoreCase = true)
 }

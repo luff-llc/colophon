@@ -155,6 +155,8 @@ import os
 
     /// The library's passkey this device signs with, when it opened the library with one (`DeviceAccount.ownerPasskey`).
     @ObservationIgnored var ownerPasskeyID: String?
+    /// The passkey the open session was found to sign with, where `ownerPasskeyID` didn't say.
+    var signingPasskeyID: String?
 
     public internal(set) var home: LibraryHome?
     /// The end of the open test library, while it lasts; nil for a library that lasts.
