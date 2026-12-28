@@ -745,6 +745,8 @@ pub struct State {
     counted_at: Option<u64>,
     /// Paths of records an earlier key of this device left, which the person picked to be written again.
     pub(super) picked: BTreeSet<String>,
+    /// The earlier keys of this device, once the host said which they are ([`Engine::keep_unsent_of`]). Never saved.
+    earlier_keys: Option<BTreeSet<String>>,
     intake_skipped: bool,
     recordings: Recordings,
     /// Entries signed here that count once the home has recorded them, the next one first, by
@@ -2165,10 +2167,25 @@ impl<S: RecordSource> Engine<S> {
     /// Whether this record stays here until the person picks it: its writer is out, its end didn't keep it, and no home
     /// has it. It is what an earlier key of this device never sent, or came from someone else by a shared folder. This
     /// holds whatever the clocks say.
+    ///
+    /// A session that hands in all it holds still sends what came from someone else: that is how a library that lived in
+    /// a shared folder reaches its first home whole. What this device's own earlier keys left stays there too
+    /// ([`Engine::keep_unsent_of`]), and so does everyone's until the host has said which those are.
     fn waits_for_its_person(&self, endpoint: &str, path: &str, bytes: &[u8]) -> bool {
-        !self.hands_in_all(endpoint)
+        let own = || match (&self.exchange.earlier_keys, clock_key(path)) {
+            (Some(own), Some((_, (_, author, _)))) => own.contains(&author),
+            _ => true,
+        };
+        (!self.hands_in_all(endpoint) || own())
             && self.account.left_by_one_out(path, bytes)
             && !self.may_go(path)
+    }
+
+    /// The host says which member IDs were earlier keys of this device, none included. A session that hands in every record
+    /// a home lacks, as one of a key of the library's does, sends nothing that those left unsent unless the person picks
+    /// it. Until this is called, and where the host can't tell, it sends no such record of anyone who is out.
+    pub fn keep_unsent_of(&mut self, earlier: impl IntoIterator<Item = String>) {
+        self.exchange.earlier_keys = Some(earlier.into_iter().collect());
     }
 
     /// Whether a home listed the very file held at `path`, or the person picked it.

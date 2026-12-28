@@ -2848,7 +2848,12 @@ actor SessionWorker {
     /// Tells `engine` which app and version it runs in, before it talks to a home.
     private func named(_ engine: ColophonEngine) async throws {
         let app = appName, version = SessionConfiguration.bundleAppVersion
-        try await engine.run { try $0.setApp(app: app, version: version) }
+        // When the note of them can't be read, the engine keeps here what anyone who is out left unsent.
+        let earlier = configuration.earlierMembers
+        try await engine.run {
+            try $0.setApp(app: app, version: version)
+            if let earlier { try $0.keepUnsentOf(earlier: earlier) }
+        }
     }
 
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {

@@ -443,6 +443,8 @@ fn open_engine(
     let mut engine =
         Engine::open_owned(replica.clone(), replica.listing()?, member.identity(), options, saved, now)?;
     engine.set_app(app, env!("CARGO_PKG_VERSION"));
+    // Each key here has files of its own: none lies on what an earlier one left.
+    engine.keep_unsent_of([]);
     engine.answer_came_second(state.answered_second.iter().cloned());
     if member.controller {
         // A limited approver lets others in and opens nothing itself. A key that another device removed opens nothing

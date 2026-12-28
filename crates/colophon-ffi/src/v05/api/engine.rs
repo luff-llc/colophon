@@ -2005,6 +2005,17 @@ impl AccountEngine {
             Ok(())
         })
     }
+    /// Say which member IDs were earlier keys of this device, none included, right after the engine opens. An engine that
+    /// hands in every record a home lacks, as one opened as a key of the library does, then sends nothing those keys left
+    /// unsent unless the person picks it (`begin_unsent`). Until this is called, and where the host can't tell, it sends no
+    /// such record of anyone who is out.
+    pub fn keep_unsent_of(&self, earlier: Vec<String>) -> Result<(), AccountError> {
+        list_len(&earlier, "earlier")?;
+        self.run_early(|e| {
+            e.keep_unsent_of(earlier);
+            Ok(())
+        })
+    }
     /// Everyone in the library its homes have noted, newest call first: an array of `{"id",
     /// "key", "label", "app", "version", "lastMs", "behind", "sinceMs", "follows"}`, `follows`
     /// one of `current`, `away`, `stuck` and `needsUpdate`. Empty until a home has said.

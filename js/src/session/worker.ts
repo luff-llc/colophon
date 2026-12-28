@@ -489,7 +489,11 @@ export class SessionWorker {
   readers(): LibraryReader[] { return JSON.parse(this.requireEngine().run(e => e.readers_json())) as LibraryReader[]; }
   /** Tells the engine which app it runs in, for the homes' notes of who follows the library. */
   private named(engine: ColophonEngine): ColophonEngine {
-    engine.run(e => e.set_app(this.configuration.appName ?? '', this.configuration.appVersion ?? ''));
+    engine.run(e => {
+      e.set_app(this.configuration.appName ?? '', this.configuration.appVersion ?? '');
+      // A browser notes no earlier keys, and has no list to pick from.
+      e.keep_unsent_of([]);
+    });
     return engine;
   }
 

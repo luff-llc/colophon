@@ -1129,6 +1129,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_keep_unsent_of(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_app_json(
@@ -1892,6 +1894,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_colophon_ffi_fn_method_accountengine_keep_unsent_of(`ptr`: Long,`earlier`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_app_json(`ptr`: Long,`nonce`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -3175,6 +3179,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() and 0xFFFF) != 9517) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_keep_unsent_of() and 0xFFFF) != 23280) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() and 0xFFFF) != 3767) {
@@ -6016,6 +6023,14 @@ public interface AccountEngineInterface {
     fun `isUnlocked`(): kotlin.Boolean
     
     /**
+     * Say which member IDs were earlier keys of this device, none included, right after the engine opens. An engine that
+     * hands in every record a home lacks, as one opened as a key of the library does, then sends nothing those keys left
+     * unsent unless the person picks it (`begin_unsent`). Until this is called, and where the host can't tell, it sends no
+     * such record of anyone who is out.
+     */
+    fun `keepUnsentOf`(`earlier`: List<kotlin.String>)
+    
+    /**
      * The latest epoch of a namespace.
      */
     fun `latestEpoch`(`namespace`: kotlin.String): kotlin.ULong
@@ -8268,6 +8283,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Say which member IDs were earlier keys of this device, none included, right after the engine opens. An engine that
+     * hands in every record a home lacks, as one opened as a key of the library does, then sends nothing those keys left
+     * unsent unless the person picks it (`begin_unsent`). Until this is called, and where the host can't tell, it sends no
+     * such record of anyone who is out.
+     */
+    @Throws(AccountException::class)override fun `keepUnsentOf`(`earlier`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_keep_unsent_of(
+        it,
+        
+        FfiConverterSequenceString.lower(`earlier`),_status)
+}
+    }
+    
     
 
     

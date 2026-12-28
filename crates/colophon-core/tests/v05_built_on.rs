@@ -94,6 +94,8 @@ fn devices_with_the_same_files_count_the_same() {
             src.put(path, bytes.clone());
         }
         let mut owner = controller_engine(&f, &f.host, &src, &d, NOW + 3_000);
+        // Its host says that no earlier key of this device is among them.
+        owner.keep_unsent_of([]);
         sync_pass(&mut owner, &src, home, sim, &f.host, NOW + 3_000);
         let src = MemSource::new();
         src.store_account(&f.account);

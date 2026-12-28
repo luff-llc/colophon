@@ -1712,6 +1712,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func isUnlocked() throws  -> Bool
     
     /**
+     * Say which member IDs were earlier keys of this device, none included, right after the engine opens. An engine that
+     * hands in every record a home lacks, as one opened as a key of the library does, then sends nothing those keys left
+     * unsent unless the person picks it (`begin_unsent`). Until this is called, and where the host can't tell, it sends no
+     * such record of anyone who is out.
+     */
+    func keepUnsentOf(earlier: [String]) throws 
+    
+    /**
      * The latest epoch of a namespace.
      */
     func latestEpoch(namespace: String) throws  -> UInt64
@@ -3549,6 +3557,21 @@ open func isUnlocked()throws  -> Bool  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Say which member IDs were earlier keys of this device, none included, right after the engine opens. An engine that
+     * hands in every record a home lacks, as one opened as a key of the library does, then sends nothing those keys left
+     * unsent unless the person picks it (`begin_unsent`). Until this is called, and where the host can't tell, it sends no
+     * such record of anyone who is out.
+     */
+open func keepUnsentOf(earlier: [String])throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_keep_unsent_of(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(earlier),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -26212,6 +26235,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() != 9517) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_keep_unsent_of() != 23280) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() != 3767) {

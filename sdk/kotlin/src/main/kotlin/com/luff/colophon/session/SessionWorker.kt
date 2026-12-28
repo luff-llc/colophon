@@ -407,7 +407,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     /** Tells the engine which app it runs in, for the homes' notes of who follows the library. */
-    private suspend fun named(engine: ColophonEngine) = engine.run { it.setApp(configuration.appName, configuration.appVersion) }
+    private suspend fun named(engine: ColophonEngine) = engine.run {
+        it.setApp(configuration.appName, configuration.appVersion)
+        // When the note of them can't be read, the engine keeps here what anyone who is out left unsent.
+        configuration.earlierMembers?.let { earlier -> it.keepUnsentOf(earlier) }
+    }
 
     private suspend fun refreshEngine(entries: List<MediumEntry>) {
         val engine = engine ?: return
