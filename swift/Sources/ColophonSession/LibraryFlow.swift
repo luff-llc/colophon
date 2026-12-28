@@ -507,8 +507,10 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     public var isRemovedWithMore = false
     /// The device this key was made for is no longer in the library, and the key still is: it can still change it.
     public var isOfRemovedDevice = false
-    /// The library was made with this key, which doesn't say whose it is, and its first device was removed: that one may still hold it.
+    /// The library was made with this key, which doesn't say whose it is, and its first device (or app) was removed: that one may still hold it.
     public var mayBeOfRemovedDevice = false
+    /// With `mayBeOfRemovedDevice`: one with its name is in the library. It may be the same one, let in again, that still uses the key.
+    public var removedDeviceMayBeBack = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
         self.changesKeys = changesKeys; self.isLastOwner = isLastOwner
@@ -526,6 +528,10 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     /// The library has a key that doesn't say whose it is, with this device's name, or made with the library when this was its
     /// first device. Removing the device leaves that key: say so before, and point to Keys.
     public var mayHoldKey = false
+    /// That key, where it can go with the device if the person says so: a choice of its own beside the question
+    /// (`LibraryFlowWords.alsoRemoveKey`), off until they turn it on, for `removeDevice(_:alsoKey:)`. Nil where the key is the last
+    /// one that changes keys, is a computer's, or may be one's that is still in.
+    public var offeredKey: LibraryKey?
     /// Removing it first makes this device a key of the library, for good: the question before the removal says so.
     public var makesThisDeviceAKey = false
     /// The parts it reads, changes and may only suggest changes to.
@@ -569,6 +575,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public internal(set) var isAgent = false
     /// Ending its access first makes this device a key of the library, for good: the question before that says so.
     public var makesThisDeviceAKey = false
+    /// It made the library, with a key that doesn't say whose it is. Ending its access leaves that key: say so before, and point to Keys.
+    public var mayHoldKey = false
     var grantSequence: UInt64?
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes
@@ -1118,7 +1126,8 @@ public struct LibraryUnsent: Sendable, Equatable {
     func refuse(_ asking: DeviceAsking) async
     /// Removes a device and, when it holds one, its key of the library. `shown` is its row as the person saw it when they
     /// were asked: when its key reads differently by now, nothing is removed.
-    func removeDevice(_ shown: LibraryDevice) async
+    /// `alsoKey`: the person chose to remove the key it may hold too, `offeredKey` of the row they saw.
+    func removeDevice(_ shown: LibraryDevice, alsoKey: Bool) async
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal?
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result
     /// Ends an app's or agent's access. `shown` as for `removeDevice`.
@@ -1195,6 +1204,8 @@ public struct LibraryUnsent: Sendable, Equatable {
 /// What `PreviewLibraryFlow` does not act out. `DeviceLibraryFlow` implements every requirement itself; a default here
 /// that both flows implement is dead and goes.
 public extension LibraryFlow {
+    func removeDevice(_ shown: LibraryDevice) async { await removeDevice(shown, alsoKey: false) }
+
     var testLibraryEnds: Date? { nil }
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
     var ownAccessEnded: LibraryOwnAccessEnded? { nil }

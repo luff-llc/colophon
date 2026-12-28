@@ -380,11 +380,12 @@ import Observation
                            changes: ["reading.books"], asked: now.addingTimeInterval(-3600), ends: now.addingTimeInterval(7 * day - 3600),
                            code: "preview-request")
     }
-    public func removeDevice(_ shown: LibraryDevice) async {
+    public func removeDevice(_ shown: LibraryDevice, alsoKey: Bool) async {
         calls.append("removeDevice")
         await work {
             devices.removeAll { $0.id == shown.id && !$0.isThisDevice }
-            if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name)) }
+            if alsoKey, let key = shown.offeredKey { keys.removeAll { $0.id == key.id } }
+            else if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name)) }
         }
     }
     public func removeAccess(_ shown: LibraryAccess) async {

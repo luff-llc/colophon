@@ -409,7 +409,8 @@ private fun holderDevice(key: Controller, st: SessionState, nowMs: Long): Accoun
             m.grant?.import != true && (m.expiresMs?.let { it >= nowMs } ?: true)
     }
     val label = key.label.trim()
-    if (maker?.revokedAt != null) return null
+    // An app's or agent's key is no device's.
+    if (maker != null && (maker.revokedAt != null || maker.kind != AccountMemberKind.DEVICE)) return null
     return devices.firstOrNull { it.id == (key.holder ?: maker?.id) }
         ?: devices.firstOrNull { it.label.trim() == label }
         ?: devices.firstOrNull { it.label.trim() in toolDeviceLabels(label) }

@@ -3503,8 +3503,9 @@ import ColophonHosts
     }
 
     /// The device that made the library holds a key from the start: it goes with the device, as any other device's does. In a
-    /// library made before that key named its device nothing proves it, so it stays, and the person hears it before and after.
-    @Test(arguments: [false, true]) func theDeviceThatMadeTheLibraryAndItsKey(older: Bool) async throws {
+    /// library made before that key named its device nothing proves it, so it stays, and the person hears it before and after,
+    /// unless they choose to remove it too.
+    @Test(arguments: [(false, false), (true, false), (true, true)]) func theDeviceThatMadeTheLibraryAndItsKey(older: Bool, alsoKey: Bool) async throws {
         let fixture = try Fixture()
         let passkey = TestPasskey(rp: "example.org")
         let (account, home) = try await fixture.libraryWithPasskey(passkey)
@@ -3544,11 +3545,17 @@ import ColophonHosts
         let shown = try #require(flow.keys.first { $0.id == made.id })
         #expect(shown.name == maker.label, "\(shown.name)")
         let question = words.removeDeviceConfirmation(lost).message
-        #expect(question.contains(older ? "the key named “\(lost.name)” in Keys, which stays" : "its key is removed too"), "\(question)")
+        #expect(question.contains(older ? "the key “\(lost.name)” of your library, which stays unless you choose" : "its key is removed too"), "\(question)")
+        #expect(lost.offeredKey?.id == (older ? made.id : nil) && (words.alsoRemoveKey(lost)?.hasPrefix("Also remove the key “\(lost.name)”") ?? false) == older)
+        if !older {
+            // Nobody was shown a choice there.
+            await flow.removeDevice(lost, alsoKey: true)
+            #expect(flow.notice?.cause == .changedMeanwhile && flow.devices.contains { $0.id == maker.id }, "\(String(describing: flow.notice))")
+        }
 
-        await flow.removeDevice(lost)
+        await flow.removeDevice(lost, alsoKey: alsoKey)
         #expect(!flow.devices.contains { $0.id == maker.id }, "\(String(describing: flow.notice))")
-        guard older else {
+        guard older, !alsoKey else {
             #expect(flow.notice == nil, "\(String(describing: flow.notice))")
             #expect(!session.libraryKeys.contains { $0.id == made.id })
             await session.lock()
@@ -3561,7 +3568,19 @@ import ColophonHosts
         #expect(left.name == maker.label && left.kind == .otherDevice, "\(left)")
         #expect(left.mayBeOfRemovedDevice && !left.isOfRemovedDevice)
         #expect(words.keyLine(left).localizedCaseInsensitiveContains("may be a removed device’s"), "\(words.keyLine(left))")
-        #expect(flow.keys.filter { $0.mayBeOfRemovedDevice }.count == 1)
+        #expect(flow.keys.filter { $0.mayBeOfRemovedDevice }.count == 1 && !left.removedDeviceMayBeBack)
+
+        // One of its name is let in under a new ID: the key may be either's.
+        let returned = fixture.flow(fixture.app("Back", folder: true, items: MemoryKeychainItems(), transport: home), named: "Back", ceremonies: ceremonies)
+        await returned.signInWithPasskey()
+        let there = try #require(returned.session, "\(String(describing: returned.lastFailure))")
+        #expect(await there.syncNow())
+        await there.lock()
+        #expect(await session.syncNow())
+        asOlder()
+        #expect(session.members.contains { $0.id != maker.id && $0.label == maker.label && $0.revokedAt == nil })
+        let either = try #require(flow.keys.first { $0.id == made.id })
+        #expect(either.removedDeviceMayBeBack && words.keyLine(either).contains("one’s that is back"), "\(either)")
         await session.lock()
     }
 

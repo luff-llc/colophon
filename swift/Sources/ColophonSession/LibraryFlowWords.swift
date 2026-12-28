@@ -724,7 +724,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         let finish = key.isRemovedWithMore ? "being removed with other changes: finish them in \(Page.waitingChanges)" : "being removed: remove it again to finish"
         if key.isBeingRemoved { parts.append(key.removingAt.map { $0 <= now ? finish : "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
         else if key.isOfRemovedDevice { parts.append("its device was removed") }
-        else if key.mayBeOfRemovedDevice { parts.append("may be a removed device’s") }
+        else if key.mayBeOfRemovedDevice { parts.append(key.removedDeviceMayBeBack ? "may be a removed device’s, or one’s that is back" : "may be a removed device’s") }
         if let made = key.made { parts.append("made \(Self.day(made, now: now))") }
         if let used = key.lastUsed { parts.append("used \(Self.day(used, now: now))") }
         return Self.sentenceCase(parts.joined(separator: " · "))
@@ -757,10 +757,16 @@ public struct LibraryFlowWords: Sendable, Equatable {
                 + "If “\(device.name)” is still in use, it sends its own: don’t remove it. "
         } ?? ""
         let its = device.keyID == nil ? "" : " It is also a key of your library: its key is removed too, so it can’t change your library’s keys."
-        let key = its + (!device.mayHoldKey ? "" : device.keyID != nil ? " It may also hold an older key of your library, which stays. Look in Keys afterwards, and remove it there if it is this device’s."
+        let key = its + (!device.mayHoldKey ? "" : device.offeredKey != nil ? " It may also hold the key “\(device.offeredKey?.name ?? device.name)” of your library, which stays unless you choose to remove it too."
+            : device.keyID != nil ? " It may also hold an older key of your library, which stays. Look in Keys afterwards, and remove it there if it is this device’s."
             : " It may also hold the key named “\(device.name)” in Keys, which stays. If that key is this device’s, remove it there too, or the device can still change your library.")
         return ("Remove “\(device.name)”?",
                 first + makesKey(device.makesThisDeviceAKey) + "Once removal syncs, it can’t receive updates or change your library.\(key) Files it already downloaded stay on it.")
+    }
+
+    /// The choice to show beside `removeDeviceConfirmation`, off until the person turns it on. Nil when there is none.
+    public func alsoRemoveKey(_ device: LibraryDevice, now: Date = Date()) -> String? {
+        device.offeredKey.map { key in "Also remove the key “\(key.name)”" + (key.lastUsed.map { ", last used \(Self.day($0, now: now))" } ?? "") }
     }
 
     private static func suggestionLine(_ namespaces: [String]) -> String {
@@ -941,7 +947,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public func accessHeader(_ name: String) -> String { "What “\(name)” can use" }
     /// Says when this device becomes a key of the library too.
     public func removeAccessConfirmation(_ access: LibraryAccess) -> (title: String, message: String) {
-        ("Remove access for “\(access.name)”?", makesKey(access.makesThisDeviceAKey) + "Once removal syncs, it can’t get new records or change your library. It keeps what it already read.")
+        ("Remove access for “\(access.name)”?", makesKey(access.makesThisDeviceAKey) + "Once removal syncs, it can’t get new records or change your library.\(access.mayHoldKey ? " It may also hold the key named “\(access.name)” in Keys, which stays. If that key is its own, remove it there too, or it can still change your library." : "") It keeps what it already read.")
     }
 
     // MARK: Let a device in
