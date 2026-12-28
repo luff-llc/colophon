@@ -3103,7 +3103,7 @@ import os
                 state = .open(await libraryArrival(arrival))
             }
             openedNow = false
-            notice = shown
+            notice = alreadyOpen ? keepingOwnKey(shown) : shown
         case .foundRecords:
             dropPendingCandidate()
             if let records = launchRecords {
@@ -3165,6 +3165,23 @@ import os
         }
         if case .open = step.state { return }
         notice = shown
+    }
+
+    /// What the machine says of the open library, and still that this device became a key of it: the machine doesn't know
+    /// of that, and names the open library again when the launch's sync ends.
+    private func keepingOwnKey(_ said: LibraryNotice?) -> LibraryNotice? {
+        let still: String?, before: LibraryNotice.Kind?
+        switch notice?.kind {
+        case .becameKey?: (still, before) = (nil, nil)
+        case .becameKeyAnd(let more, let stillIn)?: (still, before) = (stillIn, more)
+        default: return said
+        }
+        guard let said else {
+            // Once this open library finished a sync, "not syncing" is over, and only that.
+            guard before == .notSyncing, session?.lastSynced != nil else { return notice }
+            return LibraryNotice(kind: still == nil ? .becameKey : .becameKeyAnd(.couldNotFinish, stillIn: still))
+        }
+        return LibraryNotice(kind: .becameKeyAnd(said.kind, stillIn: still), cause: said.cause)
     }
 
     /// One effect, done on this device. Returns the event that reports how it went, or nil for an effect with nothing

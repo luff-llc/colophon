@@ -253,8 +253,9 @@ extension DeviceLibraryFlow {
         guard let watched = session else { keyWatch = nil; return }
         cutShort = EndingAccess.read(endingAccessFile, library: watched.libraryID)
         keyWatch = Task { [weak self] in
-            _ = await self?.thisDeviceKeyID()
             while !Task.isCancelled {
+                // Looked for until there is one: the device's key may be made while the library is open.
+                _ = await self?.thisDeviceKeyID()
                 guard let self, let session = self.session, session === watched else { return }
                 // A locked library answers nothing: its watch ends, and the next open starts a new one.
                 guard session.phase != .locked else { return }
