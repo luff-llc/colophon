@@ -953,6 +953,9 @@ fn walk(dir: &Dir, prefix: &str, out: &mut Vec<String>) -> CliResult<()> {
 }
 
 impl colophon_core::v05::engine::RecordSource for Replica {
+    fn read_unlisted(&self, path: &str) -> colophon_core::Result<Option<Vec<u8>>> {
+        self.read_path(path).map_err(|e| colophon_core::Error(e.to_string()))
+    }
     fn read(&self, path: &str) -> colophon_core::Result<Vec<u8>> {
         match self.read_path(path) {
             Ok(Some(b)) => Ok(b),
