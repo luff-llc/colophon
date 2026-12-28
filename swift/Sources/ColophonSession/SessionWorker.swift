@@ -4580,6 +4580,17 @@ actor SessionWorker {
         case invalidated
     }
     private var finalExchange: FinalExchange?
+    /// A pass came while a change was being signed, which lets no other in.
+    private var turnedAway = false
+    /// Whether a pass was turned away since this was last asked. Then it returns once that change is done.
+    func waitIfTurnedAway() async -> Bool {
+        guard turnedAway else { return false }
+        turnedAway = false
+        while finalExchange != nil {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return true
+    }
     /// Tests: refreshes that ran a full reconcile, and those answered from the mark.
     private(set) var markedReconciles = 0
     private(set) var coalescedRefreshes = 0
@@ -4793,7 +4804,10 @@ actor SessionWorker {
     func exchange(nowMsOverride: Int64? = nil, signingAs owner: CombineSigningSession? = nil, checkingUnused: Bool = false) async throws -> ExchangeResult {
         let trackInputs = finalExchange != nil
         if let finalExchange {
-            guard case .signing(let expected) = finalExchange, owner?.engine === expected else { throw SessionError.notReady }
+            guard case .signing(let expected) = finalExchange, owner?.engine === expected else {
+                if owner == nil { turnedAway = true }
+                throw SessionError.notReady
+            }
         }
         exchanges += 1
         defer {
