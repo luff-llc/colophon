@@ -12,6 +12,7 @@ mod forks;
 mod founding;
 mod going;
 mod kinds;
+mod own;
 mod recording;
 pub mod records;
 mod rules;
@@ -729,6 +730,7 @@ pub fn build(format: &Value) -> Out {
     closing::cases(&mut out);
     combined::cases(&mut out);
     ending::cases(&mut out);
+    own::cases(&mut out);
     epochs::cases(&mut out);
     forks::cases(&mut out);
     founding::cases(&mut out);

@@ -447,7 +447,22 @@ impl State {
                 })
     }
 
-    /// Members ended by signers the law lets do that without a change of law (`member.remove`).
+    /// Whether a member is named anywhere but as the holder of its own grant: in a rule or another
+    /// grant, of the library or an account it owns.
+    pub(super) fn named_beside(&self, id: &str) -> bool {
+        let me = self.account().as_str();
+        let owned = self.constitution.owned.iter().map(|(id, law)| (id.as_str(), &law.0));
+        std::iter::once((me, self.law_in_force())).chain(owned).any(|(account, law)| {
+            ruled_by(law, id)
+                || law.grants.iter().filter(|g| !self.has_ended(account, g)).any(|g| {
+                    let own = account == me && g.id == id;
+                    !own && g.holder.keys().iter().any(|key| key == id)
+                })
+        })
+    }
+
+    /// Members ended by signers the law lets do that without a change of law (`member.remove`), or
+    /// that let them in ([`State::check_own_end`]).
     /// `removed` names all of them, so nobody ends unsaid. A change that waits stands: it may
     /// end the same member, and can't bring one back.
     pub(super) fn end_members(

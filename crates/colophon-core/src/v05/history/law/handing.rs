@@ -11,12 +11,13 @@ use crate::v05::encoding::Obj;
 use crate::v05::history::MemberRecord;
 use crate::v05::members::AccessChange;
 use crate::v05::terms::{Access, RecordsEntry, ServicesEntry, Terms, TermsKind};
-use crate::v05::{bad_signature, malformed, require, Result};
+use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use colophon_law::exact::Speakers;
 use colophon_law::modules::approvers::{may_hand, service_act, Handing};
 use colophon_law::modules::{grant, grants};
 use colophon_law::{AccountId, Law, Level, World};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// The grant a member was let in under: its id, and the law revision it dates from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +259,71 @@ impl State {
             Some(had),
             seen,
         )
+    }
+
+    /// Whether the signers may end these members because they let them in: every one came through one and
+    /// the same grant, which stands as it was, and which the signers hold now and let members in by. As
+    /// for letting in, a rule in that grant's holder is asked about `member.add`.
+    ///
+    /// It is for members that never could suggest or write (what such a one wrote is kept only as far as the
+    /// entry says, and these signers may not hold it all) and that are named nowhere else: in no other
+    /// grant and no rule, of the library or an account it owns. Nor where the law names `member.remove`
+    /// and keeps it for its amenders.
+    pub(crate) fn check_own_end(
+        &self,
+        signers: &[String],
+        asked: impl Into<Asked>,
+        members: &[String],
+        seen: Seen,
+    ) -> Result<()> {
+        const LETS_IN: &str = "member.add";
+        const OWN_ONLY: &str = "a key let in to approve ends only members it let in";
+        let asked = asked.into();
+        let law = self.standing_law();
+        if law.levels.get(super::MEMBER_REMOVE) == Some(&Level::Amend) {
+            return Err(bad_signature("the law keeps ending a member for its amenders"));
+        }
+        let mut came_by = BTreeSet::new();
+        for id in members {
+            let member = self.latest_member(id).filter(|m| m.revoked_seq.is_none());
+            let Some((m, via)) = member.and_then(|m| Some((m, m.via.as_ref()?))) else {
+                return Err(bad_signature(OWN_ONLY));
+            };
+            if self.named_beside(id) {
+                return Err(bad_signature("that member holds more than it was let in with: an owner ends it"));
+            }
+            let writes = m.terms.records().unwrap_or_default().iter().any(|entry| entry.access > Access::Read);
+            if writes || !m.writing.is_empty() {
+                return Err(bad_signature("an owner ends a member that can write, so that what it wrote is kept"));
+            }
+            came_by.insert((via.grant.as_str(), via.since));
+        }
+        let level = law.level_of(LETS_IN);
+        self.with_rules(signers, LETS_IN, asked, |signers| {
+            let now = asked.grants();
+            let world = self.world_seen(seen).at(now);
+            let speakers = Speakers::compute(&world, signers);
+            let theirs = came_by.len() == 1
+                && law.grants.iter().any(|g| {
+                    came_by.contains(&(g.id.as_str(), g.since))
+                        && g.live(now)
+                        && g.pass_on
+                        && level != Level::Amend
+                        && g.covers(level, LETS_IN)
+                        && speakers.speaks(signers, &g.holder)
+                });
+            if theirs { Ok(()) } else { Err(bad_signature(OWN_ONLY)) }
+        })
+    }
+
+    /// [`Self::check_own_end`] now, for keys about to sign. Refused when that turns on a rule this
+    /// version cannot run.
+    pub(crate) fn ends_own(&self, signers: &[String], members: &[String], at_ms: i64) -> Result<bool> {
+        match self.check_own_end(signers, at_ms, members, None) {
+            Ok(()) => Ok(true),
+            Err(refused @ Failure::NewerFormat(_)) => Err(refused),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Whether the grant member `id` came through, if any, is still the one it came through.

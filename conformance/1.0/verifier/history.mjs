@@ -1178,11 +1178,14 @@ function checkLink(s, { raw, body, signature, assertion }, at, libraries) {
 }
 
 /** `only`: the one grant it may be under. The same whichever way the rules this reader cannot run would answer, or nobody can tell. */
-export function handed(s, world, signers, act, terms, asked, only) {
+export const handed = (s, world, signers, act, terms, asked, only) => underRules(s, world, act, asked,
+  (voices) => handedUnder(s, world, [...signers, ...voices], act, terms, asked, only));
+
+function underRules(s, world, act, asked, find) {
   const rules = asked.lasting ? [] : rulesOfAll(world);
   const under = (list) => {
     try {
-      return { via: handedUnder(s, world, [...signers, ...list.map(voiceOf)], act, terms, asked, only) };
+      return { via: find(list.map(voiceOf)) };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       return { error };
@@ -1229,6 +1232,30 @@ function handedUnder(s, world, signers, act, terms, asked, only) {
 }
 
 // ---- installed rules ---------------------------------------------------------------------------
+
+/**
+ * Signers who may not end just any member may end those they let in: all came in under one grant that still
+ * stands as it was, and that they hold now and let members in by. Never one that could suggest or write, or
+ * that any other grant or rule names. */
+function endsOwn(s, world, signers, members, { removed = [] }, asked) {
+  const law = lawOf(s);
+  const ours = (holds) => need(holds, "they end only members they let in", "badSignature");
+  ours(law.levels["member.remove"] !== "amend" && members.length > 0);
+  const vias = members.map((id) => s.members.get(id)?.via);
+  ours(vias.every((via) => via && same(via, vias[0])));
+  const laws = [[s.library, law], ...Object.entries(s.owned)];
+  const over = (account, g) => s.ended.some((x) => x.account === account && x.grant === g.id && x.since === g.since);
+  for (const id of members) {
+    ours(s.members.get(id).reads.every((r) => r.access === "read") && s.closed.every((c) => c.member !== id));
+    ours(laws.every(([account, l]) => !ruling(l).includes(id) && l.grants.every((g) =>
+      (account === s.library && g.id === id) || over(account, g) || !keysOf(g.holder).includes(id))));
+  }
+  ours(removed.every((row) => row.kept.length === 0 && row.heads.length === 0));
+  const [act, now] = ["member.add", liveAt(asked)];
+  underRules(s, world, act, asked, (voices) => ours(law.grants.some((g) =>
+    g.id === vias[0].grant && g.since === vias[0].since && (g.expires === undefined || now <= g.expires) &&
+    g.passOn && covers(law, g, act) && speaks(world, [...signers, ...voices], g.holder))));
+}
 
 /** A rule's document, by what every place can check: its size, and that it says what it is. */
 export const RULE = {
@@ -1388,7 +1415,15 @@ function applyLaw(s, e, evidence, now) {
   }
   if (operation === "end") {
     need(b.keys.length === 0, "ending a member brings no keys");
-    decided(permitted(s, seen, signers, s.library, statement.act, e.asked), "not permitted");
+    const may = permitted(s, seen, signers, s.library, statement.act, e.asked);
+    if (may !== "yes") {
+      try {
+        endsOwn(s, seen, signers, removed, b, e.asked);
+      } catch (error) {
+        if (error instanceof Refused && may === "unknown") decided(may);
+        throw error;
+      }
+    }
     need(statement.act === "member.remove", "the act that ends members");
     for (const id of removed) {
       need(s.members.has(id), "a member that is not in");

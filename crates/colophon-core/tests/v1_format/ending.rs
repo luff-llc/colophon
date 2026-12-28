@@ -41,7 +41,7 @@ fn with_amend(statement: &Value) -> Value {
     s
 }
 
-fn end<'a>(c: &Case, removed: Value, signers: &[&'a dyn Signer], at: i64) -> Entry<'a> {
+pub(super) fn end<'a>(c: &Case, removed: Value, signers: &[&'a dyn Signer], at: i64) -> Entry<'a> {
     Entry { fields: json!({"removed": removed}), ..c.act("end", "member.remove", signers, at) }
 }
 

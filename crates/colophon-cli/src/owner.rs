@@ -3840,8 +3840,21 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     // namespaces it read get a new key. What it wrote before stays.
     let me = [s.id().to_owned()];
     let account = s.engine.account();
-    let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me)? {
-        // Owners decide together who comes in; each may end a member's access alone.
+    let any = account.keys_may("member.remove", &me)?;
+    let own = !any && account.may_end_own(&m.member.id, &me)?;
+    if !any && !own && crate::second_key::approver_grant(account, s.id()).is_some() {
+        return Err(CliError::refused(
+            "notGranted",
+            &format!(
+                "this key may end only access it gave itself, and only while that is all the other key has. \
+                 An owner of the library can end \"{}\"",
+                m.member.label
+            ),
+        ));
+    }
+    let done = if own || (any && crate::cosign::together(account)) {
+        // Owners decide together who comes in; each may end a member's access alone. So may a
+        // limited approver, for whom it let in.
         let seen = account.head();
         let evidence = crate::law::send_last_positions(env, &mut s, Some(&seen), |s| {
             Ok(s.engine.account().begin_end_member(&m.member.id, &me)?)
@@ -3875,6 +3888,9 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         law.grants.iter().filter(holds).map(|g| g.id.as_str()).collect()
     });
     let mut text = format!("Removed \"{}\": its access has ended.", m.member.label);
+    if own && !m.readable.is_empty() {
+        text.push_str("\nWhat it read keeps its key until an owner's next `colophon sync`.");
+    }
     if !shared.is_empty() {
         text.push_str(&format!(
             "\nIts key is still named in what it holds together with others: {}. Taking it out changes the \
