@@ -237,6 +237,11 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     let last_sync = missed_status()["lastSyncMs"].as_i64().unwrap();
     assert_eq!(as_missed(&["address"])["home"], original);
 
+    // This reader will miss the move too, without another member in its directory.
+    let isolated = tmp.0.join("isolated");
+    let existing = join(&isolated, original, "Isolated", "--read");
+    assert_eq!(note(&isolated), original_note);
+
     // A reader that knows the new main home goes offline before the first one retires.
     let returning = tmp.0.join("returning");
     join(&returning, original, "Returning reader", "--read");
@@ -314,6 +319,30 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     assert_eq!(address["home"], replacement);
     assert_eq!(address["address"], format!("{account} {SECOND}"));
     assert_eq!(run(&owner, &["address"]), address);
+    // Plain sync knows only the retired home. Supply the current address from another
+    // device without copying its directory or asking the owner to admit a new member.
+    assert_eq!(act(&isolated, &["sync"]).unwrap_err().reason(), "transport");
+    let supplied = address["address"].as_str().unwrap();
+    let other = format!("{} {SECOND}", "0".repeat(64));
+    for invalid in [SECOND, other.as_str()] {
+        assert_eq!(
+            act(&isolated, &["sync", "--address", invalid])
+                .unwrap_err()
+                .reason(),
+            "usage"
+        );
+    }
+    assert_eq!(run(&isolated, &["address"])["home"], original);
+    run(&isolated, &["sync", "--address", supplied]);
+    assert_eq!(run(&isolated, &["address"]), address);
+    let status = run(&isolated, &["status"]);
+    assert_eq!(status["members"].as_array().unwrap().len(), 1);
+    assert_eq!(status["members"][0]["memberId"], existing);
+    assert_eq!(note(&isolated), original_note);
+    assert_eq!(
+        episode(&isolated)["heads"]["position"],
+        before["heads"]["position"]
+    );
     run(&returning, &["sync"]);
     let caught_up = run(&returning, &["homes"]);
     assert!(caught_up["syncFault"].is_null(), "{caught_up}");
@@ -348,6 +377,15 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     second.child.wait().unwrap();
     let restarted = start_peering(&second.dir, SECOND, &clock, &routes, second.port);
     assert_eq!(restarted.port, second.port);
+    // The original writer now has the current address too. Its old grant stays revoked.
+    revoked_at_second.set(false);
+    let denied = act(&player, &["sync", "--address", supplied]).unwrap_err();
+    assert_eq!(denied.reason(), "revoked");
+    assert!(
+        revoked_at_second.get(),
+        "the replacement must refuse the original writer"
+    );
+    assert_eq!(run(&player, &["address"])["home"], original);
     revoked_at_second.set(false);
     let denied = act(&offline, &["sync"]).unwrap_err();
     assert_eq!(denied.reason(), "revoked");
