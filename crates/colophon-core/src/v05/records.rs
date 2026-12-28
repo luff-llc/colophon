@@ -207,9 +207,13 @@ impl OperationHeader {
     /// Check that `author` and `namespace` match the storage path, and the clock and ID too.
     pub fn check_path(&self, path: &str) -> Result<()> {
         require(
-            path == operation_path(&self.author, &self.namespace, self.clock, &self.id),
+            path == self.path(),
             "header does not match its path",
         )
+    }
+    /// Where a record with this header is stored.
+    pub(crate) fn path(&self) -> String {
+        operation_path(&self.author, &self.namespace, self.clock, &self.id)
     }
     /// The AES-GCM AAD (§11.2): canonical JSON of the eleven authenticated fields.
     pub fn aad(&self) -> Result<Vec<u8>> {

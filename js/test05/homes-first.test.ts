@@ -55,6 +55,14 @@ test('a change the home refuses is not kept', async () => {
     await add('one');
     await settled();
 
+    // Also right after another change, before the next sync.
+    await add('first of two');
+    const between = history();
+    next = 'refused';
+    await refused('second of two');
+    expect(history()).toEqual(between);
+    await settled();
+
     // The home is asked again when it said, and the wait reads as it does where a sync is told to wait.
     next = 'not now';
     const error = await add('waits').then(() => undefined, (e: unknown) => e);
@@ -69,6 +77,7 @@ test('a change the home refuses is not kept', async () => {
     await add('two');
     await settled();
 
+    // The sync took the home further than the last answer to an offer did: the next change is still offered first.
     const then = history();
     next = 'taken and refused';
     await refused('three');

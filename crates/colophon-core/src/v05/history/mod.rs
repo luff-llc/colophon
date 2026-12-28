@@ -15,7 +15,7 @@ mod state;
 pub mod work;
 
 #[cfg(test)]
-mod stage1_tests;
+pub(crate) mod stage1_tests;
 
 pub use state::{
     check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus,

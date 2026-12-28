@@ -366,10 +366,19 @@ class RelayJourneyTest {
             add("one")
             assertTrue(settle(first), first.describe())
 
+            // Also right after another change, before the next sync.
+            add("first of two")
+            val between = history()
+            next = Upload.REFUSED
+            assertFailsWith<SessionError.ChangeRefused> { add("second of two") }
+            assertEquals(between, history())
+            assertTrue(settle(first), first.describe())
+
             next = Upload.TAKEN_AND_LOST
             add("two")
             assertTrue(settle(first), first.describe())
 
+            // The sync took the home further than the last answer to an offer did: the next change is still offered first.
             val then = history()
             next = Upload.TAKEN_AND_REFUSED
             assertFailsWith<SessionError.ChangeRefused> { add("three") }

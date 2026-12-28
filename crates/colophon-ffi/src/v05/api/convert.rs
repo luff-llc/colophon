@@ -686,6 +686,19 @@ pub(crate) fn notices(n: &acc::Notices) -> Notices {
             waiting: c.waiting,
             again: c.again,
         }),
+        held_back: n
+            .held_back
+            .iter()
+            .map(|held| HeldBack {
+                namespace: held.namespace.clone(),
+                changes: held.changes,
+                waits_for: held
+                    .waits_for
+                    .iter()
+                    .map(|(author, operation)| HeldBackBy { author: author.clone(), operation: operation.clone() })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 pub(crate) fn denial(d: &colophon_core::model::Denial) -> AccountDenial {
