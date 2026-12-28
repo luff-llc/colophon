@@ -816,7 +816,7 @@ extension DeviceLibraryFlow {
 
     public func removeDevice(_ shown: LibraryDevice, alsoKey: Bool) async {
         await endAccess(shown.id) { [self] session, step in
-            func row() -> LibraryDevice? { devices.first { $0.id == shown.id && !$0.isThisDevice } }
+            @MainActor func row() -> LibraryDevice? { devices.first { $0.id == shown.id && !$0.isThisDevice } }
             guard row() != nil else { throw SessionError.invalidCommand }
             guard try await canEndAccess(session, of: shown.id, name: shown.name, told: shown.makesThisDeviceAKey, step: step) else { return }
             // Another device removed it meanwhile.
