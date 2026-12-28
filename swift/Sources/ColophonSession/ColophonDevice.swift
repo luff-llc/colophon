@@ -67,7 +67,7 @@ struct OwnKeys {
     private func read() throws -> [String] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return String(decoding: try AtomicFile.read(file, maximumBytes: 1 << 20), as: UTF8.self).split(separator: "\n").map(String.init)
-            .filter { $0.count == 64 && $0.allSatisfy { "0123456789abcdef".contains($0) } }
+            .filter { $0.count == 32 && $0.allSatisfy { "0123456789abcdef".contains($0) } }
     }
 
     func earlier() throws -> [String] { try read().dropLast() }
