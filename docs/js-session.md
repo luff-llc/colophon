@@ -326,7 +326,8 @@ what that writer writes without effect, and the pass goes on with the rest. The 
 home's time is over (at most a day, forgotten at a restart) and count as a sync: such a record would change nothing for
 anyone. So an app need not warn anyone. If it shows the issue, say that the home takes some old changes later, not that it
 can't be reached. In the shared sync status this one exchange reads as `homeUnavailable`, and the next one ends that.
-`sendOnly` ends its list there and sends no other to that home before the time is over; ordinary exchanges go on.
+`sendOnly` ends its list there. No list goes to that home, whatever it holds, before the time is over or an hour has passed,
+though the home's time for that writer can be a day. Ordinary exchanges go on.
 
 **Waiting for approval.** 0.5 keeps `refused:revoked` for a call by a member no grant names (`refused:notGranted` is
 reserved). A device that asked to join and holds no grant for itself (its standing is unknown) shows a home's or its own

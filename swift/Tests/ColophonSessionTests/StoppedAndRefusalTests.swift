@@ -317,7 +317,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         _ = await device.session.syncNow()
         await device.session.drainSync()
         #expect(puts.othersCount == 1)
-        #expect(Set(device.session.homeIssues.map(\.problem)) == [.remoteCallRefused(code: "refused:overQuota", retryAfterSeconds: 3600)])
+        #expect(device.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: "refused:overQuota", retryAfterSeconds: 3600)])
         home.answer = nil
         #expect(await device.session.syncNow(), "\(device.session.homeIssues)")
         #expect(device.session.homeIssues.isEmpty)
