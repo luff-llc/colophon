@@ -307,7 +307,6 @@ public struct DeviceRequest: Sendable {
         guard try app.keychain.selected() == nil else { throw SessionError.destinationChanged }
         let destination = home.map { HomeConfiguration(endpoint: $0, label: homeLabel, transport: app.homeTransport) }
         guard destination?.isAllowed != false else { throw SessionError.insecureHome }
-        let configuration = app.configuration(home: destination, owner: app.keychain.ownerKeys)
         let medium = try app.records.resolve()
         let hasAuthority = try !medium.listing(prefix: "authority/").isEmpty
         if home == nil || hasAuthority {
@@ -317,7 +316,10 @@ public struct DeviceRequest: Sendable {
 
         let owner = app.keychain.ownerKeys
         let ownerID = try await KeyCustody.keyID(of: owner)
-        let member = try await KeyCustody.keyID(of: configuration.keys)
+        let member = try await KeyCustody.keyID(of: app.keychain.keys)
+        // Before the session is made, which goes by the note.
+        await app.noteOwnKey()
+        let configuration = app.configuration(home: destination, owner: owner)
         if let home {
             let join = ColophonJoin.recovery(configuration: configuration, account: account, home: home)
             let request = try await join.request()
@@ -352,7 +354,6 @@ public struct DeviceRequest: Sendable {
         if home == nil { note.history = try await session.worker.saveDeviceAuthority(to: app.keychain) }
         try Task.checkCancellation()
         try app.keychain.setAccountForAdoption(note)
-        await app.noteOwnKey()
         keepSession = true
         return session
     }
