@@ -3574,34 +3574,45 @@ import ColophonHosts
         if older {
             let people = session.members
             // Out, and one let in since, under any name: the key may be either's. One that was in before is another.
-            var gone = maker
-            gone.revokedAt = 900
+            func like(_ m: AccountMember, id: String? = nil, label: String? = nil, kind: AccountMemberKind? = nil, since: UInt64? = nil,
+                      revokedAt: UInt64? = nil) -> AccountMember {
+                AccountMember(id: id ?? m.id, label: label ?? m.label, kind: kind ?? m.kind, kindRaw: m.kindRaw, grant: m.grant, since: since ?? m.since,
+                    revokedAt: revokedAt ?? m.revokedAt, writes: m.writes, expiresMs: m.expiresMs, provisional: m.provisional, home: m.home,
+                    session: m.session, grantedBy: m.grantedBy, lastMs: m.lastMs)
+            }
+            let gone = like(maker, revokedAt: 900)
             let others = people.filter { $0.id != maker.id }
             func mark(since: UInt64) -> Bool? {
-                var back = maker
-                (back.id, back.label, back.since) = ("back", "New phone", since)
-                session.members = others + [gone, back]
+                session.members = others + [gone, like(maker, id: "back", label: "New phone", since: since)]
                 return flow.keys.first { $0.id == made.id }?.removedDeviceMayBeBack
             }
             #expect(mark(since: 901) == true)
             #expect(mark(since: 899) == false)
             // A computer called after the key works with it, whichever device was first: it isn't offered, and nobody is told
             // to remove it once that first device is out.
-            var first = maker, computer = maker
-            first.label = "Owner"
-            (computer.id, computer.label, computer.since) = ("computer", "Owner's device", 899)
+            let first = like(maker, label: "Owner"), firstOut = like(maker, label: "Owner", revokedAt: 900)
+            let computer = like(maker, id: "computer", label: "Owner's device", since: 899)
             session.members = others + [first, computer]
             let old = try #require(flow.devices.first { $0.id == maker.id }), works = try #require(flow.devices.first { $0.id == "computer" })
             #expect(!old.mayHoldKey && old.offeredKey == nil && old.keyID == nil, "\(old)")
             #expect(works.mayHoldKey && works.offeredKey == nil, "\(works)")
-            first.revokedAt = 900
-            session.members = others + [first, computer]
+            session.members = others + [firstOut, computer]
             let its = try #require(flow.keys.first { $0.id == made.id })
             #expect(!its.mayBeOfRemovedDevice && !its.isOfRemovedDevice && its.kind == .computer, "\(its)")
+            // A computer that got a key of its own later, under the same name: the first key is still the first device's.
+            let one = session.libraryKeys
+            session.libraryKeys = one + [Controller(id: "later", label: made.label, roles: made.roles, rolesRaw: made.rolesRaw, key: made.key, form: made.form,
+                verification: made.verification, holder: nil, hasSlot: made.hasSlot, provisional: made.provisional, suspended: made.suspended,
+                addedSeq: 899, addedBy: made.addedBy)]
+            let still = try #require(flow.keys.first { $0.id == made.id })
+            #expect(still.mayBeOfRemovedDevice && still.kind == .otherDevice, "\(still)")
+            session.members = others + [first, computer]
+            let phoneRow = try #require(flow.devices.first { $0.id == maker.id }), computerRow = try #require(flow.devices.first { $0.id == "computer" })
+            #expect(phoneRow.mayHoldKey && phoneRow.offeredKey?.id == made.id, "\(phoneRow)")
+            #expect(!computerRow.mayHoldKey && computerRow.offeredKey == nil, "\(computerRow)")
+            session.libraryKeys = one
             // An app that made the library: its key is said by the name Keys has for it.
-            var app = maker
-            app.kind = .app
-            session.members = others + [app]
+            session.members = others + [like(maker, kind: .app)]
             let row = try #require(flow.access.first { $0.id == maker.id })
             let inKeys = try #require(flow.keys.first { $0.id == made.id }).name
             #expect(row.mayHoldKey && row.mayHoldKeyName == inKeys, "\(row)")

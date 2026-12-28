@@ -233,7 +233,7 @@ export class LibraryFlowWords {
       case 'keyChangeUnread': return `“${notice.name}” isn’t a key yet. Read the change that adds it in ${KeysWords.waitingChanges} and finish it there, then choose ${KeysWords.finishAdding}.`;
       case 'lastKey': return 'This is the last key that can change your library’s keys, so it can’t be removed. Add another key first.';
       case 'deviceKeyStays': return `The device was removed, but ${notice.wasChosen ? 'the' : 'its'} key ${this.quotedKey(notice.key)}${notice.wasChosen ? ', which you chose to remove too,' : ''} is still a key of your library. Remove it in ${KeysWords.title}, so it can’t change your library’s keys.`;
-      case 'deviceMayHoldKey': return `${notice.isApp ? 'Its access' : 'The device'} was removed, but it may still hold a key of your library: a key ${notice.name === undefined ? 'without a name' : `called “${notice.name}”`} stays. Check ${KeysWords.title}, and remove that key if it was ${notice.isApp ? 'its own' : 'this device’s'}.`;
+      case 'deviceMayHoldKey': return `${notice.isApp ? 'Its access' : 'The device'} was removed, but it may still hold a key of your library: a key ${notice.name === undefined ? 'without a name' : `called “${notice.name}”`} stays. Check ${KeysWords.title}, and remove that key if it was ${notice.isApp ? 'its own' : 'that device’s'}.`;
       case 'changeNeedsProposal':
         return `Your library’s own rules make this change wait, so it has to be proposed. On the computer that made your library, run colophon keys remove or colophon revoke with its name. It could take effect ${when(nowMs + notice.delayMs, nowMs)}.`;
       case 'accessWaiting':

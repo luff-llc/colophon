@@ -403,7 +403,7 @@ private fun computerName(label: String): String {
  * The key a library was made with is its first device's, and nobody else's once that one was removed.
  */
 private fun holderDevice(key: Controller, st: SessionState, nowMs: Long): AccountMember? {
-    val maker = makerOf(key, st.members)
+    val maker = makerOf(key, st)
     val devices = st.members.filter { m ->
         m.kind == AccountMemberKind.DEVICE && m.id != st.memberId && m.revokedAt == null && !m.provisional &&
             m.grant?.import != true && (m.expiresMs?.let { it >= nowMs } ?: true)
@@ -429,13 +429,16 @@ internal fun toolsDeviceOf(key: Controller, members: List<AccountMember>): Accou
 
 /**
  * Who may hold [key] because they made the library: a computer called after the key ([toolsDeviceOf]), else the first device,
- * app or agent let in, removed or not. Only for a key the
+ * app or agent let in, removed or not. While another key that names no holder has the same name, a computer called after it may
+ * work with that one, so it doesn't count. Only for a key the
  * library was made with that changes keys and names no holder, as every one did before a new library's key named its
  * device. Nothing in the library proves it, so such a key goes with them only when the person says so.
  */
-internal fun makerOf(key: Controller, members: List<AccountMember>): AccountMember? {
+internal fun makerOf(key: Controller, st: SessionState): AccountMember? {
+    val members = st.members
     if (key.holder != null || key.form == SignForm.WEBAUTHN || key.provisional || key.addedSeq != 1uL || ControllerRole.CONTROL !in key.roles) return null
-    toolsDeviceOf(key, members)?.let { return it }
+    val isAlone = st.libraryKeys.none { it.id != key.id && it.holder == null && it.form != SignForm.WEBAUTHN && it.label.trim().equals(key.label.trim(), ignoreCase = true) }
+    if (isAlone) toolsDeviceOf(key, members)?.let { return it }
     val people = setOf(AccountMemberKind.DEVICE, AccountMemberKind.APP, AccountMemberKind.AGENT)
     val first = members.filter { it.kind in people && !it.provisional }.minByOrNull { it.since } ?: return null
     // Let in again under the same ID, it holds the key now.
@@ -454,6 +457,6 @@ private fun toolDeviceLabels(keyLabel: String) = listOf("$keyLabel's device", "$
  */
 private fun isComputerKey(key: Controller, st: SessionState, nowMs: Long): Boolean {
     val label = key.label.trim()
-    val device = (holderDevice(key, st, nowMs) ?: makerOf(key, st.members))?.label?.trim() ?: return key.holder == null && label.equals("owner", ignoreCase = true)
+    val device = (holderDevice(key, st, nowMs) ?: makerOf(key, st))?.label?.trim() ?: return key.holder == null && label.equals("owner", ignoreCase = true)
     return isToolsDevice(device)
 }

@@ -1404,7 +1404,7 @@ class DeviceLibraryFlow(
             c.form == SignForm.WEBAUTHN || c.id == deviceOwnerId -> null
             // One that was let in again under the same ID holds it, removed or not before.
             c.holder != null -> if (st.members.any { it.id == c.holder && it.revokedAt == null }) null else st.members.lastOrNull { it.id == c.holder }
-            else -> makerOf(c, st.members)?.takeIf { it.revokedAt != null } ?: removedByName(c)
+            else -> { val maker = makerOf(c, st); if (maker != null) maker.takeIf { it.revokedAt != null } else removedByName(c) }
         }
         val askedRemovals = askedRemovals(st.libraryId)
         val dates = _entryDates.value
@@ -1472,7 +1472,7 @@ class DeviceLibraryFlow(
                 else deviceKeys.firstOrNull { it.holder == m.id }?.id
             // A name proves nothing: another device can have had it.
             val unnamed = if (m.id == st.memberId) listOf() else deviceKeys.filter { it.holder == null && it.id != deviceOwnerId && it.id != keyId }
-            val made = unnamed.firstOrNull { makerOf(it, st.members)?.id == m.id }
+            val made = unnamed.firstOrNull { makerOf(it, st)?.id == m.id }
             val mayHold = made ?: unnamed.firstOrNull { keyId == null && it.label == m.label && toolsDeviceOf(it, st.members) == null }
             // Only the key the library was made with. The computer that made it works with that key, and one with this device's
             // name may be who uses it.
@@ -1499,7 +1499,7 @@ class DeviceLibraryFlow(
                     ends, hasEnded, services = if (hasEnded || m.grant?.import == true) listOf() else st.memberServices[m.id],
                     isAgent = m.kind == AccountMemberKind.AGENT, account = st.libraryId, since = m.since,
                     following = row?.let(LibraryFollowing::of), followingApp = row?.app?.ifEmpty { null }, lastSeenMs = LibraryFollowing.lastSeen(st.readers, m.id), makesThisDeviceAKey = becomesKeyToEndAccess(st),
-                    mayHoldKeyName = st.libraryKeys.firstOrNull { it.id != deviceOwnerId && makerOf(it, st.members)?.id == m.id }?.label)
+                    mayHoldKeyName = st.libraryKeys.firstOrNull { it.id != deviceOwnerId && makerOf(it, st)?.id == m.id }?.label)
             }
     }
 

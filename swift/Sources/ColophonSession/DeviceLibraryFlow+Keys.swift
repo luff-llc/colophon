@@ -162,12 +162,15 @@ extension DeviceLibraryFlow {
     }
 
     /// Who may hold `key` because they made the library: a computer called after the key (`toolsDevice`), else the first device,
-    /// app or agent let in, removed or not. Only for a key the
+    /// app or agent let in, removed or not. While another key that names no holder has the same name, a computer called after it
+    /// may work with that one, so it doesn't count. Only for a key the
     /// library was made with that changes keys and names no holder, as every one did before a new library's key named its
     /// device. Nothing in the library proves it, so such a key goes with them only when the person says so.
     private func maker(of key: Controller, in session: ColophonSession) -> AccountMember? {
         guard key.holder == nil, key.form != .webauthn, !key.provisional, key.addedSeq == 1, key.roles.contains(.control) else { return nil }
-        if let computer = toolsDevice(of: key, in: session) { return computer }
+        func name(_ key: Controller) -> String { key.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let isAlone = !session.libraryKeys.contains { $0.id != key.id && $0.holder == nil && $0.form != .webauthn && name($0) == name(key) }
+        if isAlone, let computer = toolsDevice(of: key, in: session) { return computer }
         guard let first = session.members.filter({ [.device, .app, .agent].contains($0.kind) && !$0.provisional }).min(by: { $0.since < $1.since })
         else { return nil }
         // Let in again under the same ID, it holds the key now.
