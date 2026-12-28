@@ -148,11 +148,14 @@ export class LibraryDevices {
   }
   /**
    * Who may hold `key` because they made the library with it: a computer called after the key, else the first device, app or
-   * agent in it, removed or not. Only for a key that names no holder. Nothing in the library proves it, so such a key goes with them only when the person says so.
+   * agent in it, removed or not. While another key that names no holder has the same name, a computer called after it may work
+   * with that one, so it doesn't count. Only for a key that names no holder. Nothing in the library proves it, so such a key goes with them only when the person says so.
    */
   private makerOf(key: Controller): AccountMember | undefined {
     if (key.holder !== undefined || key.form !== glue.SignForm.Raw || key.provisional || key.addedSeq !== 1n || !key.roles.includes(glue.ControllerRole.Control)) return undefined;
-    const computer = this.toolsDeviceOf(key);
+    const name = (k: Controller): string => k.label.trim().toLowerCase();
+    const isAlone = !this.session.libraryKeys.some(k => k.id !== key.id && k.holder === undefined && k.form === glue.SignForm.Raw && name(k) === name(key));
+    const computer = isAlone ? this.toolsDeviceOf(key) : undefined;
     if (computer) return computer;
     const { members } = this.session.state, kinds: glue.AccountMemberKind[] = [glue.AccountMemberKind.Device, glue.AccountMemberKind.App, glue.AccountMemberKind.Agent];
     const first = members.filter(m => kinds.includes(m.kind) && !m.provisional).reduce<AccountMember | undefined>((a, m) => a && a.since <= m.since ? a : m, undefined);

@@ -135,6 +135,12 @@ test('the device that made the library takes its key with it, and an older key t
   expect(flow.devices.rows.map(d => [d.name, d.mayHoldKey, d.offeredKey]).sort()).toEqual([["Owner's device", true, undefined], ['Owner', undefined, undefined], ['Phone', undefined, undefined]]);
   lists([...others, { ...first, revokedAt: 8n }, computer]);
   expect(flow.keys.ofRemovedDevices).toEqual([]);
+  // A computer that got a key of its own later, under the same name: the first key is still the first device's.
+  shows([...older, { ...older.find(k => k.id === made)!, id: 'later', addedSeq: 9n }]);
+  expect(flow.keys.ofRemovedDevices.map(k => [k.id, k.removedHolder?.name])).toEqual([[made, 'Owner']]);
+  lists([...others, first, computer]);
+  expect(flow.devices.rows.filter(d => d.name !== 'Phone').map(d => [d.name, d.mayHoldKey, d.offeredKey?.id]).sort()).toEqual([["Owner's device", undefined, undefined], ['Owner', true, made]]);
+  shows(older);
   // An app that made the library: its access goes, the key stays, and that is said.
   lists(people.map(m => m.label === 'Laptop' ? { ...m, kind: glue.AccountMemberKind.App } : m));
   expect(flow.access.rows.map(a => a.mayHoldKey)).toEqual([true]);

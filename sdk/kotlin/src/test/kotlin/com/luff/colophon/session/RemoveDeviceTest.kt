@@ -584,6 +584,14 @@ class RemoveDeviceTest {
             val works = page(computer(null)).devices.filter { it.id == lost.id || it.id == "computer" }.associate { it.name to (it.mayHoldKey to it.offeredKey) }
             assertEquals(mapOf("Owner" to (false to null), "Owner's device" to (true to null)), works)
             assertTrue(page(computer(99uL)).removedDeviceKeys.isEmpty())
+            // A computer that got a key of its own later, under the same name: the first key is still the first device's.
+            fun SessionState.withLater() = copy(libraryKeys = libraryKeys + libraryKeys.single { it.id == made }.copy(id = "later", holder = null, addedSeq = 95uL))
+            val apart = page(computer(null).withLater()).devices.filter { it.id == lost.id || it.id == "computer" }.associate { it.name to (it.mayHoldKey to it.offeredKey?.id) }
+            assertEquals(mapOf("Owner" to (true to made), "Owner's device" to (false to null)), apart)
+            assertEquals(listOf(made to "Owner"), page(computer(99uL).withLater()).removedDeviceKeys.map { it.id to it.removedDevice })
+            // Let in again under the same ID and another name, it holds the key: nothing else is guessed from the key's name.
+            val renamed = computer(99uL).let { st -> st.copy(members = st.members.filter { it.id != "computer" } + now.members.single { it.id == lost.id }.copy(label = "New phone", since = 100uL)) }
+            assertTrue(page(renamed).removedDeviceKeys.isEmpty())
             val either = page(back).removedDeviceKeys.single()
             assertTrue(either.removedDeviceMayBeBack && "if one shows it as its own key, keep it. If none does, remove it." in words.removedDeviceKey(either), words.removedDeviceKey(either))
             assertEquals("Owner", row.offeredKey?.name)
