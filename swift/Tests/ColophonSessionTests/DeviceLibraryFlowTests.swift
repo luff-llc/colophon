@@ -2867,8 +2867,7 @@ import ColophonHosts
         await lost.lock()
         // The passkey alone can't.
         await #expect(throws: (any Error).self) { try await pad.revoke(memberID: first, publish: true) }
-        #expect(refused.withLock { $0 } > 0)
-        refused.withLock { $0 = 0 }
+        #expect(pad.members.contains { $0.id == first && $0.revokedAt == nil })
         await pad.lock()
         let (app, flow, session) = try await signedIn("Phone")
         let own = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
@@ -2897,7 +2896,10 @@ import ColophonHosts
         #expect(!last.makesThisDeviceAKey)
         await again.removeDevice(last)
         #expect(reopened.members.contains { $0.id == second && $0.revokedAt != nil }, "\(String(describing: again.notice)) \(String(describing: again.lastFailure))")
+        // The launch's own sync, which the removal kept out, ends behind it and has nothing to say.
+        await again.launchSyncSettled()
         #expect(again.notice == nil, "\(String(describing: again.notice))")
+        // What a home wouldn't take from the passkey is never sent to it.
         #expect(refused.withLock { $0 } == 0)
         await reopened.lock()
     }
@@ -3387,7 +3389,10 @@ import ColophonHosts
         await flow.start()
         await flow.signInWithPasskey()
         let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
-        // The passkey let it in before: where changes wait, that waits too.
+        // The passkey let it in before: where changes wait, that waits too. The app's everyday use, which it writes at
+        // open, is a change of the library too: it reaches the home before the owner makes the next one.
+        await flow.keepEverydayUse(session)
+        #expect(await session.syncNow())
         #expect(await owner.syncNow())
         try await makeChangesWait(owner, owner: ceremonies.passkey)
         #expect(await owner.syncNow())
@@ -3743,6 +3748,64 @@ import ColophonHosts
         #expect(flow.notice == nil && !session.libraryKeys.contains { $0.id == tabletKey } && session.libraryKeys.contains { $0.id == deskKey },
                 "\(String(describing: flow.notice))")
         await session.lock()
+    }
+
+    /// A device is removed right after the app opened, while the launch's own sync is still to come: what the person hears of
+    /// it stays when that sync ends.
+    @Test func whatARemovalSaysOutlastsTheLaunchsSync() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Owner", folder: true, transport: fixture.home)
+        try await fixture.createHostedLibrary(in: app)
+        let home = fixture.home
+        let maker = fixture.flow(app, named: "Owner")
+        await maker.start()
+        let session = try #require(maker.session, "\(String(describing: maker.lastFailure))")
+        let account = try #require(session.libraryID)
+        let line = try await requestLine(fixture, account: account, label: "Tablet", kind: .device,
+                                         terms: ["records": [["namespace": "reading.saved", "access": "write"]]])
+        let asking = try #require(await maker.read(code: line, from: .camera))
+        await maker.allow(asking)
+        let before = Set(session.libraryKeys.map(\.id))
+        let added = try await session.appointHomes([], adding: (key: SoftwareKeys(), label: "Tablet", roles: [.approve, .control]), heldBy: asking.id)
+        #expect(added == .done)
+        let key = try #require(session.libraryKeys.first { !before.contains($0.id) }).id
+        await maker.keepEverydayUse(session)
+        try await syncs(session)
+        await session.lock()
+
+        /// Opens the app again, removes the tablet at once with a home that answers so, and waits for the launch's sync.
+        func removes(_ answer: @escaping @Sendable (HttpRequest) -> HttpAnswer?) async throws -> (isOut: Bool, said: LibraryNotice?, left: LibraryNotice?) {
+            let flow = fixture.flow(app, named: "Owner")
+            await flow.start()
+            let open = try #require(flow.session, "\(flow.state)")
+            let row = try #require(flow.devices.first { $0.id == asking.id })
+            #expect(row.keyID == key)
+            home.answer = answer
+            await flow.removeDevice(row)
+            home.answer = nil
+            let said = flow.notice
+            await flow.launchSyncSettled()
+            let left = flow.notice, isOut = !flow.devices.contains { $0.id == asking.id }
+            await open.lock()
+            return (isOut, said, left)
+        }
+        let refusal = HttpAnswer(status: 403, headers: [], body: refusalBody("refused:notGranted"))
+        let none = try await removes { $0.method == .post && $0.url.hasSuffix("/authority") ? refusal : nil }
+        #expect(!none.isOut && none.said?.cause == .changedMeanwhile && none.left == none.said, "\(none)")
+
+        // The home takes the device's removal, whose rules still name the key, and refuses the rules without it.
+        let half = try await removes { request in
+            guard request.method == .post, request.url.hasSuffix("/authority"),
+                  let sent = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any], let entries = sent["entries"] as? [[String: Any]],
+                  entries.contains(where: { entry in
+                      guard let body = (entry["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                            let change = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
+                      return change["law"] is [String: Any] && body.range(of: Data(key.utf8)) == nil
+                  }) else { return nil }
+            return refusal
+        }
+        #expect(half.isOut && half.said?.kind == .removedDeviceKeyStays(device: "Tablet", key: "Tablet", isLastOwner: false), "\(half)")
+        #expect(half.left == half.said, "\(half)")
     }
 
     /// Removing a device takes two changes. When its home refuses the second, the device is out and its key isn't: the person
