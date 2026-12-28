@@ -369,6 +369,8 @@ class LibraryFlowWords(
         LibraryFlowNotice.ChangeNoLongerWaits -> "That change isn’t waiting any more: it took effect, or someone stopped it."
         LibraryFlowNotice.ChangeNotFinishedHere -> "$capitalThisDevice can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
+        is LibraryFlowNotice.WaitsToBeLetIn -> "Your library’s own rules make a new device wait. Sign in with your passkey again ${kind.untilMs?.let { "after ${moment(it)}" } ?: "after the library’s waiting time"}, and $thisDevice opens your library."
+        LibraryFlowNotice.OpensWithAnotherDevice -> "Your library let $thisDevice in. It opens here once another device that can change your library has been online with the app open."
         LibraryFlowNotice.PasskeyNotForLibrary -> "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose ${Controls.askAnother} instead."
         LibraryFlowNotice.PasskeyLibraryNotReached -> "Your passkey’s library couldn’t be reached. Check that $thisDevice is online and try again, or start a new library here. You can open your other library later from Library."
         LibraryFlowNotice.AlreadyThisLibrary -> "That passkey opens the library you’re using now."

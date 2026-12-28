@@ -426,6 +426,9 @@ data class WaitingChange(
     val homeEndpoints: List<String>,
 ) {
     data class Key(val id: String, val label: String)
+    /** It lets [member] in and does nothing beside it. */
+    internal fun letsInOnly(member: String) = admits.map { it.id } == listOf(member) && !recovery && !endsWriting && !homes &&
+        (removes + widens + addsOwners + addsLimited + dropsKeys + homeEndpoints).isEmpty() && addsKeys.isEmpty()
     internal companion object {
         /** `lawWaitingJson`'s rows. */
         @Suppress("UNCHECKED_CAST")

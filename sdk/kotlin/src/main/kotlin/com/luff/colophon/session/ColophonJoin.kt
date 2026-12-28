@@ -174,6 +174,8 @@ sealed class JoinError(message: String) : Exception(message) {
             fun ownKeyRemoved() = Rejected("refused:revoked", "the library removed this device's key").also { it.isOwnKeyRemoved = true }
         }
     }
+    /** The passkey let this device in, and the library's own rules make that wait: until [untilMs], when known. The same sign-in after that finishes it. */
+    class Waits(val untilMs: Long?) : JoinError("the library's rules make a new device wait")
     /** The request stored at `requests/<member ID>.json` names another account (an earlier join on this medium). */
     class OtherRequest(val path: String) : JoinError("the request at $path is for another account")
 }
@@ -390,8 +392,8 @@ class ColophonJoin(
                     throw JoinError.Rejected("unavailable", "the home does not admit this device's key")
                 return session
             }
-            approves = true
-            session.approveOwnRequest(request)
+            if (session.knownChangeDelaySeconds() > 0) { letInAfterTheWait(session, member, owner, request); approves = true }
+            else { approves = true; session.approveOwnRequest(request) }
             // Returned once the home holds the grant: this member's own key then reads the history there.
             repeat(ATTEMPTS) {
                 session.syncNow()
@@ -406,6 +408,23 @@ class ColophonJoin(
             }
             throw if (approves && own().any { it.revokedAt == null }) LetInHere(history.signerController.id, e) else e
         }
+    }
+
+    /**
+     * Where the library's changes wait, letting this device in waits too: the passkey signs that once, and the first sign-in
+     * after the wait puts it in force. Until then [JoinError.Waits]. Anyone with a key of the library may stop it meanwhile.
+     */
+    private suspend fun letInAfterTheWait(session: ColophonSession, member: String, owner: String, request: ByteArray) {
+        // Only one that does nothing else: it takes nothing from anyone, so what this device doesn't hold can't stop it.
+        suspend fun mine() = session.worker.waitingAdmission(member, owner)
+        session.syncNow()
+        val waiting = mine() ?: run {
+            session.approveOwnRequest(request)
+            session.syncNow()
+            mine() ?: throw JoinError.Rejected("unavailable", "the home does not hold this device's admission yet")
+        }
+        if (!waiting.recorded || waiting.dueMs > now) throw JoinError.Waits(waiting.knownEnd(now))
+        session.enactChange(waiting.id, asSigned = true)
     }
 
     /** The files of an accepted history, stored where they are missing; one already stored must hold the same bytes. */

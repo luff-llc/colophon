@@ -853,6 +853,11 @@ impl Account {
         if !st.renew_act(false, signers, at).is_ok_and(may) {
             return Ok(None);
         }
+        // In a 1.0 library only a key that may read hands on what it reads: a passkey added to the library doesn't.
+        let reads = |id: &String| st.permits_by_keys(std::slice::from_ref(id), "read", at);
+        if st.is_v1() && !signers.iter().any(reads) {
+            return Ok(None);
+        }
         let room = st.room_today(by, at, true, 4);
         // Beside the shares an entry holds its header and the member's ID.
         let most = usize::try_from(room.saturating_sub(1_024)).unwrap_or(usize::MAX)

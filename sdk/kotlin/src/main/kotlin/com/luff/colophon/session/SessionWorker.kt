@@ -1125,6 +1125,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (custody.holds(key) && (!single || custody.provider(ownerId).form != SignForm.RAW)) return key
         return if (single) ownerId else null
     }
+    /** The waiting change [by] signed that lets [member] in and does nothing else, as this device holds it: also before it is let in. */
+    suspend fun waitingAdmission(member: String, by: String): WaitingChange? = gated {
+        reconcile()
+        engine?.run(::waitingChanges).orEmpty().filter { it.by == by && it.letsInOnly(member) }.minByOrNull { it.dueMs }
+    }
+    /** Whether the library let this device in and nobody handed it its keys yet. */
+    suspend fun isOwedKeys(): Boolean = gated {
+        reconcile()
+        val me = KeyCustody.keyId(configuration.keys)
+        engine?.run { it.owedShares() }.orEmpty().any { it.member == me && !it.provisional }
+    }
     @JvmSynthetic internal fun waitingChanges(engine: com.luff.colophon.AccountEngine): List<WaitingChange> = WaitingChange.list(engine.lawWaitingJson())
     /**
      * The next change this device's owner key signed whose delay has passed. One device does it, so two never race to

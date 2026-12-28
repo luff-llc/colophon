@@ -7739,6 +7739,27 @@ fn upkeep_falls_to_a_key_that_asks_nobody() {
     assert!(f.account.namespaces_to_rekey().is_empty());
 }
 
+/// A passkey added to a library reads nothing by itself, so it is offered no keys to hand on.
+#[test]
+fn upkeep_offers_no_keys_to_hand_on_to_one_that_may_not_read() {
+    let mut f = create(&["notes"]);
+    let mut law = law_in_force(&f);
+    law.use_ = colophon_law::Validator::Key(f.d.clone());
+    change_law(&mut f, LawChange::Amend(law));
+    let reader = f.host.identity(31);
+    let terms = agent_terms("read");
+    let request = request_for(&f, &f.host, &reader, "Reader", "agent", terms.clone(), f.account.now_ms());
+    let acts = [("member.add".to_owned(), json!({"request": b64(&request.raw), "terms": terms}))];
+    let seed = f.host.fresh();
+    let evidence = lets_in(&f, &acts, Some(seed));
+    sign_law(&mut f, evidence.without_shares());
+    assert_eq!(f.account.owed_shares().len(), 1);
+    let seed = f.host.fresh();
+    assert!(f.account.begin_upkeep(std::slice::from_ref(&f.p), seed).unwrap().is_none());
+    assert!(upkeep(&mut f));
+    assert!(holds_key(&f, "notes", 1, &reader));
+}
+
 /// A library with a home and an approver who may give writing for ten days.
 fn with_approver() -> (Fixture, String, String) {
     let mut f = create(&["notes"]);

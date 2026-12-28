@@ -1234,6 +1234,8 @@ class DeviceLibraryFlow(
         descriptor?.let(::storeDescriptor)
         ColophonDevice.keepsItsOwnSigner(app, session, deviceOwner)
         arrivedByPasskey(session)
+        // After a wait nobody handed it the library's keys yet: a passkey doesn't, a device with a key of its own does.
+        if (state.value is LibraryFlowState.Unavailable && session.worker.isOwedKeys()) _notice.value = LibraryFlowNotice.OpensWithAnotherDevice
     }
 
     /**
@@ -2422,6 +2424,7 @@ class DeviceLibraryFlow(
             chain.any(passkeys::isCancellation) -> LibraryFlowNotice.PasskeyCancelled
             chain.any(passkeys::isMissing) -> LibraryFlowNotice.PasskeyNotHere
             chain.any { it is KeyCustodyException.NoSecureHardware } -> LibraryFlowNotice.NoSecureHardware
+            chain.any { it is JoinError.Waits } -> LibraryFlowNotice.WaitsToBeLetIn(chain.firstNotNullOf { it as? JoinError.Waits }.untilMs)
             busy -> LibraryFlowNotice.HomeBusy
             chain.any { it is HomeTransportException } -> LibraryFlowNotice.HomeNotAnswering
             // An address this phone has no way to: what the person can do is look at the address.
