@@ -219,6 +219,24 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
     .unwrap_err();
     assert_eq!(denied.reason(), "revoked");
 
+    // A second local member misses the whole move. Only its companion on this
+    // computer will have the newer history when the first home is gone.
+    let missed = join(&owner, original, "Missed", "--read");
+    let as_missed = |words: &[&str]| run(&owner, &[&["--as", "missed"][..], words].concat());
+    let missed_status = || {
+        let status = run(&owner, &["status"]);
+        status["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["memberId"] == missed)
+            .unwrap()
+            .clone()
+    };
+    as_missed(&["sync"]);
+    let last_sync = missed_status()["lastSyncMs"].as_i64().unwrap();
+    assert_eq!(as_missed(&["address"])["home"], original);
+
     // A reader that knows the new main home goes offline before the first one retires.
     let returning = tmp.0.join("returning");
     join(&returning, original, "Returning reader", "--read");
@@ -277,6 +295,25 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
         assert_eq!(head.len(), 64);
     }
     drop(first);
+    assert_eq!(missed_status()["lastSyncMs"], last_sync);
+    as_missed(&["sync"]);
+    let recovered = as_missed(&["homes"]);
+    assert!(recovered["syncFault"].is_null(), "{recovered}");
+    assert_eq!(recovered["homes"], homes["homes"]);
+    assert_eq!(
+        as_missed(&["read", PODCASTS, "note", r#"{"id":"moment"}"#])["value"]["value"],
+        original_note
+    );
+    assert_eq!(
+        as_missed(&["read", PODCASTS, "episode", r#"{"id":"ep"}"#])["value"]["value"]["heads"]
+            ["position"],
+        before["heads"]["position"]
+    );
+    assert!(missed_status()["lastSyncMs"].as_i64().unwrap() > last_sync);
+    let address = as_missed(&["address"]);
+    assert_eq!(address["home"], replacement);
+    assert_eq!(address["address"], format!("{account} {SECOND}"));
+    assert_eq!(run(&owner, &["address"]), address);
     run(&returning, &["sync"]);
     let caught_up = run(&returning, &["homes"]);
     assert!(caught_up["syncFault"].is_null(), "{caught_up}");
@@ -301,7 +338,10 @@ fn a_new_device_reads_the_mark_and_the_removed_players_position_from_the_new_hom
 
     // Only the owner approves the request. No member directory is copied to the new device.
     assert!(!fresh.exists());
-    assert_ne!(join(&fresh, &replacement, "Reader", "--read"), member);
+    let invite = colophon_cli::join::parse_invite(address["address"].as_str().unwrap()).unwrap();
+    let reader = join(&fresh, &invite.home, "Reader", "--read");
+    assert_ne!(reader, member);
+    assert_ne!(reader, missed);
     // The reader has only requested access. Restart before its first sync, with no further
     // owner calls that could put missing records back on the replacement home.
     second.child.kill().unwrap();
