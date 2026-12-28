@@ -17,6 +17,11 @@ pub struct Suspended;
 pub trait RecordSource {
     /// Fetch the exact stored envelope, including its original body bytes.
     fn read(&self, path: &str) -> Result<Vec<u8>>;
+    /// [`read`](Self::read) for a path that the last listing doesn't name: another program may have written it since. That
+    /// it isn't there is no fault of the storage, so a host that reports faults doesn't report this one.
+    fn read_unlisted(&self, path: &str) -> Result<Vec<u8>> {
+        self.read(path)
+    }
     /// Fetch several paths at once, one answer per path in order: the engine names every path it will read next (an
     /// open's records, a refresh's new ones, an audit's batch), so a host can read them under one lock and one look at
     /// its storage. Reads one at a time unless the host does better.
@@ -53,6 +58,9 @@ impl RecordSource for Records {
     }
 }
 impl<T: RecordSource + ?Sized> RecordSource for Arc<T> {
+    fn read_unlisted(&self, path: &str) -> Result<Vec<u8>> {
+        (**self).read_unlisted(path)
+    }
     fn read_for_audit(&self, paths: &[String]) -> std::result::Result<Vec<Result<Vec<u8>>>, Suspended> {
         (**self).read_for_audit(paths)
     }

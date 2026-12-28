@@ -14,10 +14,15 @@ use crate::v05::history::stage1_tests::support::{admit, appoint_home, b64, creat
 fn a_record_that_waits_for_its_person_is_never_handed_in() {
     let mut f = create(&["notes"]);
     let home = appoint_home(&mut f);
-    let [old, new, other] = [31, 32, 33].map(|seed| f.host.identity(seed));
+    let [old, new, other, relays] = [31, 32, 33, 34].map(|seed| f.host.identity(seed));
     for id in [&old, &new, &other] {
         admit(&mut f, id, "Device", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
     }
+    // One whose terms let it hand in what others signed.
+    let mut hands_in = terms_for(&[("notes", "write")]);
+    let at = f.account.homes()[0].endpoints[0].clone();
+    hands_in["services"] = json!([{"audience": at, "purposes": ["colophon.home.write"]}]);
+    admit(&mut f, &relays, "Relays", "device", hands_in.clone(), hands_in);
     let src = MemSource::new();
     let [left, theirs] = [&old, &other].map(|by| {
         let id = "a".repeat(32);
@@ -40,7 +45,7 @@ fn a_record_that_waits_for_its_person_is_never_handed_in() {
     let files: Records = src.listing().into_iter().map(|path| (path.clone(), src.get(&path).unwrap())).collect();
     let options = EngineOptions::new(f.account.id().as_str(), DEVICE_KEY);
     let listing = files.keys().cloned().collect();
-    let mut e = Engine::open(files, listing, Identity::Member(new), options, None, T0 + 2 * HOUR).unwrap();
+    let mut e = Engine::open(files, listing, Identity::Member(new.clone()), options, None, T0 + 2 * HOUR).unwrap();
     let steps = e.begin_unlock_epochs().into_iter();
     let key = SoftwareIdentity::from_seed(&[32; 32]).unwrap();
     let secrets = steps.map(|step| EpochSecret { shared: key.agree(&step.peer).unwrap(), step }).collect();
@@ -57,4 +62,29 @@ fn a_record_that_waits_for_its_person_is_never_handed_in() {
     assert!(!goes(&mut e, &left));
     e.note_picked([left.clone()]);
     assert!(goes(&mut e, &left), "the person picked it");
+
+    // A session that hands in all it holds keeps back what this device's own earlier keys left, and until the host said
+    // which those are, what anyone who is out did. (One of a key of the library's: tests/v05_unsent.rs.)
+    {
+        let me = Identity::Member(relays);
+        let options = EngineOptions::new(f.account.id().as_str(), DEVICE_KEY);
+        let listing = src.listing();
+        let files: Records = listing.iter().map(|path| (path.clone(), src.get(path).unwrap())).collect();
+        let mut e = Engine::open(files, listing, me.clone(), options, None, T0 + 2 * HOUR).unwrap();
+        let key = SoftwareIdentity::from_seed(&[34; 32]).unwrap();
+        let steps = e.begin_unlock_epochs().into_iter();
+        let secrets = steps.map(|step| EpochSecret { shared: key.agree(&step.peer).unwrap(), step }).collect();
+        e.finish_unlock_epochs(secrets).unwrap();
+        assert!(e.hands_in_all(&endpoint), "{me:?}");
+        e.home_mut(&home);
+        assert!(goes(&mut e, &theirs), "{me:?}");
+        assert!(!goes(&mut e, &left), "{me:?}: the host hasn't said");
+        e.keep_unsent_of([old.clone()]);
+        assert!(!goes(&mut e, &left), "{me:?}: this device's own");
+        e.keep_unsent_of([other.clone()]);
+        assert!(goes(&mut e, &left), "{me:?}: someone else's");
+        e.keep_unsent_of([old.clone()]);
+        e.note_picked([left.clone()]);
+        assert!(goes(&mut e, &left), "{me:?}: the person picked it");
+    }
 }

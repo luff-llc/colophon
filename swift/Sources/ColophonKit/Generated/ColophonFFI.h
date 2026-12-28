@@ -902,6 +902,11 @@ int8_t uniffi_colophon_ffi_fn_method_accountengine_is_load_deferred(uint64_t ptr
 int8_t uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_KEEP_UNSENT_OF
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_KEEP_UNSENT_OF
+void uniffi_colophon_ffi_fn_method_accountengine_keep_unsent_of(uint64_t ptr, RustBuffer earlier, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LATEST_EPOCH
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LATEST_EPOCH
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(uint64_t ptr, RustBuffer namespace, RustCallStatus *_Nonnull out_status
@@ -2602,6 +2607,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_request_info(RustBuffer raw, Rust
 RustBuffer uniffi_colophon_ffi_fn_func_account_vault_public(RustBuffer seed, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_DEVICE_HISTORY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_DEVICE_HISTORY
+RustBuffer uniffi_colophon_ffi_fn_func_account_verify_device_history(RustBuffer objects, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_HISTORY
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_HISTORY
 RustBuffer uniffi_colophon_ffi_fn_func_account_verify_history(RustBuffer objects, int64_t now_ms, RustCallStatus *_Nonnull out_status
@@ -3235,6 +3245,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_vault_public(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_DEVICE_HISTORY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_DEVICE_HISTORY
+uint16_t uniffi_colophon_ffi_checksum_func_account_verify_device_history(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_HISTORY
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_HISTORY
 uint16_t uniffi_colophon_ffi_checksum_func_account_verify_history(void
@@ -3826,6 +3842,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_is_load_deferred(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_IS_UNLOCKED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_IS_UNLOCKED
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_KEEP_UNSENT_OF
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_KEEP_UNSENT_OF
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_keep_unsent_of(void
     
 );
 #endif
