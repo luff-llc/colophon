@@ -525,7 +525,7 @@ fn standing_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (&'static 
         Some(at) => text.push_str(&format!(" Last caught up {}.", when(at))),
         None => text.push_str(" It hasn't caught up with the library's home yet."),
     }
-    if let Some(until) = st.backoff_until_ms.filter(|u| *u > now) {
+    if let Some(until) = st.waits_until(now) {
         text.push_str(&format!(" The home asked it to wait until {}.", when(until)));
     }
     ("joined", text)

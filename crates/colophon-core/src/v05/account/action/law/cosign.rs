@@ -76,7 +76,11 @@ impl Account {
                 Ok(_) => speaks(LAW_AMEND),
                 Err(_) => Answer::No,
             },
-            LawChange::End => st.answer_at(keys, authority::MEMBER_REMOVE, self.now_ms),
+            LawChange::End(members) => match st.answer_at(keys, authority::MEMBER_REMOVE, self.now_ms) {
+                Answer::Yes => Answer::Yes,
+                _ if st.ends_own(keys, members, self.now_ms)? => Answer::Yes,
+                answer => answer,
+            },
             LawChange::Admit(name) | LawChange::Act(name) => {
                 st.answer_at(keys, name, self.now_ms)
             }
@@ -200,7 +204,7 @@ impl Account {
                 ("settle", None)
             }
             LawChange::Admit(_)
-            | LawChange::End
+            | LawChange::End(_)
             | LawChange::Act(_)
             | LawChange::Together(_)
             | LawChange::Leave { .. } => {

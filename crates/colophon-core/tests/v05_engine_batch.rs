@@ -786,3 +786,122 @@ fn a_batch_reading_pass_still_skips_other_authors_records() {
         assert!(!s.sim.files.contains_key(p), "{p}");
     }
 }
+
+/// A home that says it is busy (503 with `Retry-After`) on a batch read is asked nothing more
+/// that pass: the batch is not split into single reads against it. The engine hands the host the
+/// time to try again, from the home's `Retry-After` plus at most a quarter more, and the next
+/// pass after it reads everything.
+#[test]
+fn a_busy_home_ends_the_pass_and_names_when_to_try_again() {
+    struct Busy<'a>(&'a mut SimHome);
+    impl Wire for Busy<'_> {
+        fn call(&mut self, host: &Host, req: &Request, now: i64) -> Response {
+            if req.url.ends_with("/records/batch") {
+                return Response {
+                    status: 503,
+                    headers: vec![("Retry-After".into(), "30".into())],
+                    body: br#"{"result":"unavailable"}"#.to_vec(),
+                };
+            }
+            self.0.call(host, req, now)
+        }
+    }
+    let w = world(4);
+    let (mut e, src) = w.reader();
+    let mut sim = w.s.sim.clone();
+    sim.batch = true;
+    sim.requests.clear();
+    let at = NOW + 1_000;
+    let faults = sync_pass(&mut e, &src, &w.s.home, &mut Busy(&mut sim), &w.host, at);
+    assert!(
+        faults.contains(&Fault::Status {
+            home: w.s.home.clone(),
+            status: 503
+        }),
+        "{faults:?}"
+    );
+    assert_eq!(count(&sim.requests, "Get /records/"), 0, "no single reads");
+    let retry = e.exchange_retry_at(&w.s.home).expect("a time to try again");
+    assert!(
+        (at + 30_000..=at + 37_500).contains(&retry),
+        "{retry} is 30 s after {at}, jittered"
+    );
+    assert_eq!(notebooks(&e), 0);
+    // A pass begun before then asks nothing.
+    sim.requests.clear();
+    let f = sync_pass(&mut e, &src, &w.s.home, &mut sim, &w.host, retry - 1);
+    assert!(f.is_empty() && sim.requests.is_empty(), "{f:?} {:?}", sim.requests);
+    // A host whose clock was set back goes by its own time, or the wait would last until that clock caught up.
+    let (mut back, src2) = w.reader();
+    sim.batch = true;
+    sync_pass(&mut back, &src2, &w.s.home, &mut Busy(&mut sim), &w.host, at);
+    assert!(back.exchange_retry_at(&w.s.home).is_some());
+    back.advance(0).unwrap();
+    assert!(back.exchange_retry_at(&w.s.home).is_some(), "0 is no time");
+    back.advance(at - 1_000).unwrap();
+    assert!(back.exchange_retry_at(&w.s.home).is_some(), "an ordinary correction");
+    back.advance(at - 1_001).unwrap();
+    assert_eq!(back.exchange_retry_at(&w.s.home), None);
+    // Once that time has passed, the home is asked again and serves everything.
+    let f = sync_pass(&mut e, &src, &w.s.home, &mut sim, &w.host, retry);
+    assert!(f.is_empty(), "{f:?}");
+    assert_eq!(e.exchange_retry_at(&w.s.home), None);
+    assert_eq!(notebooks(&e), 4);
+}
+
+/// Only a home that names a result says that it can't sign its head. A proxy's page on that answer is a busy home.
+#[test]
+fn a_busy_page_for_the_head_ends_the_pass() {
+    struct Page<'a>(&'a mut SimHome, &'static str);
+    impl Wire for Page<'_> {
+        fn call(&mut self, _: &Host, req: &Request, _: i64) -> Response {
+            self.0.requests.push(req.url.clone());
+            Response {
+                status: 503,
+                headers: vec![("Retry-After".into(), self.1.into())],
+                body: b"<html>Service Unavailable</html>".to_vec(),
+            }
+        }
+    }
+    // A date is no whole seconds: that is five.
+    for (says, seconds) in [("20", 20), ("Sun, 27 Dec 2026 12:00:00 GMT", 5)] {
+        let w = world(1);
+        let (mut e, src) = w.reader();
+        let mut sim = w.s.sim.clone();
+        sim.requests.clear();
+        let at = NOW + 1_000;
+        sync_pass(&mut e, &src, &w.s.home, &mut Page(&mut sim, says), &w.host, at);
+        assert_eq!(sim.requests.len(), 1, "{:?}", sim.requests);
+        let retry = e.exchange_retry_at(&w.s.home).expect("a time to try again") - at;
+        assert!((seconds * 1_000..=seconds * 1_250).contains(&retry), "{retry}");
+    }
+}
+
+/// A home that can't sign its head says so (503, `Retry-After`, a named result). Waiting may not mend that, as at a fork,
+/// so the pass goes on to what the home does serve.
+#[test]
+fn a_home_that_cannot_sign_its_head_is_still_read() {
+    struct Unsigned<'a>(&'a mut SimHome);
+    impl Wire for Unsigned<'_> {
+        fn call(&mut self, host: &Host, req: &Request, now: i64) -> Response {
+            if req.url.ends_with("/head") {
+                self.0.requests.push("head".into());
+                return Response {
+                    status: 503,
+                    headers: vec![("Retry-After".into(), "1".into())],
+                    body: br#"{"result":"unavailable"}"#.to_vec(),
+                };
+            }
+            self.0.call(host, req, now)
+        }
+    }
+    let w = world(1);
+    let (mut e, src) = w.reader();
+    let mut sim = w.s.sim.clone();
+    sim.requests.clear();
+    let faults = sync_pass(&mut e, &src, &w.s.home, &mut Unsigned(&mut sim), &w.host, NOW + 1_000);
+    assert!(!faults.is_empty());
+    let after = sim.requests.iter().skip_while(|r| *r != "head").skip(1);
+    assert!(after.count() > 0, "asked nothing after the head: {:?}", sim.requests);
+    assert_eq!(e.exchange_retry_at(&w.s.home), None);
+}

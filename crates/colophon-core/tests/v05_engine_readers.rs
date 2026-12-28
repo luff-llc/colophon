@@ -1018,3 +1018,28 @@ fn a_1_0_library_asks_for_what_its_format_does() {
     let owner = controller_engine(&s.f, &s.f.host, &device_source(&s), &s.f.d, NOW);
     assert_eq!(owner.library_needs(), V1_ASKS);
 }
+
+/// Who follows is asked beside the pass, but a home that answers it busy is busy: nothing more is asked of it until the
+/// time it named, a quarter later at most.
+#[test]
+fn a_home_that_is_busy_when_asked_who_follows_is_left_alone() {
+    struct Busy<'a>(Keeping<'a>);
+    impl Wire for Busy<'_> {
+        fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+            let answer = self.0.call(host, req, now_ms);
+            if !req.url.ends_with("/readers") {
+                return answer;
+            }
+            Response { status: 503, headers: vec![("Retry-After".into(), "20".into())], body: vec![] }
+        }
+    }
+    let mut w = world();
+    let (listed, home) = (w.list(0, 0, NOW), w.s.home.clone());
+    let inner = Keeping { inner: &mut w.s.sim, listed: Some(listed), withhold: false, down: false, seen: vec![] };
+    let mut wire = Busy(inner);
+    let faults = sync_pass(&mut w.owner, &w.src, &home, &mut wire, &w.s.f.host, NOW);
+    assert!(matches!(&faults[..], [Fault::Status { status: 503, .. }]), "{faults:?}");
+    assert!(wire.0.seen.last().unwrap().url.ends_with("/readers"), "the last thing asked");
+    let at = w.owner.exchange_retry_at(&home).unwrap();
+    assert!((NOW + 20_000..=NOW + 25_000).contains(&at), "{at}");
+}

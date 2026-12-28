@@ -2367,7 +2367,9 @@ impl State {
             Err(newer @ Failure::NewerFormat(_)) => (Vec::new(), Some(newer)),
             read => (read?, newer_law),
         };
-        let removed = removed_members(fields.opt_value("removed")?, law.is_some() || ends)?;
+        let removed = fields.opt_value("removed")?;
+        let keeps_nothing = keep_nothing(&removed);
+        let removed = removed_members(removed, law.is_some() || ends)?;
         let retained = fields.opt_value("retained")?;
         require(
             retained.is_none() || law.is_some(),
@@ -2406,7 +2408,18 @@ impl State {
                 directory.len() == self.signer_directory().len(),
                 "ending a member adds no keys",
             )?;
-            permitted(self.answer_statement(&signed, &statement, asked), "the signers may not end members")?;
+            // Whoever may not end just any member may still end those it let in.
+            match self.answer_statement(&signed, &statement, asked) {
+                Answer::Yes => {}
+                answer => {
+                    let own = if keeps_nothing {
+                        self.check_own_end(&keys, asked, &removed, Some(&statement.seen))
+                    } else {
+                        Err(bad_signature("there is nothing to keep of a member that never could write"))
+                    };
+                    own.map_err(|refused| if answer == Answer::Unknown { ruling::cannot_tell() } else { refused })?;
+                }
+            }
             return Ok(self.end_members(entry, &statement, &removed)?);
         }
         if let Some(kept) = kept {
@@ -2897,6 +2910,13 @@ fn access_changes(value: Option<Value>, allowed: bool, unknown: &mut crate::v05:
         .into_iter()
         .map(|item| AccessChange::parse(Obj::new(item, "access[]")?, unknown))
         .collect()
+}
+
+/// Whether `removed` keeps no writing of anyone.
+fn keep_nothing(removed: &Option<Value>) -> bool {
+    let empty = |list: &Value| list.as_array().is_none_or(Vec::is_empty);
+    let rows = removed.as_ref().and_then(Value::as_array);
+    rows.is_none_or(|rows| rows.iter().all(|row| empty(&row["kept"]) && empty(&row["heads"])))
 }
 
 /// The members an entry says it ends (`removed`), each with what is kept of what it wrote:

@@ -17,8 +17,10 @@ An address with a port is such a field. Builds before level 7 refuse it, stop at
 stop, so nobody would hear of it. It can stand in many places, some signed inside the entry, so `needs` looks at every text and
 opens what is signed (`names_a_port`). It is part of what 1.0 freezes, so `V1_ASKS` is at least 7.
 
-Level 9 has no entry to know it by: it judges entries and records of 1.0 libraries by rules that changed under entries that look
-the same. So `needs` never answers it, and every newcomer to a 1.0 library is asked for it (`V1_ASKS`).
+Levels 9 and 10 have no entry to know them by. An `end` signed by the approver who let the member in (10) looks as any
+other, and a build before it stops there without a word. So every home, app
+and command of the library is updated before an approver ends anyone; `colophon revoke` says so unless it knows they are. Level 9 judges entries and records of 1.0 libraries by rules that changed under entries that look
+the same. So `needs` never answers either, and every newcomer to a 1.0 library is asked for them (`V1_ASKS`).
 
 A number protects from the build that has it on: this one asks before it writes such an entry or lets an older app in. An
 earlier build that is handed such a history still stops without a word. The few builds that take a port and still say 6 are

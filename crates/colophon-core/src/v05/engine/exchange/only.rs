@@ -430,8 +430,7 @@ impl<S: RecordSource> Engine<S> {
         only.set(path, state, code);
         if let Some(r) = only.records.get_mut(path) {
             r.why = why_of(&response.body);
-            let wait = authority_retry_after(response);
-            r.retry_after_s = (state == SendState::Refused && wait > 0).then_some(wait);
+            r.retry_after_s = seconds_named(response, DAY_S).filter(|_| state == SendState::Refused);
         }
         if state != SendState::Refused {
             return;

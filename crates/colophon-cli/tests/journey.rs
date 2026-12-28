@@ -1304,6 +1304,69 @@ impl Rig {
     }
 }
 
+/// A busy home is left alone for the time the engine names: what the home asked for and up to a quarter more, an hour (and a
+/// minute) at most, and five seconds when it names no whole seconds.
+#[test]
+fn a_busy_home_is_left_alone_for_the_time_the_engine_names() {
+    for (says, least, most) in [("120", 120, 150), ("172800", 3_600, 3_660), ("Sun, 27 Dec 2026 12:00:00 GMT", 5, 7)] {
+        let rig = Rig::new();
+        rig.joined("patient", "write");
+        rig.later(7_200 * SEC);
+        let sync = ["--as", "patient", "sync"];
+        let busy = || Box::new(Fixed(503, vec![("Retry-After".into(), says.into())], ""));
+        let e = rig.run_with(busy(), &sync).unwrap_err();
+        assert_eq!(e.exit_code(), 4, "{e}");
+        let until = rig.ok(&["status"])["members"][0]["backoffUntilMs"].as_i64().unwrap();
+        let wait = until - rig.clock.get();
+        assert!((least * SEC..=most * SEC).contains(&wait), "{says}: {wait}");
+        // Before then nothing is sent, and at that time it is asked again.
+        rig.sent.borrow_mut().clear();
+        rig.clock.set(until - 1);
+        assert!(rig.cli(&sync).is_err());
+        assert!(rig.sent.borrow().is_empty(), "{:?}", rig.sent.borrow());
+        // A clock set back doesn't make the wait longer.
+        rig.clock.set(until - 7_200 * SEC);
+        assert_eq!(rig.run_with(busy(), &sync).unwrap_err().exit_code(), 4);
+        let again = rig.ok(&["status"])["members"][0]["backoffUntilMs"].as_i64().unwrap();
+        assert!(again < until, "{says}: asked again, for a wait from now");
+        rig.clock.set(until);
+        rig.ok(&sync);
+    }
+}
+
+/// The simulated home, full for the writer of the first record it is sent.
+struct FullForOne(SimTransport, Option<String>);
+impl Transport for FullForOne {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Put && req.url.contains("/records/ops/") && *self.1.get_or_insert_with(|| req.url.clone()) == req.url {
+            let headers = vec![("Retry-After".into(), "3600".into())];
+            return Ok(Response { status: 429, headers, body: br#"{"result":"refused:overQuota"}"#.to_vec() });
+        }
+        self.0.send(req)
+    }
+}
+
+/// A home that is full for one writer is not a busy home: the rest goes in the same pass, and the next command asks at once.
+#[test]
+fn a_home_that_is_full_for_one_writer_takes_the_rest() {
+    let rig = Rig::new();
+    rig.joined("full", "write");
+    // Two records wait here.
+    rig.ok(&["--as", "full", "sync"]);
+    for id in ["b1", "b2"] {
+        rig.later(SEC);
+        let book = json!({"id": id, "title": "Dune", "creator": "Frank Herbert"});
+        rig.session("full").call("reading.books__addBook", book, Some(id), None).unwrap();
+    }
+    rig.later(5 * SEC);
+    assert!(rig.run_with(Box::new(FullForOne(rig.sim_transport(), None)), &["--as", "full", "sync"]).is_err());
+    assert_eq!(rig.home_ops().len(), 1, "the other one went");
+    assert!(rig.ok(&["status"])["members"][0]["backoffUntilMs"].is_null());
+    rig.later(5 * SEC);
+    rig.ok(&["--as", "full", "sync"]);
+    assert_eq!(rig.home_ops().len(), 2);
+}
+
 #[test]
 fn a_record_the_home_answers_404_to_is_not_published() {
     let rig = Rig::new();

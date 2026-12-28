@@ -24,7 +24,7 @@ impl Case {
         self.installed(env, &same);
     }
     /// The other sides are held too, and do not stand.
-    fn beside(mut self, others: &[&Case]) -> Case {
+    pub(super) fn beside(mut self, others: &[&Case]) -> Case {
         for env in others.iter().flat_map(|side| &side.chain.envs) {
             if !self.chain.envs.contains(env) && !self.unjudged.contains(env) {
                 self.unjudged.push(env.clone());
@@ -33,7 +33,7 @@ impl Case {
         self
     }
     /// The history ends here: every side is held and none stands.
-    fn forks(self, sides: &[&Case], out: &mut Out, name: &str) {
+    pub(super) fn forks(self, sides: &[&Case], out: &mut Out, name: &str) {
         let mut c = self.beside(sides);
         c.stops = c.unjudged.pop().map(|env| (env, "fork"));
         c.write(out, name);

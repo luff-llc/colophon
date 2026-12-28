@@ -177,13 +177,32 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** A Retry-After deadline always carries the issue to show while the home is deferred. */
     private class Retry(val until: Long, val issue: HomeIssue, var denied: Boolean = false)
     private val retry = HashMap<String, Retry>()
-    private fun pending(home: String) = retry[home]?.takeIf { nowMs < it.until }
+    /** Tests only: the engine alone still knows which homes asked for time. */
+    internal suspend fun forgetWaits() = gated { retry.clear() }
+    /** The homes that asked for time (`Retry-After`), as an exchange left them. */
+    internal data class HomeWait(
+        /** The soonest of the times (ms) they may be asked again. */
+        val untilMs: Long,
+        /** No other home can be asked before then. */
+        val everyHome: Boolean,
+        /** A home that was asked something failed. False when the only thing amiss is one still waited for since an earlier exchange. */
+        val failed: Boolean)
+    private fun homeWait(homes: List<String>, failed: Boolean): HomeWait? {
+        val times = homes.mapNotNull { pending(it)?.until }
+        return times.minOrNull()?.let { HomeWait(it, times.size == homes.size, failed) }
+    }
+    /** One further ahead than any home is waited for is from before a clock correction, and counts no more. */
+    private fun pending(home: String) =
+        retry[home]?.takeIf { it.until - nowMs in 1..HomeLimits.longestWaitMs(HomeLimits.RETRY_AFTER_CAP_SECONDS) }
     private fun deferred(home: String, result: ExchangeResult): Boolean {
-        val entry = pending(home) ?: return false
-        result.issues.add(entry.issue)
-        result.unavailable = true
-        if (entry.denied) result.unauthorized = true
+        noteWaiting(pending(home) ?: return false, result)
         return true
+    }
+    /** Notes in [result] that a home was only waited for. */
+    private fun noteWaiting(entry: Retry, result: ExchangeResult) {
+        result.waited.add(result.issues.size)
+        result.issues.add(entry.issue)
+        if (entry.denied) result.unauthorized = true
     }
     /** Up to where each home, by library and home, took the changes offered to it ([keep]): the engine that syncs learns it only with a sync. */
     private val tookOffer = HashMap<Pair<String, String>, ULong>()
@@ -2098,6 +2117,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                          /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that brought the stop in ended there. Not a failure. */
                          var stopped: Boolean = false) {
         val settledHomes = mutableSetOf<String>()
+        /** Set while a home that asked for time is waited for. */
+        var wait: HomeWait? = null
         var signingInputs: Set<MediumEntry>? = null
         /** The faults of the last pass with each home. Each pass reads the home anew, so what an earlier one left open and this one didn't is done. */
         val standing = ArrayList<HomeFault>()
@@ -2106,7 +2127,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val failed: Boolean get() = any(SyncBearing.FAILS) ||
             standing.filter { it.fault.kind == ExchangeFaultKind.CURSOR_RESET }.groupBy { it.home }.values.any { it.size > 1 }
         /** A home will answer later. */
-        val offline: Boolean get() = unavailable || any(SyncBearing.UNAVAILABLE)
+        val offline: Boolean get() = unavailable || waited.isNotEmpty() || any(SyncBearing.UNAVAILABLE)
+        /** Which of [issues] only repeat what a home said in an earlier exchange, still waited for. */
+        val waited = HashSet<Int>()
+        /** This exchange asked a home something and that went wrong, whatever is still waited for. */
+        val askedFailed: Boolean get() {
+            val amiss = setOf(SyncBearing.FAILS, SyncBearing.UNAVAILABLE, SyncBearing.UNAUTHORIZED)
+            return unavailable || failed || faults.any { it.bearing in amiss } ||
+                issues.withIndex().any { (i, issue) -> i !in waited && issue.problem.bearing in amiss }
+        }
         /** Nothing went wrong, and it is no sync all the same: a home said no to something, or something is left for the next one. */
         val leftOpen: Boolean get() = noHomeHere || any(SyncBearing.REFUSED) ||
             (standing.map { it.bearing } + issues.map { it.problem.bearing }).any { it == SyncBearing.LEAVES_OPEN }
@@ -2157,6 +2186,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
             // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
             if (isStopped(engine)) { result.stopped = true; break }
+            val early = engine.run { it.exchangeRetryAt(home.id) }
+            if (early != null) {
+                // By the engine's clock it is too soon: a pass now would ask nothing and look like a sync.
+                val until = minOf(early.toLong(), nowMs + HomeLimits.longestWaitMs(HomeLimits.RETRY_AFTER_CAP_SECONDS))
+                val entry = Retry(until, HomeIssue(home.id, HomeProblem.HomeUnavailable(maxOf(1L, (until - nowMs + 999) / 1000).toInt())))
+                retry[home.id] = entry
+                noteWaiting(entry, result)
+                continue
+            }
             val started = System.nanoTime()
             var progress = true
             var passIndex = 0
@@ -2254,6 +2292,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 it.name.equals("authorization", ignoreCase = true) && it.value.startsWith("Colophon ")
                             }
                             var delayed: Retry? = null
+                            // A busy answer from this home (429, or 503 with `Retry-After`) goes to the engine, which ends the
+                            // pass and names when to try again (`exchangeRetryAt`), capped and jittered.
+                            val busy = !peerHead && (answer.status == 429u || answer.status == 503u)
+                            var busyIssue: HomeIssue? = null
                             val refusal = if (request.home == home.id) HomeRefusal.of(answer.status.toInt(), answer.headers, answer.body) else null
                             val authorityRefusal = request.method == HttpMethod.POST && request.url == base(configured.endpoint) + "/authority" &&
                                 (answer.status == 422u || answer.status == 403u)
@@ -2270,8 +2312,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 }
                                 if (problem != null) {
                                     val issue = HomeIssue(destination, problem)
-                                    if (wait != null) delayed = Retry(nowMs + wait * 1000L, issue)
-                                    if (!authorityRefusal) {
+                                    if (busy && (answer.status == 429u || wait != null)) busyIssue = issue
+                                    else if (wait != null) delayed = Retry(nowMs + wait * 1000L, issue)
+                                    if (busyIssue == null && !authorityRefusal) {
                                         result.issues.add(issue)
                                         if (delayed != null) retry[destination] = delayed
                                         if (!signed403 && (wait != null || refusal.isHomeUnavailable)) {
@@ -2283,12 +2326,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 }
                             }
                             // The answer and the persistence of its stores are one step: never abandoned half way.
-                            val report: Report = gated {
+                            val (report: Report, busyUntil: ULong?) = gated {
                                 checkDevice()
                                 withContext(NonCancellable) {
+                                    // The engine counts a busy home's time from its own clock, so that is set first: a pass can last a while.
+                                    if (busy) { val at = nowMs; engine.run { it.advance(at) } }
                                     val report = engine.run { it.exchangeAnswer(home.id, request.ticket, answer) }
                                     persist(report.store, engine)
-                                    report
+                                    report to (if (busy) engine.run { it.exchangeRetryAt(home.id) } else null)
                                 }
                             }
                             for (fault in report.faults) {
@@ -2306,6 +2351,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                             }
                             if (report.store.isNotEmpty() || report.changes.reorganized || report.changes.authorityToSeq != report.changes.authorityFromSeq || report.changes.namespaces.isNotEmpty()) {
                                 result.changed = true; progress = true
+                            }
+                            if (busyUntil != null) {
+                                // The engine's clock never goes back, so it can be ahead of this device's: never longer than was asked.
+                                val until = minOf(busyUntil.toLong(), nowMs + HomeLimits.longestWaitMs(refusal?.retryAfterSeconds))
+                                val issue = busyIssue ?: HomeIssue(home.id, HomeProblem.HomeUnavailable(maxOf(1L, (until - nowMs + 999) / 1000).toInt()))
+                                result.issues.add(issue)
+                                retry[home.id] = Retry(until, issue)
+                                abandon = true
+                                break@homeLoop
+                            }
+                            busyIssue?.let {
+                                // It is full for one writer's records without effect, or can't sign its head now, which waiting may not fix (a fork): the pass went on without it.
+                                result.issues.add(it)
+                                result.unavailable = true
                             }
                             if (authorityRefusal && delayed != null) {
                                 result.issues.add(delayed.issue)
@@ -2344,6 +2403,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (abandon && !result.unauthorized) result.unavailable = true
             if (abandon || problem != null) abortPass(engine, home.id)
         }
+        result.wait = homeWait(homes.filter { transportFor(it) != null }.map { it.id }, result.askedFailed)
         result
     }
 

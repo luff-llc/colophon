@@ -47,8 +47,8 @@ pub enum LawChange {
     /// `member.access`), by keys the law lets do that act alone.
     Admit(String),
     /// End members without a change of law (`member.remove`), by keys the law lets do that act
-    /// alone.
-    End,
+    /// alone, or that let all of these in. The members it ends.
+    End(Vec<String>),
     /// Record a named act, judged under the law in force when the home records it.
     Act(String),
     /// Record one act that several accounts take together, by account ID: the library and
@@ -115,7 +115,7 @@ impl LawChange {
             LawChange::ProposeRecovery(_) => "law.proposeRecovery",
             LawChange::Cancel => "law.cancel",
             LawChange::Admit(_) => "law.admit",
-            LawChange::End => "law.end",
+            LawChange::End(_) => "law.end",
             LawChange::Act(_) | LawChange::Together(_) => "law.act",
             LawChange::Leave { .. } => "law.leave",
             LawChange::Settle { .. } => "law.settle",
@@ -435,7 +435,7 @@ impl Account {
                 require(keys.is_empty(), "admitting a member adds no keys")?;
                 (&authority::act_statement(st, act)).into()
             }
-            LawChange::End => {
+            LawChange::End(_) => {
                 require(keys.is_empty(), "ending a member adds no keys")?;
                 (&authority::act_statement(st, authority::MEMBER_REMOVE)).into()
             }
@@ -888,19 +888,29 @@ impl Account {
         )
     }
 
-    /// End a member without a change of law, for keys the law lets do that alone: owners who
-    /// decide together each may. All this device holds of its writing is kept.
+    /// End a member without a change of law, for keys the law lets do that alone (owners who
+    /// decide together each may) or that let it in ([`Self::may_end_own`]). All this device holds
+    /// of its writing is kept. The keys of what it read stay as they are until one who may
+    /// renew them does.
     pub fn begin_end_member(&self, member: &str, signers: &[String]) -> Result<LawEvidence> {
+        let ended = self.d.auth.state().ended_with(member)?;
         require(
-            self.keys_may(authority::MEMBER_REMOVE, signers)?,
+            self.keys_may(authority::MEMBER_REMOVE, signers)? || self.d.auth.state().ends_own(signers, &ended, self.now_ms)?,
             "these keys may not end a member alone",
         )?;
-        let kept = self.kept_of(&self.d.auth.state().ended_with(member)?, 0)?;
+        let kept = self.kept_of(&ended, 0)?;
         let carried = authority::Carried { removed: kept.rows, ..Default::default() };
-        let evidence = self.law_evidence(LawChange::End, Vec::new(), signers, carried)?;
+        let evidence = self.law_evidence(LawChange::End(ended), Vec::new(), signers, carried)?;
         let mut evidence = evidence.with_copies(kept.copies);
         evidence.left_out = kept.left_out;
         Ok(evidence)
+    }
+
+    /// Whether these keys, which may not end just any member, may end this one because they let it in:
+    /// it came through a grant they still hold, only reads or calls services, and is named nowhere else.
+    pub fn may_end_own(&self, member: &str, signers: &[String]) -> Result<bool> {
+        let st = self.d.auth.state();
+        st.ends_own(signers, &st.ended_with(member)?, self.now_ms)
     }
 
     /// The law in force, before any act.
@@ -1313,7 +1323,7 @@ impl Account {
             LawChange::ProposeRecovery(law) => authority::Change::ProposeRecovery(law),
             LawChange::Cancel => authority::Change::Cancel,
             LawChange::Admit(_) => authority::Change::Admit,
-            LawChange::End => authority::Change::End,
+            LawChange::End(_) => authority::Change::End,
             LawChange::Act(_) | LawChange::Together(_) => authority::Change::Act,
             LawChange::Leave { .. } => authority::Change::Leave,
             LawChange::Settle { seq, digest } => authority::Change::Settle(*seq, digest),
@@ -1676,7 +1686,7 @@ fn law_asks(st: &State, evidence_for: &LawEvidence, need: u32) -> Asks {
     let mut asks = Asks { need, ..Asks::default() };
     asks.ends.extend(carried.removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)));
     match &evidence_for.change {
-        LawChange::End | LawChange::Leave { .. } => asks.takes = true,
+        LawChange::End(_) | LawChange::Leave { .. } => asks.takes = true,
         LawChange::Amend(law) | LawChange::Propose(law) => {
             asks.ends.extend(st.grants_dropped(law));
             asks.takes = evidence_for.keys.is_empty() && st.only_takes(law, carried);

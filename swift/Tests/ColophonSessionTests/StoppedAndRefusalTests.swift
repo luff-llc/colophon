@@ -187,13 +187,13 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
 /// request and are surfaced with their name as given, validated and bounded, never echoing the body; `Retry-After` is
 /// honoured; `503 {"result":"unavailable"}` is the home being unavailable; none of them is a verified state of the account.
 @MainActor struct HomeRefusalTests {
-    private func device(_ home: SimHome) -> Device {
+    private func device(_ home: SimHome, clock: @escaping @Sendable () -> Date = { Date() }) -> Device {
         let make: @Sendable (String) async throws -> Data = { account in
             home.setAccount(account)
             return try home.memberRequest(account: account, createdMs: Int64(Date().timeIntervalSince1970 * 1000) - 5000)
         }
         return Device(homes: [HomeConfiguration(endpoint: URL(string: home.base + "/")!, label: "Home", request: make, transport: home)],
-                      createWithoutHome: false)
+                      createWithoutHome: false, clock: clock)
     }
 
     @Test func theResultGrammarIsBoundedAndNothingElseIsRead() {
@@ -207,7 +207,14 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(refusal?.code == "refused:closed" && refusal?.retryAfterSeconds == 30)
         #expect(HomeRefusal(status: 410, headers: [], body: refusalBody("refused:<x>")) == nil, "an invalid result is not read")
         #expect(HomeRefusal(status: 200, headers: [], body: refusalBody("refused:closed")) == nil)
-        #expect(HomeRefusal(status: 429, headers: [Header(name: "retry-after", value: "Tue, 1 Dec")], body: Data())?.retryAfterSeconds == nil)
+        func waits(_ status: UInt32, _ value: String) -> Int? {
+            HomeRefusal(status: status, headers: [Header(name: "Retry-After", value: value)], body: Data())?.retryAfterSeconds
+        }
+        for (value, seconds) in [("0", 1), ("30", 30), ("3600", 3_600), ("172800", 3_600), ("999999999999999999999", 3_600)] {
+            #expect(waits(403, value) == seconds, "\(value)")
+        }
+        let date = "Sun, 27 Dec 2026 12:00:00 GMT"
+        #expect(waits(403, date) == nil && waits(429, date) == 5 && waits(503, date) == 5)
     }
 
     /// Each reserved name, and one no version defines, refuses one request (a write), shows its name, and leaves the
@@ -278,6 +285,116 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(home.requestLog.count == sent, "not contacted again before the time it asked for")
     }
 
+    /// A home that is full for one writer is not a busy home: the pass goes on, and the next one asks at once.
+    @Test func aHomeThatIsFullForOneWriterStillTakesTheRest() async throws {
+        final class Puts: @unchecked Sendable {
+            private let lock = NSLock()
+            private var refused: String?
+            private var others: Set<String> = []
+            var othersCount: Int { lock.withLock { others.count } }
+            /// Whether this is the first one it saw, which stays refused.
+            func refuses(_ url: String) -> Bool {
+                lock.withLock {
+                    if refused == nil { refused = url }
+                    if url != refused { others.insert(url) }
+                    return url == refused
+                }
+            }
+        }
+        let home = SimHome(), puts = Puts()
+        let device = device(home)
+        await device.session.create()
+        device.session.stopSync()
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        for name in ["refused", "after"] {
+            try await device.session.perform(try .saveLink(url: URL(string: "https://example.org/\(name)")!, title: name),
+                                             observed: device.session.observedRevision)
+        }
+        home.answer = { request in
+            guard request.method == .put, request.url.contains("/records/ops/"), puts.refuses(request.url) else { return nil }
+            return HttpAnswer(status: 429, headers: [Header(name: "Retry-After", value: "3600")], body: refusalBody("refused:overQuota"))
+        }
+        _ = await device.session.syncNow()
+        await device.session.drainSync()
+        #expect(puts.othersCount == 1)
+        #expect(device.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: "refused:overQuota", retryAfterSeconds: 3600)])
+        home.answer = nil
+        #expect(await device.session.syncNow(), "\(device.session.homeIssues)")
+        #expect(device.session.homeIssues.isEmpty)
+    }
+
+    /// The exchange after a busy answer waits for the time the home named, and asks nothing before it.
+    @Test func aBusyHomeNamesTheTimeOfTheNextExchange() async throws {
+        let home = SimHome(), clock = Clock()
+        let device = device(home, clock: { clock.now })
+        await device.session.create()
+        defer { device.session.stopSync() }
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        // The sync itself lasts longer than the wait, which counts from the answer.
+        home.answer = { _ in
+            clock.advance(by: 300)
+            return HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "120")], body: Data())
+        }
+        guard case let .after(first, _) = await device.session.syncPass() else { Issue.record("no next time"); return }
+        #expect(first > .seconds(100) && first <= .seconds(151), "\(first)")
+        let sent = home.requestLog.count
+        for _ in 0..<3 {
+            guard case let .after(delay, inBackground) = await device.session.syncPass() else { Issue.record("no next time"); return }
+            #expect(delay > .seconds(100) && delay <= .seconds(151) && !inBackground, "\(delay)")
+        }
+        #expect(home.requestLog.count == sent)
+        // The engine alone knows it now. A pass that may ask nothing is no sync.
+        await device.session.worker.forgetWaits()
+        #expect(await device.session.syncNow() == false)
+        #expect(home.requestLog.count == sent)
+        // A clock set back by a day doesn't make the wait a day longer.
+        clock.advance(by: -86_400)
+        #expect(await device.session.syncNow() == false)
+        #expect(home.requestLog.count == sent + 1)
+    }
+
+    /// One busy home does not slow the exchange with another: only a home that was asked and failed counts.
+    @Test func aHealthyHomeKeepsItsPaceBesideABusyOne() async throws {
+        let homes = [SimHome(base: "https://first.example"), SimHome(base: "https://second.example")]
+        let device = Device(homes: homes.map { home in
+            HomeConfiguration(endpoint: URL(string: home.base + "/")!, request: { account in
+                home.setAccount(account)
+                return try home.memberRequest(account: account, createdMs: Int64(Date().timeIntervalSince1970 * 1000) - 5000)
+            }, transport: home)
+        }, createWithoutHome: false, headQuorum: 1)
+        await device.session.create()
+        defer { device.session.stopSync() }
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        homes[0].answer = { _ in HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "3600")], body: Data()) }
+        _ = await device.session.syncPass()
+        // The session's own loop runs too, so the failures are compared and not counted.
+        let failures = device.session.syncFailures, asked = homes[0].requestLog.count
+        for _ in 0..<3 {
+            let before = homes[1].requestLog.count
+            guard case let .after(delay, _) = await device.session.syncPass() else { Issue.record("no next time"); return }
+            #expect(delay <= device.session.duties.pollInterval, "\(delay)")
+            #expect(homes[1].requestLog.count > before)
+        }
+        #expect(homes[0].requestLog.count == asked)
+        #expect(device.session.syncFailures == failures)
+    }
+
+    @Test func theWaitAfterAFailureKeepsTheBackoffABusyHomesTimeAndTheOtherHomesPoll() {
+        func wait(_ failures: Int, _ time: Duration?, everyHome: Bool = true, following: Duration? = nil, poll: Duration = .seconds(60)) -> Duration {
+            ColophonSession.retrySync(failures: failures, jitter: 1, wait: time.map { ($0, everyHome) }, following: following, poll: poll)
+        }
+        #expect(wait(1, nil) == .seconds(1))
+        #expect(wait(20, nil) == .seconds(60))
+        #expect(wait(1, .seconds(120)) == .seconds(120))
+        #expect(wait(1, .seconds(120), everyHome: false) == .seconds(60))
+        #expect(wait(1, .seconds(120), everyHome: false, following: .seconds(4)) == .seconds(4))
+        #expect(wait(6, .seconds(2)) == .seconds(32))
+        // However often the busy one failed, the other is asked at its poll.
+        #expect(wait(6, .seconds(2), everyHome: false, poll: .seconds(20)) == .seconds(20))
+        #expect(wait(20, .seconds(2), everyHome: false, poll: .seconds(20)) == .seconds(20))
+        #expect(wait(0, .seconds(2), everyHome: false) == .seconds(2))
+    }
+
     @Test(arguments: [403, 422] as [UInt32]) func authorityUploadHonoursRetryAfter(status: UInt32) async throws {
         let home = SimHome()
         let device = device(home)
@@ -318,8 +435,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
     @Test(arguments: [(507, "refused:historyQuota", .homeFull), (507, nil, .refused), (402, nil, .refused), (500, nil, .offline), (429, nil, .offline),
                       (403, nil, .notAccepted), (200, "not an answer", .notAccepted)] as [(UInt32, String?, NotSynced)])
     func aHomeThatTakesNothingDidNotSync(status: UInt32, result: String?, expected: NotSynced) async throws {
-        let home = SimHome()
-        let device = device(home)
+        let home = SimHome(), clock = Clock()
+        let device = device(home, clock: { clock.now })
         await device.session.create()
         device.session.stopSync()
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
@@ -340,6 +457,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         }
         #expect(shown == words, "\(shown)")
         home.answer = nil
+        // A 429 that names no time is waited out for five seconds, and a quarter more at most.
+        if status == 429 { clock.advance(by: 7) }
         #expect(await device.session.syncNow())
         #expect(try #require(device.session.lastSynced) > last)
         #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))

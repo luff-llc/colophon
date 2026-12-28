@@ -1200,6 +1200,65 @@ fn an_authenticated_read_verifies_the_history_once_and_keeps_its_refusal_order()
     }
 }
 
+/// A device told to wait ends its pass, so a home says it only where waiting helps: its own head is due, and with it the
+/// call can be judged. Whatever else it can't judge is refused, and the device goes on to the history, which says why.
+#[test]
+fn a_home_says_wait_only_while_its_own_head_is_due() {
+    let member_of = |f: &mut Fixture| {
+        let member = f.host.identity(31);
+        admit(f, &member, "Reader", "device", terms_for(&[(NS, "read")]), terms_for(&[(NS, "read")]));
+        member
+    };
+    let ask = |home: &Home, f: &Fixture, member: &str, n: u8, now: i64| {
+        let rest = format!("ops/{member}/{NS}/000000000001-{}.json", "a".repeat(32));
+        let path = format!("/records/{rest}");
+        let signed = call_as(&f.host, &f.account, "member", member, BASE_A, "colophon.home.read",
+                             home_call_args("GET", &path, &digest(b"")), now, [n; 32]);
+        let r = call(json!({"op": "access", "state": home.state, "now": now, "base": BASE_A, "method": "GET",
+                            "section": "records", "rest": rest, "path": path, "bodySha256": digest(b""), "call": b(&signed)}));
+        (r["status"].as_u64().unwrap_or(200), r["result"].as_str().unwrap_or("").to_string(), r["retryAfter"].as_u64())
+    };
+    let wait = (503, "unavailable".to_string(), Some(2));
+    let refused = (403, "unavailable".to_string(), None);
+    let holding = |f: &Fixture, keys: HomeKeys| {
+        let mut home = Home::new(keys, f.account.id().as_str());
+        let entries: Vec<Value> = entries_json(f).into_iter().map(|(_, e)| e).collect();
+        assert_eq!(home.authority(1, &entries, NOW)["appointed"], true);
+        home
+    };
+
+    let mut f = create_with(&[NS], "members", 1);
+    let member = member_of(&mut f);
+    let keys = HomeKeys::new(0x77);
+    appoint_homes(&mut f, &[(&keys, BASE_A)]);
+    let mut home = holding(&f, keys);
+    assert_eq!(ask(&home, &f, &member, 1, NOW), wait, "no head yet");
+    home.head(NOW).unwrap();
+    assert_eq!(ask(&home, &f, &member, 2, NOW).0, 200);
+    assert_eq!(ask(&home, &f, &member, 3, NOW + 30 * 24 * HOUR), wait, "as after an outage: its head is old");
+
+    // Another library's call.
+    let mut other = create_with(&[NS], "public", 1);
+    let stranger = member_of(&mut other);
+    assert_ne!(other.account.id(), f.account.id());
+    assert_eq!(ask(&home, &other, &stranger, 4, NOW + 30 * 24 * HOUR), refused, "another library");
+
+    // The caller holds more of the history than the home: what brings it here is the caller's own upload.
+    let late = f.host.identity(32);
+    admit(&mut f, &late, "Late", "device", terms_for(&[(NS, "read")]), terms_for(&[(NS, "read")]));
+    assert_eq!(ask(&home, &f, &member, 5, NOW + 30 * 24 * HOUR), refused, "history not held here");
+
+    // Two homes have to vouch, and the other one's head isn't here: this one's own changes nothing.
+    let mut f = create_with(&[NS], "members", 2);
+    let member = member_of(&mut f);
+    let (keys, peer) = (HomeKeys::new(0x77), HomeKeys::new(0x78));
+    appoint_homes(&mut f, &[(&keys, BASE_A), (&peer, "https://b.example/v1/libraries/home")]);
+    let mut home = holding(&f, keys);
+    assert_eq!(ask(&home, &f, &member, 6, NOW), refused, "a quorum its own head doesn't meet");
+    home.head(NOW).unwrap();
+    assert_eq!(ask(&home, &f, &member, 7, NOW), refused);
+}
+
 /// A home stores for a member what the library's law lets it write, which may be less than the
 /// terms it was let in under.
 #[test]

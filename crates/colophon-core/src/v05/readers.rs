@@ -31,12 +31,12 @@ use std::collections::{BTreeMap, BTreeSet};
 /// port ([`PORTS`]). 8 shows the listening queue of saved articles ([`QUEUES`]). 9 judges
 /// entries and records of a 1.0 library by rules that changed under entries that look the same: a new vault takes as many
 /// signers as the law asks, a keyring has up to 256 ways into the vault, and how far ahead a record's clock may be is measured
-/// from the signed records before it.
-pub const READS: u32 = 9;
+/// from the signed records before it. 10 lets a key that may only let members in end those it let in.
+pub const READS: u32 = 10;
 /// What the 1.0 format asks of every reader of a 1.0 library, whatever is in it (`reads` in
 /// `conformance/1.0/format.json`). Until that format is frozen it is raised with [`READS`] when a
 /// rule changes under entries that look the same. Once it is frozen it stays, while [`READS`] goes on.
-pub const V1_ASKS: u32 = 9;
+pub const V1_ASKS: u32 = 10;
 const _: () = assert!(READS >= V1_ASKS, "a build reads the format it writes");
 /// What a reader has to say to read an entry that names an https address with a port. An earlier build refuses such an
 /// address, stops at the entry, and mostly doesn't say so.

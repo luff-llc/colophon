@@ -54,6 +54,18 @@ object HomeLimits {
     const val FINAL_PASSES = 16
     /** The longest one exchange with one home may take. */
     const val EXCHANGE_TIME_MS = 180_000L
+    /**
+     * The longest a busy home that asked for [asked] seconds is left alone. The engine names the time within it: the seconds
+     * asked for (5 without any, an hour at most), and up to a quarter more, a minute at most.
+     */
+    fun longestWaitMs(asked: Int?): Long {
+        val seconds = minOf(asked ?: BUSY_DEFAULT_SECONDS, RETRY_AFTER_CAP_SECONDS)
+        return seconds * 1000L + minOf(seconds * 250L, 60_000L)
+    }
+    /** The longest any `Retry-After` is honoured, whichever answer carries it. The engine keeps to the same. */
+    const val RETRY_AFTER_CAP_SECONDS = 3_600
+    /** How long a busy home is left alone that names no whole seconds. */
+    const val BUSY_DEFAULT_SECONDS = 5
     /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
     const val OFFER_TIME_MS = 15_000L
     /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
@@ -217,7 +229,7 @@ sealed class HomeProblem {
  * The one thing a session reads from a home's error answer: its `result`, only when it is a result the spec's §1 grammar
  * allows (`ok`, `malformed`, `badSignature`, `newerFormat`, `unavailable`, or `refused:<reason>` with a reason of a
  * lower-case letter then letters and digits, at most 48 characters), from a JSON body of at most 64 KiB. Every other byte
- * of the body is dropped, never echoed. With it, `Retry-After` in whole seconds (1 to 86,400).
+ * of the body is dropped, never echoed. With it, `Retry-After` in whole seconds (from 1 to an hour).
  */
 data class HomeRefusal(val status: Int, val code: String?, val retryAfterSeconds: Int?) {
     /** `503` with `{"result":"unavailable"}`: the home is not available. */
@@ -229,7 +241,7 @@ data class HomeRefusal(val status: Int, val code: String?, val retryAfterSeconds
         fun of(status: Int, headers: List<Header>, body: ByteArray): HomeRefusal? {
             if (status < 400) return null
             val code = result(body)
-            val retry = headers.firstOrNull { it.name.equals("retry-after", ignoreCase = true) }?.let { seconds(it.value) }
+            val retry = headers.firstOrNull { it.name.equals("retry-after", ignoreCase = true) }?.let { seconds(it.value, status) }
             if (code == null && retry == null) return null
             return HomeRefusal(status, code, retry)
         }
@@ -245,10 +257,11 @@ data class HomeRefusal(val status: Int, val code: String?, val retryAfterSeconds
             val text = Json.obj(body.toString(Charsets.UTF_8))?.string("result") ?: return null
             return if (isValid(text)) text else null
         }
-        internal fun seconds(text: String): Int? {
+        /** One that isn't whole seconds (a date) counts on a busy answer (429 or 503) as five, and on any other as none. */
+        internal fun seconds(text: String, status: Int): Int? {
             val t = text.trim()
-            if (t.isEmpty() || t.length > 6 || !t.all { it in '0'..'9' }) return null
-            return t.toInt().takeIf { it in 1..86_400 }
+            if (t.isEmpty() || !t.all { it in '0'..'9' }) return HomeLimits.BUSY_DEFAULT_SECONDS.takeIf { status == 429 || status == 503 }
+            return (t.toIntOrNull() ?: HomeLimits.RETRY_AFTER_CAP_SECONDS).coerceIn(1, HomeLimits.RETRY_AFTER_CAP_SECONDS)
         }
     }
 }
