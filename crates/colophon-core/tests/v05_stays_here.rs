@@ -283,8 +283,9 @@ fn a_list_never_asks_for_what_an_old_key_left() {
 }
 
 /// However much an old key left, a device that was removed and let in again writes without waiting: a change is measured from
-/// records that have effect. Where one does wait, there was no home, and someone had written on top of the old key's:
-/// another member far above the rest, or this device while both its keys were let in. The notices tell of those.
+/// records that have effect. One does wait where it was written on top of the old key's: without a home, where another
+/// member had written far above the rest, or while both keys were let in and it wasn't sent before the old one was
+/// removed. The notices tell of those.
 #[test]
 fn a_device_let_in_again_waits_for_nothing_it_left() {
     for (both, planted) in [(false, false), (false, true), (true, false)] {
