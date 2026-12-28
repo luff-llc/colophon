@@ -1082,7 +1082,8 @@ public enum SuggestionAnswer: Sendable, Equatable {
     func removeDevice(_ shown: LibraryDevice) async
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal?
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result
-    func removeAccess(_ id: String) async
+    /// Ends an app's or agent's access. `shown` as for `removeDevice`.
+    func removeAccess(_ shown: LibraryAccess) async
     /// Gives a device, app or agent more: the parts it may read, suggest to or change (never less; remove it to give
     /// less), and its end (`nil`: none). Access that ended starts again with a new end. A library whose rules make
     /// changes wait proposes it, with a notice that says when.

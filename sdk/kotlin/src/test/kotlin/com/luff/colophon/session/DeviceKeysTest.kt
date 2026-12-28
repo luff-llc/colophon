@@ -188,7 +188,7 @@ class DeviceKeysTest {
             settle(second.open())
             eventually("Tawny follows the new passkey") { tawny.notes.read()?.passkey == new.id }
             assertTrue(second.ownKey()!!.changesKeys)
-            first.removeDevice(second.open().memberId!!)
+            first.removeDevice(first.page().devices.single { it.id == second.open().memberId })
             assertEquals(null, first.notice.value)
             assertTrue(first.open().libraryKeys.none { it.id == tawny.owner.id })
         } finally {

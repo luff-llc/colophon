@@ -14,6 +14,8 @@ final class TestPasskey: AsyncKeyProvider, @unchecked Sendable {
     private var assertions = 0
     var assertCount: Int { lock.withLock { assertions } }
     private(set) var prfRequests = 0
+    /// The person closes every prompt.
+    var closesPrompt = false
     init(rp: String = "id.example.com", credential: Data = Data([1, 2, 3])) { self.rp = rp; self.credential = credential }
     var form: SignForm { .webauthn }
     var supportsPRF: Bool { true }
@@ -23,6 +25,7 @@ final class TestPasskey: AsyncKeyProvider, @unchecked Sendable {
     }
     func assert(from origin: String, challenge: String, prfSalt: Data?) throws -> KeyAssertion {
         lock.withLock { assertions += 1; if prfSalt != nil { prfRequests += 1 } }
+        if closesPrompt { throw KeyProviderError.cancelled }
         let clientData = Data("{\"challenge\":\"\(challenge)\",\"origin\":\"\(origin)\",\"type\":\"webauthn.get\"}".utf8)
         var authData = Data(SHA256.hash(data: Data(rp.utf8)))
         authData.append(contentsOf: [0x05, 0, 0, 0, 0])
