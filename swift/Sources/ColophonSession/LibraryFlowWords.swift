@@ -386,6 +386,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "“\(name)” is being removed with other changes. Read them all in \(Page.waitingChanges), then finish them there."
         case .deviceMayHoldKey(let name):
             return "“\(name)” is removed. A key named “\(name)” is still in your library, and this device may hold it. If you don’t know that key, remove it in Keys: whoever holds it can change your library."
+        case .removedDeviceKeyStays(let device, let key, let isLastOwner):
+            return "“\(device)” is removed, but its key can still change your library. "
+                + (isLastOwner ? "Add another key first, then remove “\(key)” in Library > Keys." : "Open Library > Keys and remove “\(key)”.")
         case .changeWaiting(let until):
             guard let until, until > now else { return "This change takes effect after your library’s waiting period." }
             return "This change can take effect \(Self.when(until, now: now)), after your library’s waiting period."
@@ -691,6 +694,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         var parts: [String] = []
         let finish = key.isRemovedWithMore ? "being removed with other changes: finish them in \(Page.waitingChanges)" : "being removed: remove it again to finish"
         if key.isBeingRemoved { parts.append(key.removingAt.map { $0 <= now ? finish : "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
+        else if key.isOfRemovedDevice { parts.append("its device was removed") }
         if let made = key.made { parts.append("made \(Self.day(made, now: now))") }
         if let used = key.lastUsed { parts.append("used \(Self.day(used, now: now))") }
         return Self.sentenceCase(parts.joined(separator: " · "))
