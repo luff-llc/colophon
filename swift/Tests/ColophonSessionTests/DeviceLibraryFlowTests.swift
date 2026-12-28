@@ -3091,11 +3091,21 @@ import ColophonHosts
         #expect(await session.syncNow())
         // The phone the backup is of may still be in use, and sends its own changes.
         #expect(try await session.unsentChanges() == UnsentChanges(waiting: [old: 2]))
+        let words = LibraryFlowWords(appName: "Phone", collection: "list", items: "items", device: "iPhone")
+        await flow.checkUnsent()
+        let waits = try #require(flow.unsent)
+        #expect(waits.waiting.map(\.id) == [old] && waits.waiting.map(\.count) == [2] && waits.count == 0 && waits.hidden == 0, "\(waits)")
+        #expect(flow.devices.contains { $0.id == old && $0.name == waits.waiting.first?.name })
+        #expect(words.unsent(waits).lines == ["2 changes made here before this iPhone got a new key haven’t reached your library. They wait on “Test device” in Devices, which may still send them. If you no longer use that device, remove it here: this iPhone sends them first."])
         #expect(await owner.syncNow())
         try await owner.revoke(memberID: old, publish: true)
         #expect(await session.syncNow())
         let left = try await session.unsentChanges()
         #expect(left.changes.count == 2 && left.changes.allSatisfy { $0.refusal == nil }, "\(left)")
+        // Another device removed the old key: they aren't gone from view.
+        await flow.checkUnsent()
+        #expect(flow.unsent == LibraryUnsent(count: 2))
+        #expect(words.unsent(LibraryUnsent(count: 2)).lines.first?.contains("They are only on this iPhone. Choose what to add.") == true)
         await session.lock()
 
         // The next start finds the new key noted, and the old one still.
@@ -3108,10 +3118,39 @@ import ColophonHosts
         let rest = try await reopened.writeUnsent(left.changes)
         #expect(rest.changes.isEmpty, "\(rest)")
         #expect(await reopened.syncNow())
+        await again.checkUnsent()
+        #expect(again.unsent == nil, "\(String(describing: again.unsent))")
         #expect(home.holds(prefix: "ops/\(new)/reading.saved/").count == 2)
         #expect(home.holds(prefix: "ops/\(old)/reading.saved/").isEmpty, "no old signature leaves the device")
         await reopened.lock()
         await owner.lock()
+    }
+
+    /// The way the words offer: the restored phone becomes a key and removes its old one, and sends all that waited on it.
+    @Test func removingTheOldKeyOnTheRestoredDeviceSendsWhatWaited() async throws {
+        let (fixture, phone, ceremonies, home, owner, old) = try await phoneWithUnsentChanges()
+        await owner.lock()
+        var app = phone
+        app.keychain = fixture.keychain(MemoryKeychainItems())
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        // It is said without being asked for.
+        for _ in 0..<100 where flow.unsent == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(flow.unsent?.waiting.map(\.count) == [2], "\(String(describing: flow.unsent))")
+        #expect(home.holds(prefix: "ops/\(old)/reading.saved/").isEmpty)
+        let row = try #require(flow.devices.first { $0.id == old })
+        #expect(row.makesThisDeviceAKey)
+        await flow.removeDevice(row)
+        #expect(flow.notice?.kind == .becameKey, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(session.members.contains { $0.id == old && $0.revokedAt != nil })
+        #expect(home.holds(prefix: "ops/\(old)/reading.saved/").count == 2)
+        for _ in 0..<100 where flow.unsent != nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(flow.unsent == nil, "\(String(describing: flow.unsent))")
+        #expect(try await session.unsentChanges() == UnsentChanges())
+        await session.lock()
     }
 
     /// The note names a key that was never this device's. What the device holds of that key is at most shown, and only

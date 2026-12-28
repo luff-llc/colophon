@@ -45,6 +45,7 @@ import Observation
     public private(set) var letInProblem: LetInProblem?
     public internal(set) var canSignInWithPasskey = true
     public internal(set) var unsentItemsIfLeft: Int?
+    public var unsent: LibraryUnsent?
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]
     public private(set) var access: [LibraryAccess]

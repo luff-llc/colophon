@@ -195,6 +195,8 @@ extension DeviceLibraryFlow {
         keyWatch?.cancel()
         entryDates = [:]
         entryDatesHead = nil
+        unsent = nil
+        unsentUnread = false
         guard let watched = session else { keyWatch = nil; return }
         keyWatch = Task { [weak self] in
             _ = await self?.thisDeviceKeyID()
@@ -202,12 +204,18 @@ extension DeviceLibraryFlow {
                 guard let self, let session = self.session, session === watched else { return }
                 // A locked library answers nothing: its watch ends, and the next open starts a new one.
                 guard session.phase != .locked else { return }
+                let seen = session.revision
                 await self.refreshDates(session)
                 await self.adoptDeviceKey(session)
                 await self.keepEverydayUse(session)
                 self.reloadPendingKey()
+                await self.refreshUnsent(session)
+                // A sync may bring what is left without any change to the devices or keys.
+                let watchesRecords = self.unsent != nil || self.unsentUnread
+                if watchesRecords, session.revision != seen { continue }
                 await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
                     withObservationTracking {
+                        if watchesRecords { _ = session.revision; _ = session.phase }
                         _ = session.libraryKeys
                         _ = session.members
                         _ = session.notices

@@ -845,6 +845,33 @@ public enum SuggestionAnswer: Sendable, Equatable {
     case notAnswered(LibraryNotice?)
 }
 
+/// What an earlier key of this device wrote and the library never got (`LibraryFlow.unsent`).
+public struct LibraryUnsent: Sendable, Equatable {
+    /// An earlier key of this device that the library still lets in: its row in Devices, by ID, and how many changes wait
+    /// on it. Whoever has the key may still send them, so they can't be written again. Removing that device here
+    /// (`removeDevice`) sends them first.
+    public struct Waiting: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let count: Int
+        public init(id: String, name: String, count: Int) { self.id = id; self.name = name; self.count = count }
+    }
+    public var waiting: [Waiting]
+    /// How many changes of keys that were removed the person can pick from (`ColophonSession.unsentChanges`).
+    public var count: Int
+    /// How many more of those this device can't show now.
+    public var hidden: Int
+    public init(waiting: [Waiting] = [], count: Int = 0, hidden: Int = 0) {
+        self.waiting = waiting; self.count = count; self.hidden = hidden
+    }
+    /// Nil when nothing is left.
+    init?(_ changes: UnsentChanges, name: (String) -> String) {
+        self.init(waiting: changes.waiting.filter { $0.value > 0 }.sorted { $0.key < $1.key }.map { Waiting(id: $0.key, name: name($0.key), count: $0.value) },
+                  count: changes.changes.count, hidden: changes.unreadable.values.reduce(0, +))
+        if waiting.isEmpty, count == 0, hidden == 0 { return nil }
+    }
+}
+
 /// The flow an app holds for the life of its process. Implemented in `ColophonSession`
 /// (`DeviceLibraryFlow`); app screens take `any LibraryFlow`.
 /// Actions return when the state has settled. The app can preview, close or undo a bring-in separately.
@@ -879,6 +906,9 @@ public enum SuggestionAnswer: Sendable, Equatable {
     var canAskAnotherDevice: Bool { get }
     /// Items that have never reached a home, when the flow can establish the count.
     var unsentItemsIfLeft: Int? { get }
+    /// What this device wrote with a key it no longer has, as after a restore from a backup, and that never reached the
+    /// library. Show it (`LibraryFlowWords.unsent`) until it is nil: nothing else says it. Nil when there is nothing.
+    var unsent: LibraryUnsent? { get }
 
     var keys: [LibraryKey] { get }
     var devices: [LibraryDevice] { get }

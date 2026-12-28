@@ -293,6 +293,27 @@ public struct LibraryFlowWords: Sendable, Equatable {
         guard let unsent else { return ("Set aside \(items) that may not have been sent?", message) }
         return ("Set aside \(count(unsent))?", message)
     }
+    /// What an earlier key of this device left unsent. `lines`: what to do about each part. Offer Remove Device on the row
+    /// of each `waiting` device, and the list to pick from when `count` isn't 0.
+    public func unsent(_ unsent: LibraryUnsent) -> (title: String, lines: [String]) {
+        func changes(_ n: Int) -> String { n == 1 ? "1 change" : "\(n) changes" }
+        var lines = unsent.waiting.map { waiting in
+            let one = waiting.count == 1
+            let name = waiting.name.isEmpty ? "the device it was before" : "“\(waiting.name)”"
+            return "\(changes(waiting.count)) made here before \(thisDevice) got a new key \(one ? "hasn’t" : "haven’t") reached your library. "
+                + "\(one ? "It waits" : "They wait") on \(name) in Devices, which may still send \(one ? "it" : "them"). "
+                + "If you no longer use that device, remove it here: \(thisDevice) sends \(one ? "it" : "them") first."
+        }
+        if unsent.count > 0 {
+            let one = unsent.count == 1
+            lines.append("\(changes(unsent.count)) made here before \(thisDevice) got a new key never reached your library, and the earlier key was removed. "
+                + "\(one ? "It is" : "They are") only on \(thisDevice). Choose what to add.")
+        }
+        if unsent.hidden > 0 {
+            lines.append("\(changes(unsent.hidden)) from before can’t be shown here now.")
+        }
+        return ("Not in your library yet", lines)
+    }
     public var signInConfirmation: (title: String, message: String, button: String) { signInConfirmation(unsent: nil) }
     /// Signing in opens the other library in place of the one on this device; nothing is merged.
     public func signInConfirmation(unsent: Int?) -> (title: String, message: String, button: String) {

@@ -138,6 +138,9 @@ import os
     /// Why the last everyday-use attempt wrote nothing, for tests and the developer's console.
     @ObservationIgnored var everydayUseWhyNot: String?
     public internal(set) var leavingBehind: LibraryLeavingBehind?
+    public internal(set) var unsent: LibraryUnsent?
+    /// The last look at it failed, so the next change of any kind brings another.
+    @ObservationIgnored var unsentUnread = false
     /// The last request `allow` saved.
     @ObservationIgnored var allowedReview: UUID?
     /// The change `leavingBehind` asks about, to run again when the person goes ahead.
