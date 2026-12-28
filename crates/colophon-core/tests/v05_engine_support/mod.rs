@@ -530,6 +530,8 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Inner {
+    /// Files that are there and can't be read now.
+    unreadable: BTreeSet<String>,
     files: BTreeMap<String, Vec<u8>>,
     versions: BTreeMap<String, u64>,
     versioned: bool,
@@ -563,6 +565,11 @@ impl MemSource {
     pub fn remove(&self, path: &str) {
         self.inner.lock().unwrap().files.remove(path);
     }
+    /// Whether the file at `path` can be read.
+    pub fn readable(&self, path: &str, readable: bool) {
+        let unreadable = &mut self.inner.lock().unwrap().unreadable;
+        if readable { unreadable.remove(path); } else { unreadable.insert(path.to_string()); }
+    }
     pub fn listing(&self) -> Vec<String> {
         self.inner.lock().unwrap().files.keys().cloned().collect()
     }
@@ -594,9 +601,16 @@ impl MemSource {
     }
 }
 impl RecordSource for MemSource {
+    fn read_unlisted(&self, path: &str) -> colophon_core::Result<Option<Vec<u8>>> {
+        let there = self.get(path).is_some();
+        there.then(|| self.read(path)).transpose()
+    }
     fn read(&self, path: &str) -> colophon_core::Result<Vec<u8>> {
         let mut i = self.inner.lock().unwrap();
         i.reads += 1;
+        if i.unreadable.contains(path) {
+            return Err(colophon_core::Error(format!("not now: {path}")));
+        }
         i.files
             .get(path)
             .cloned()
