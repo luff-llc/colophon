@@ -69,7 +69,7 @@ Null: `words.letInProblem(flow.letInProblem.value)`. The watch interval must be 
 - New `LibraryFlowNotice` branches: `BecameKey`, `KeyFromDeviceNotYet`, `WaitsForKeyChange`, `ReplacementUnfinished`.
 
 ## Removing a device removes its key (devices.remove-with-key)
-- Before Remove Device show `words.confirmRemoveDevice(device)`: it says when a key goes with it. Then `flow.removeDevice(id)`. The same before `flow.removeAccess(id)`, with `words.confirmEndAccess(access)`: either may say that this phone becomes a key of the library, for good (`makesThisDeviceAKey`).
+- Before Remove Device show `words.confirmRemoveDevice(device)`: it says when a key goes with it. Then `flow.removeDevice(device)` with the very row shown. The same before `flow.removeAccess(access)`, with `words.confirmEndAccess(access)`: either may say that this phone becomes a key of the library, for good (`makesThisDeviceAKey`).
 - New `LibraryFlowNotice` branch `BecameKeyAnd`: this phone became a key, and there is more to say, for example that the other one still has access. `words.notice` says all of it.
 - On the Library page, over the lists: for each of `facts.removedDeviceKeys` show `words.removedDeviceKey(key)` with a button that opens Keys, until the list is empty. It comes from the library's state, so it is there after a relaunch too.
 - A device whose key is known only by its name, or as the first key of a library made before that one named its device, has `mayHoldKey` (`mayHoldKeyName` is its name in Keys): `words.device` and `words.confirmRemoveDevice` say so. After its removal the notice `RemovedDeviceMayHoldKey` (a new branch) and the page line send the person to Keys; the key stays.

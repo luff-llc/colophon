@@ -1,5 +1,6 @@
 import ColophonKit
 import ColophonKeys
+import ColophonKitStorage
 import Foundation
 import os
 #if canImport(UIKit)
@@ -197,7 +198,10 @@ extension DeviceLibraryFlow {
         entryDatesHead = nil
         unsent = nil
         unsentUnread = false
+        changesWait = false
+        cutShort = nil
         guard let watched = session else { keyWatch = nil; return }
+        cutShort = EndingAccess.read(endingAccessFile, library: watched.libraryID)
         keyWatch = Task { [weak self] in
             _ = await self?.thisDeviceKeyID()
             while !Task.isCancelled {
@@ -215,12 +219,18 @@ extension DeviceLibraryFlow {
                 let watchesRecords = session.worker.configuration.earlierMembers?.isEmpty != true
                     && (self.unsent != nil || self.unsentUnread || session.lastSynced == nil)
                 if watchesRecords, session.revision != seen || session.lastSynced != synced { continue }
+                self.tellCutShort(session)
+                let tells = self.cutShort != nil
+                // A new delay alone changes neither the keys nor the members.
+                let followsSync = tells || self.changesWait || self.becomesKeyToEndAccess(in: session)
                 await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
                     withObservationTracking {
                         if watchesRecords { _ = session.revision; _ = session.phase; _ = session.lastSynced }
                         _ = session.libraryKeys
                         _ = session.members
                         _ = session.notices
+                        if followsSync { _ = session.lastSynced }
+                        if tells { _ = self.isWorking; _ = self.state }
                     } onChange: { resume.resume() }
                 }
             }
@@ -229,9 +239,10 @@ extension DeviceLibraryFlow {
 
     private func refreshDates(_ session: ColophonSession) async {
         guard let head = try? await session.acceptedAuthorityHead().sequence, head != entryDatesHead else { return }
-        let dates = await Self.entryDates(of: session)
+        let dates = await Self.entryDates(of: session), waits = await session.changeDelay() > 0
         guard self.session === session else { return }
         entryDatesHead = head
+        if changesWait != waits { changesWait = waits }
         entryDates = dates
     }
 
@@ -249,10 +260,11 @@ extension DeviceLibraryFlow {
 
     /// Whether ending someone's access makes this device a key of the library first: the person is told so before they say
     /// yes (`LibraryDevice.makesThisDeviceAKey`, `LibraryAccess.makesThisDeviceAKey`). Ending access first takes in what
-    /// every home holds, and a home takes a passkey's signature only for reading the history.
+    /// every home holds, and a home takes a passkey's signature only for reading the history. Not where the library's changes
+    /// wait: there a passkey can't finish one, and nothing is started.
     private func becomesKeyToEndAccess(in session: ColophonSession) -> Bool {
         let passkeys = [signingPasskeyID, ownerPasskeyID].compactMap { $0 }
-        guard session.hasConfiguredHomes, session.libraryKeys.contains(where: {
+        guard !changesWait, session.hasConfiguredHomes, session.libraryKeys.contains(where: {
             passkeys.contains($0.id) && $0.form == .webauthn && $0.roles.contains(.control) && !$0.provisional && !$0.suspended
         }) else { return false }
         return ![deviceOwnerID, deviceKeyID].compactMap { $0 }.contains { own in
@@ -267,18 +279,62 @@ extension DeviceLibraryFlow {
     /// Whether a step made this device a key of the library, however the step went on and as often as it runs.
     @MainActor final class OwnKeyStep { var became = false }
 
+    /// Whose access is being ended in `library` while this device's own key becomes a key of it: kept on the device from
+    /// before the prompt, so that an app stopped in that step says at its next start what it did.
+    struct EndingAccess: Codable, Equatable {
+        var library: String
+        var member: String
+        var name: String
+
+        func write(to file: URL) throws { try AtomicFile.write(JSONEncoder().encode(self), to: file) }
+        /// What `file` says of `library`. One about another library, or that can't be read, says nothing and goes.
+        static func read(_ file: URL, library: String?) -> EndingAccess? {
+            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+            if let bytes = try? AtomicFile.read(file, maximumBytes: 1 << 16),
+               let kept = try? JSONDecoder().decode(EndingAccess.self, from: bytes), kept.library == library { return kept }
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+    }
+
+    /// Says what a step did that ended with the app: this device is a key of the library, and whether the other one is
+    /// still in. When a whole sync shows no such key, there is nothing to say. Not while something else runs, which
+    /// clears the notice as it starts.
+    private func tellCutShort(_ session: ColophonSession) {
+        guard let step = cutShort, !isWorking, case .open = state else { return }
+        if [deviceOwnerID, deviceKeyID].compactMap({ $0 }).contains(where: { ColophonDevice.hasControl($0, in: session) }) {
+            let other: LibraryNotice? = notice?.kind == .becameKey ? nil : notice
+            let still = session.members.contains { $0.id == step.member && $0.revokedAt == nil }
+            notice = other == nil && !still ? LibraryNotice(kind: .becameKey)
+                : LibraryNotice(kind: .becameKeyAnd(other?.kind ?? .couldNotFinish, stillIn: still ? step.name : nil), cause: other?.cause)
+        } else if session.lastSynced == nil { return }
+        forgetEndingAccess()
+    }
+    func forgetEndingAccess() {
+        cutShort = nil
+        try? FileManager.default.removeItem(at: endingAccessFile)
+    }
+    /// Why a sync the person waited for wasn't whole.
+    private func whyNotWhole(_ session: ColophonSession) -> LibraryNotice {
+        switch Self.syncStatus(of: session) {
+        case .refused(let refusal, _): LibraryNotice(kind: .homeRefusedChanges(refusal))
+        case .offline: LibraryNotice(kind: .couldNotFinish, cause: .homeUnreachable)
+        default: LibraryNotice(kind: .couldNotFinish)
+        }
+    }
+
     /// Whether this device can end someone's access now. Where the passkey signs, this device's own key takes over, and
     /// becomes a key of the library for it if it isn't one, with the passkey's yes: only when the person was `told`, and
     /// once every home answered, so that nobody is asked for a change that can't go on. When that can't be done now, the
-    /// notice says why.
-    private func canEndAccess(_ session: ColophonSession, told: Bool, step: OwnKeyStep) async throws -> Bool {
+    /// notice says why. `id` and `name`: whose access ends.
+    private func canEndAccess(_ session: ColophonSession, of id: String, name: String, told: Bool, step: OwnKeyStep) async throws -> Bool {
         guard session.hasConfiguredHomes, let signer = await session.worker.signingKeyID(),
               session.libraryKeys.contains(where: { $0.id == signer && $0.form == .webauthn }) else { return true }
         let owner = app.keychain.ownerKeys
         let own = try await KeyCustody.keyID(of: owner)
         if !ColophonDevice.hasControl(own, in: session) {
             guard await session.sync() == .synced else {
-                notice = LibraryNotice(kind: .couldNotFinish, cause: .homeUnreachable)
+                notice = whyNotWhole(session)
                 return false
             }
             if let waiting = session.notices.waiting.first(where: { $0.addsKeys.contains { $0.id == own } }) {
@@ -290,6 +346,7 @@ extension DeviceLibraryFlow {
             guard !isHeldBack(own, in: session) else { throw SessionError.ownerRequired }
             // Where changes wait, a passkey can't finish one.
             let delay = await session.changeDelay()
+            changesWait = delay > 0
             guard delay == 0 else {
                 notice = LibraryNotice(kind: .changeNeedsProposal(until: settings.now().addingTimeInterval(delay)))
                 return false
@@ -302,6 +359,7 @@ extension DeviceLibraryFlow {
             let label = session.libraryKeys.first { $0.id == own }?.label
                 ?? session.members.first { $0.id == session.memberID }?.label ?? app.deviceLabel
             deviceKeyID = own
+            try EndingAccess(library: session.libraryID ?? "", member: id, name: name).write(to: endingAccessFile)
             defer { step.became = ColophonDevice.hasControl(own, in: session) }
             guard try await session.appointHomes([], adding: (owner, label, Self.ownerRoles), heldBy: session.memberID) == .done,
                   ColophonDevice.hasControl(own, in: session) else {
@@ -322,6 +380,9 @@ extension DeviceLibraryFlow {
     private func endAccess(_ id: String, _ body: @escaping @MainActor (ColophonSession, OwnKeyStep) async throws -> Void) async {
         let step = OwnKeyStep()
         await manage { [self] session in
+            cutShort = nil
+            // What became of this device's key is said by the end of this, or nothing did.
+            defer { forgetEndingAccess() }
             do { try await body(session, step) } catch {
                 guard step.became else { throw error }
                 if case SessionError.leavesBehind = error {
@@ -706,7 +767,7 @@ extension DeviceLibraryFlow {
         await endAccess(shown.id) { [self] session, step in
             func row() -> LibraryDevice? { devices.first { $0.id == shown.id && !$0.isThisDevice } }
             guard row() != nil else { throw SessionError.invalidCommand }
-            guard try await canEndAccess(session, told: shown.makesThisDeviceAKey, step: step) else { return }
+            guard try await canEndAccess(session, of: shown.id, name: shown.name, told: shown.makesThisDeviceAKey, step: step) else { return }
             // Another device removed it meanwhile.
             guard let device = row() else { return }
             // The person said yes to what becomes of its key too.
@@ -841,12 +902,12 @@ extension DeviceLibraryFlow {
         }
     }
 
-    public func removeAccess(_ id: String) async {
-        let told = access.first { $0.id == id }?.makesThisDeviceAKey ?? false
-        await endAccess(id) { [self] session, step in
-            guard access.contains(where: { $0.id == id }) else { throw SessionError.invalidCommand }
-            guard try await canEndAccess(session, told: told, step: step), access.contains(where: { $0.id == id }) else { return }
-            try await session.revoke(memberID: id, publish: true)
+    public func removeAccess(_ shown: LibraryAccess) async {
+        await endAccess(shown.id) { [self] session, step in
+            guard access.contains(where: { $0.id == shown.id }) else { throw SessionError.invalidCommand }
+            guard try await canEndAccess(session, of: shown.id, name: shown.name, told: shown.makesThisDeviceAKey, step: step),
+                  access.contains(where: { $0.id == shown.id }) else { return }
+            try await session.revoke(memberID: shown.id, publish: true)
         }
     }
 

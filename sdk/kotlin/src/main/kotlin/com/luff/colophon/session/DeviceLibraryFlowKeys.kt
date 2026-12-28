@@ -156,11 +156,12 @@ private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
 /**
  * Whether ending someone's access makes this app's own key a key of the library first: the person is told so before they
  * say yes ([LibraryDevice.makesThisDeviceAKey], [LibraryAccess.makesThisDeviceAKey]). Ending access first takes in what every
- * home holds, and a home takes a passkey's signature only for reading the history.
+ * home holds, and a home takes a passkey's signature only for reading the history. Not where the library's changes wait: there a
+ * passkey can't finish one, and nothing is started.
  */
 internal fun DeviceLibraryFlow.becomesKeyToEndAccess(st: SessionState): Boolean {
     val own = deviceOwnerId ?: return false
-    return st.homes.isNotEmpty() && !st.opensAlone(own) && holdsPasskey(st) && !heldBack(st, own) &&
+    return !changesWait && st.homes.isNotEmpty() && !st.opensAlone(own) && holdsPasskey(st) && !heldBack(st, own) &&
         st.notices.waiting.none { change -> change.addsKeys.any { it.id == own } }
 }
 
@@ -171,22 +172,59 @@ private fun heldBack(st: SessionState, own: String): Boolean =
 /** Whether a step made this app's own key a key of the library, however the step went on and as often as it runs. */
 internal class OwnKeyStep { var became = false }
 
+/** Whose access is being ended in library [account] while this app's own key becomes a key of it: kept on the device from before the prompt. */
+internal class EndingAccess(val account: String, val member: String, val name: String) {
+    fun write(file: File) = AtomicFile.write(file, Json.write(mapOf("account" to account, "member" to member, "name" to name)).toByteArray())
+    companion object {
+        /** What [file] says of library [account]. One about another library, or that can't be read, says nothing and goes. */
+        fun read(file: File, account: String?): EndingAccess? {
+            if (!file.isFile) return null
+            val o = runCatching { Json.obj(file.readText()) }.getOrNull()
+            val kept = o?.let { EndingAccess(it.string("account") ?: return@let null, it.string("member") ?: return@let null, it.string("name") ?: return@let null) }
+            return kept?.takeIf { it.account == account } ?: null.also { file.delete() }
+        }
+    }
+}
+
+/**
+ * Says what a step did that ended with the app ([DeviceLibraryFlow.cutShort]): this app's own key is a key of the library, and
+ * whether the other one is still in. When a whole sync shows no such key, there is nothing to say.
+ */
+internal fun DeviceLibraryFlow.tellCutShort(session: ColophonSession) {
+    val step = cutShort ?: return
+    val st = session.state.value
+    if (st.opensAlone(deviceOwnerId)) {
+        val other = notice.value.takeIf { it != LibraryFlowNotice.BecameKey }
+        val still = st.members.any { it.id == step.member && it.revokedAt == null }
+        say(if (other == null && !still) LibraryFlowNotice.BecameKey
+            else LibraryFlowNotice.BecameKeyAnd(other ?: LibraryFlowNotice.CouldNotFinish, step.name.takeIf { still }))
+    } else if (st.lastSyncedMs == null) return
+    cutShort = null
+    endingAccessFile.delete()
+}
+
 /**
  * Whether this app can end someone's access now. Where the passkey signs, this app's own key takes over, and becomes a key of
  * the library for it if it isn't one ([becomesKeyToEndAccess]), with the passkey's yes: only once every home answered, so that
- * nobody is asked for a change that can't go on. When that can't be done now, the notice says why.
+ * nobody is asked for a change that can't go on, and only when the person was [told]. When that can't be done now, the notice
+ * says why. [ending]: kept on the device until the step is over.
  */
-internal suspend fun DeviceLibraryFlow.canEndAccess(session: ColophonSession, step: OwnKeyStep): Boolean {
+internal suspend fun DeviceLibraryFlow.canEndAccess(session: ColophonSession, ending: EndingAccess, told: Boolean, step: OwnKeyStep): Boolean {
     val own = deviceOwnerId ?: return true
     if (session.homes.isEmpty() || signingKeyId == own) return true
     if (!session.state.value.opensAlone(own)) {
         if (!holdsPasskey(session.state.value)) return true
-        if (!session.syncWhole()) { say(LibraryFlowNotice.HomeNotAnswering); return false }
+        if (!session.syncWhole()) { say(whyNotWhole(session.state.value)); return false }
         session.state.value.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }?.let {
             say(LibraryFlowNotice.WaitsForKeyChange(it.knownEnd(settings.now())))
             return false
         }
         if (!session.state.value.opensAlone(own)) {
+            val waits = delayEnd(session)
+            changesWait = waits != null
+            if (waits != null) { say(LibraryFlowNotice.ChangeNeedsProposal(waits)); return false }
+            if (!told && !heldBack(session.state.value, own)) throw SessionError.StaleRevision()
+            ending.write(endingAccessFile)
             ownKeyAsked = true
             try { addOwnKey(session) } finally { step.became = session.state.value.opensAlone(own) }
             if (!step.became) return false
@@ -197,6 +235,14 @@ internal suspend fun DeviceLibraryFlow.canEndAccess(session: ColophonSession, st
     ownKeySigns = true
     chooseSigner(session)
     return true
+}
+
+/** Why a sync the person waited for wasn't whole. */
+private fun whyNotWhole(st: SessionState): LibraryFlowNotice = when (val status = st.syncStatus) {
+    is LibrarySyncStatus.Refused -> LibraryFlowNotice.HomeRefusedChanges(status.refusal)
+    is LibrarySyncStatus.HomeBusy -> LibraryFlowNotice.HomeBusy
+    is LibrarySyncStatus.NotAccepted, is LibrarySyncStatus.UpdateNeeded, is LibrarySyncStatus.Unfinished -> LibraryFlowNotice.CouldNotFinish
+    else -> LibraryFlowNotice.HomeNotAnswering
 }
 
 /** A key prompt that failed or was closed ends the step, not the open library: read its state again. */

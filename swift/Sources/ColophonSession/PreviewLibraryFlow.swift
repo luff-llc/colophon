@@ -387,9 +387,9 @@ import Observation
             if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name)) }
         }
     }
-    public func removeAccess(_ id: String) async {
+    public func removeAccess(_ shown: LibraryAccess) async {
         calls.append("removeAccess")
-        await work { access.removeAll { $0.id == id } }
+        await work { access.removeAll { $0.id == shown.id } }
     }
 
     public func addHome(address: String, setupCode: String?) async {

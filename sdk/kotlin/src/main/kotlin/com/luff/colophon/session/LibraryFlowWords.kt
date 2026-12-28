@@ -303,6 +303,13 @@ class LibraryFlowWords(
         else -> "Not syncing"
     }
 
+    private fun refusalLine(refusal: LibraryRefusal) = when (refusal) {
+        LibraryRefusal.HOME_FULL -> "Your home is full, so new changes stay on $thisDevice only. Remove some $items or add a bigger home."
+        LibraryRefusal.NOT_PAID_FOR -> "Your library’s home isn’t paid for $items from $appName, so they stay on $thisDevice. Add access in $appName > Settings > Library."
+        LibraryRefusal.ACCESS_ENDED -> "Your home’s access ended, so your library can be read there but not changed. Renew it to sync again; changes stay on $thisDevice until then."
+        LibraryRefusal.OTHER -> "Your home didn’t accept $thisDevice’s latest changes. They stay on $thisDevice."
+    }
+
     /** Under the Library page's header, and over the content when something is wrong: when it last synced and what to do. Null: nothing to say. */
     fun syncLine(status: LibrarySyncStatus, nowMs: Long = System.currentTimeMillis()): String? {
         fun since(ms: Long?) = ms?.let { "Not synced since ${if (day(it, nowMs) == "today") soon(it, nowMs).removePrefix("at ") else moment(it)}. " } ?: ""
@@ -313,12 +320,7 @@ class LibraryFlowWords(
             is LibrarySyncStatus.Unfinished -> since(status.lastSyncedMs) + "The last sync didn’t finish, so some changes may not have reached your home or $thisDevice yet. $appName tries again by itself."
             is LibrarySyncStatus.Offline -> since(status.lastSyncedMs) + "Changes stay on $thisDevice until your home answers; $appName tries again by itself."
             is LibrarySyncStatus.HomeBusy -> since(status.lastSyncedMs) + "Your home can’t take changes right now. They stay on $thisDevice; $appName tries again by itself."
-            is LibrarySyncStatus.Refused -> since(status.lastSyncedMs) + when (status.refusal) {
-                LibraryRefusal.HOME_FULL -> "Your home is full, so new changes stay on $thisDevice only. Remove some $items or add a bigger home."
-                LibraryRefusal.NOT_PAID_FOR -> "Your library’s home isn’t paid for $items from $appName, so they stay on $thisDevice. Add access in $appName > Settings > Library."
-                LibraryRefusal.ACCESS_ENDED -> "Your home’s access ended, so your library can be read there but not changed. Renew it to sync again; changes stay on $thisDevice until then."
-                LibraryRefusal.OTHER -> "Your home didn’t accept $thisDevice’s latest changes. They stay on $thisDevice."
-            }
+            is LibrarySyncStatus.Refused -> since(status.lastSyncedMs) + refusalLine(status.refusal)
             is LibrarySyncStatus.NotAccepted -> since(status.lastSyncedMs) + "Your home stopped accepting changes from $thisDevice. They stay here. Open Settings > Library to check your keys and homes."
             is LibrarySyncStatus.UpdateNeeded -> since(status.lastSyncedMs) + "This version of $appName can’t read your library’s latest changes. Yours stay on $thisDevice until you update $appName."
         }
@@ -334,6 +336,7 @@ class LibraryFlowWords(
         LibraryFlowNotice.LeaveOneLibraryFirst -> "$appName has two libraries on $thisDevice. Leave one of them, and then ask to be let back in to the other."
         LibraryFlowNotice.NotLetInYet -> "Not let in yet. Allow the request on a device that has your library."
         LibraryFlowNotice.HomeNotAnswering -> "Your library’s home isn’t answering. Your library is safe on $thisDevice. Try again in a moment."
+        is LibraryFlowNotice.HomeRefusedChanges -> refusalLine(kind.refusal) + " Nothing was changed."
         LibraryFlowNotice.HomeBusy -> "Your library’s home is busy. Try again in a moment."
         LibraryFlowNotice.NotSyncing -> "Done on $thisDevice. It reaches your other devices once your library’s home answers; $appName keeps trying."
         is LibraryFlowNotice.KeyWaiting -> if ((kind.untilMs ?: Long.MAX_VALUE) <= nowMs) "“${kind.name}” can become a key now. Open Library > Keys and choose ${Page.finishKey}."
