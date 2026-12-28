@@ -205,14 +205,17 @@ impl colophon_core::engine::RecordSource for Source {
             colophon_core::Error(e.detail_text())
         })
     }
-    fn read_unlisted(&self, path: &str) -> colophon_core::Result<Vec<u8>> {
+    fn read_unlisted(&self, path: &str) -> colophon_core::Result<Option<Vec<u8>>> {
         let _in = InHost::enter(&self.busy);
-        self.host.read(path.to_string()).map_err(|e| {
-            if e.is_storage_suspended() {
+        match self.host.read(path.to_string()) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.is_storage_suspended() => {
                 self.note(&e);
+                Err(colophon_core::Error(e.detail_text()))
             }
-            colophon_core::Error(e.detail_text())
-        })
+            // A host doesn't say whether it isn't there or can't be read.
+            Err(_) => Ok(None),
+        }
     }
     fn read_many(&self, paths: &[String]) -> Vec<colophon_core::Result<Vec<u8>>> {
         self.answers(paths).unwrap_or_else(|e| {
