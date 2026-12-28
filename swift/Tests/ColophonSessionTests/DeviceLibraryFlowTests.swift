@@ -3394,6 +3394,45 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// Two apps of a restored phone, each with its records and no note of the key they are of. The first one takes the phone's new
+    /// key; the second finds that key there, and still doesn't take the records for its own.
+    @Test func theSecondAppOfARestoredPhoneCantNameTheOldKeyEither() async throws {
+        let (fixture, phone, ceremonies, home, owner, old) = try await phoneWithUnsentChanges()
+        try FileManager.default.removeItem(at: phone.privateContainer.appendingPathComponent("own-keys"))
+        await owner.lock()
+        let items = MemoryKeychainItems()
+        let second = fixture.app("Second", folder: true, items: items, transport: home)
+        let from = try phone.records.resolve(), to = try second.records.resolve()
+        try to.write(try from.listing().map { MediumWrite(path: $0.path, bytes: try from.read($0.path)) })
+        #expect(try to.listing(prefix: "ops/\(old)/").count == from.listing(prefix: "ops/\(old)/").count)
+
+        var first = phone
+        first.keychain = second.keychain
+        #expect(try first.knowsEarlierMembers(), "nothing was found yet")
+        #expect(try second.knowsEarlierMembers(), "nothing was found yet")
+        let flow = fixture.flow(first, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(!session.worker.configuration.knowsEarlierMembers)
+        #expect(await session.syncNow())
+        await session.lock()
+
+        #expect(try !second.knowsEarlierMembers())
+        let other = fixture.flow(second, named: "Second", ceremonies: ceremonies)
+        await other.start()
+        let opened = try #require(other.session, "\(other.state) \(String(describing: other.lastFailure))")
+        #expect(!opened.worker.configuration.knowsEarlierMembers)
+        // It has noted the new key by now, and the mark stays.
+        #expect(try !second.knowsEarlierMembers())
+        #expect(try second.earlierMembers().isEmpty)
+        await opened.lock()
+
+        // An app that holds no records has none of the old key.
+        let third = fixture.app("Third", folder: true, items: items, transport: home)
+        #expect(try third.knowsEarlierMembers())
+    }
+
     /// Where the library's changes wait, the restored phone can't remove its old key by itself, and doesn't offer it.
     @Test func whereChangesWaitTheRestoredPhoneOffersNoRemoval() async throws {
         let (fixture, phone, ceremonies, _, owner, old) = try await phoneWithUnsentChanges()

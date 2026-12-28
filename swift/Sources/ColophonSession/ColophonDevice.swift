@@ -34,7 +34,7 @@ public struct DeviceApp: Sendable {
         configuration.scheduler = scheduler
         configuration.appName = appName
         configuration.earlierMembers = try? earlierMembers()
-        configuration.knowsEarlierMembers = (try? OwnKeys(in: privateContainer).namesAll()) ?? false
+        configuration.knowsEarlierMembers = (try? knowsEarlierMembers()) ?? false
         return configuration
     }
 
@@ -44,10 +44,28 @@ public struct DeviceApp: Sendable {
         return try replaced + OwnKeys(in: privateContainer).earlier().filter { !replaced.contains($0) }
     }
 
+    /// Whether those are all of them, as far as this app knows.
+    func knowsEarlierMembers() throws -> Bool { try OwnKeys(in: privateContainer).namesAll() && !hasUnnotedRecords() }
+
+    /// This app holds records, never noted a key, and an app of this device found records that it had no key for: these may be
+    /// of the key that is gone too, however many apps opened the library with the new one since.
+    private func hasUnnotedRecords() throws -> Bool {
+        guard try OwnKeys(in: privateContainer).isEmpty(), try keychain.hasFoundWithoutKey() else { return false }
+        return try !records.resolve().listing(prefix: "authority/").isEmpty
+    }
+
+    /// Found records are of a key nobody noted, unless this app's own note names one. Every app of this device hears it, as
+    /// the first one to go on makes a new key for all of them.
+    func noteUnknownKey() throws {
+        if try !keychain.hasMemberKey() { try keychain.noteFoundWithoutKey() }
+        try OwnKeys(in: privateContainer).noteUnknown()
+    }
+
     /// Notes the key this device has now. An app that can't says no less than before, and does it at its next start.
     func noteOwnKey() async {
         do {
             guard try keychain.hasMemberKey() else { return }
+            if try hasUnnotedRecords() { try OwnKeys(in: privateContainer).noteUnknown() }
             try OwnKeys(in: privateContainer).note(try await KeyCustody.keyID(of: keychain.keys))
         } catch {
             Logger(subsystem: "works.luff.colophon", category: "device").error("this device's key could not be noted")
@@ -78,6 +96,9 @@ struct OwnKeys {
 
     /// Whether every key this device had is named here, as far as it knows.
     func namesAll() throws -> Bool { try !lines().contains(Self.unknown) }
+
+    /// Whether nothing is noted, neither a key nor that one is unknown.
+    func isEmpty() throws -> Bool { try read().isEmpty && namesAll() }
 
     /// There are records here that this device has no key for, as when a backup came back that has no such note. What their
     /// key left unsent then stays here, whoever's it is. Nothing to say where a key is noted: that is the one.
@@ -332,7 +353,7 @@ public struct DeviceRequest: Sendable {
         }
 
         // A new key over records that are here already: whose they were isn't known.
-        if hasAuthority, try !app.keychain.hasMemberKey() { try OwnKeys(in: app.privateContainer).noteUnknown() }
+        if hasAuthority, try !app.keychain.hasMemberKey() { try app.noteUnknownKey() }
         let owner = app.keychain.ownerKeys
         let ownerID = try await KeyCustody.keyID(of: owner)
         let member = try await KeyCustody.keyID(of: app.keychain.keys)

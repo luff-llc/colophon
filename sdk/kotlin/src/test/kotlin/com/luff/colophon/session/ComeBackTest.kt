@@ -765,7 +765,7 @@ class ComeBackTest {
         asker.keys.replace(); asker.device.notes.clear()
         File(asker.dir, "session").deleteRecursively()
         File(asker.dir, "session").mkdirs()
-        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":["$lost"]}""")
+        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":[],"current":"$lost"}""")
         asker.online = true
         asker.restart(); asker.flow.signInWithPasskey(address)
         val session = asker.open()
@@ -805,6 +805,46 @@ class ComeBackTest {
         val before = there()
         removesAnother()
         assertEquals(before, there())
+    }
+
+    /** The app loses its key while its files stay, in the order a person can bring it about: the lost one is named all the same. */
+    @Test(timeout = 300_000)
+    fun aKeyThatIsLostWhileTheFilesStayIsNamed() = inWorld {
+        fun file() = Json.obj(File(asker.dir, "session/library-earlier-keys.json").readText())!!
+        val lost = asker.keys.id
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        assertEquals(lost to listOf<Any?>(), file()["current"] to file()["members"])
+        asker.online = false
+        note(asker.open(), "one")
+        asker.open().shutdown()
+        asker.keys.replace(); asker.device.notes.clear()
+        library.revoke(lost); settled(library)
+        asker.online = true
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.signInWithPasskey(address)
+        val session = asker.open()
+        assertEquals(asker.keys.id to listOf<Any?>(lost), file()["current"] to file()["members"])
+        assertTrue(file()["unknown"] != true && session.worker.configuration.knowsEarlierMembers)
+        settled(session); settled(library)
+        assertEquals(1, session.unsentChanges().changes.size)
+    }
+
+    /** A note made before it said which key the app has: found records are of a key nobody noted, though the note is there. */
+    @Test(timeout = 300_000)
+    fun anOlderNoteDoesNotNameTheKeyThatWasLost() = inWorld {
+        val lost = asker.keys.id
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.open().shutdown()
+        val before = "0".repeat(32)
+        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":["$before"]}""")
+        asker.keys.replace(); asker.device.notes.clear()
+        library.revoke(lost); settled(library)
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.signInWithPasskey(address)
+        val made = asker.open().worker.configuration
+        assertEquals(false to listOf<String>(before), made.knowsEarlierMembers to made.earlierMembers)
     }
 
     /** Another library's passkey doesn't let the app in: it goes on asking. */

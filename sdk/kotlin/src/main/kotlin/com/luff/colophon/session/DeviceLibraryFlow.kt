@@ -775,9 +775,11 @@ class DeviceLibraryFlow(
                 opened(session)
             }
             // Records of the library this app asks for are the ones it kept when it left: it goes on waiting.
-            DeviceMachine.State.FoundRecords -> _state.value = app.notes.read()?.let { askedFor(it.account) }
-                ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull())
-                    .also { runCatching { ColophonDevice.noteUnknownKey(app) } }
+            DeviceMachine.State.FoundRecords -> {
+                runCatching { ColophonDevice.noteUnknownKey(app) }
+                _state.value = app.notes.read()?.let { askedFor(it.account) }
+                    ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull())
+            }
             is DeviceMachine.State.OtherLibrary -> {
                 if (app.notes.read()?.account != state.kept) _state.value = LibraryFlowState.Unavailable
                 else journeys.arrive(LibraryPair(state.earlier, state.kept))

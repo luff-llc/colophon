@@ -249,6 +249,7 @@ object ColophonDevice {
      */
     internal suspend fun openOwn(app: DeviceApp, owner: AsyncKeyProvider): OwnOpening {
         settleRemoval(app)
+        noteOwnKey(app)
         val known = app.notes.read() ?: throw SessionError.DestinationChanged()
         if (known.asked?.mustCompare == true) return OwnOpening.NotLetIn(letIn = isLetIn(app, known, known.asked))
         val siblings = answers(app).siblings
@@ -327,6 +328,7 @@ object ColophonDevice {
      */
     suspend fun letIn(app: DeviceApp, passkey: PasskeyAuthenticator, owner: (OwnerPasskey) -> AsyncKeyProvider): ColophonSession {
         settleRemoval(app)
+        noteOwnKey(app)
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
         // A library a home named: the person compares the check first, whatever keys that library says are its own.
         if (note.asked?.mustCompare == true) throw SessionError.DestinationChanged()
@@ -382,6 +384,7 @@ object ColophonDevice {
                                 additionalControllers: List<AdditionalController> = listOf(), expires: LibraryExpirySpec?,
                                 evenIfAppsSilent: Boolean = false): ColophonSession {
         settleRemoval(app)
+        noteOwnKey(app)
         if (app.notes.read() != null) throw SessionError.DestinationChanged()
         val finishing = hasAuthority(app.medium)
         if (finishing) {
@@ -458,7 +461,7 @@ object ColophonDevice {
         }
         note?.let { app.deviceSecrets.remove(it.account) }
         // The records that stay are of keys this app knows: the one it keeps, and those noted.
-        if (!earlierKeysFile(app).isFile) noteEarlierMembers(app, listOf(), unknown = false)
+        if (keyNote(app).current == null && app.own.memberKeyId() !in earlierMembers(app).orEmpty()) noteOwnKey(app)
         app.notes.clear()
     }
 
@@ -487,22 +490,40 @@ object ColophonDevice {
     /** One at a time, however many [DeviceApp]s this process has over the same files. */
     private val settling = Mutex()
 
-    /** The keys this app had before the one it has now, oldest first: what they wrote is this app's own. Null when the note can't be read. */
-    private fun earlierKeysFile(app: DeviceApp) = File(app.own.privateDirectory, "library-earlier-keys.json")
-    internal fun earlierMembers(app: DeviceApp): List<String>? {
-        val file = earlierKeysFile(app).takeIf { it.isFile } ?: return listOf()
-        return (runCatching { Json.obj(file.readText()) }.getOrNull()?.get("members") as? List<*>)?.filterIsInstance<String>()
+    /**
+     * What this app knows of its keys: [members], those it had before the one it has now, oldest first, whose records are this
+     * app's own; null when that can't be read. [current]: the one it had when it last looked. [unknown]: there was one that
+     * nobody noted.
+     */
+    private class KeyNote(val members: List<String>?, val unknown: Boolean, val current: String?)
+    private fun keyNoteFile(app: DeviceApp) = File(app.own.privateDirectory, "library-earlier-keys.json")
+    private fun keyNote(app: DeviceApp): KeyNote {
+        val file = keyNoteFile(app).takeIf { it.isFile } ?: return KeyNote(listOf(), unknown = false, current = null)
+        val o = runCatching { Json.obj(file.readText()) }.getOrNull()
+        return KeyNote((o?.get("members") as? List<*>)?.filterIsInstance<String>(), unknown = o == null || o["unknown"] == true, current = o?.string("current"))
     }
+    private fun noteKeys(app: DeviceApp, members: List<String>, unknown: Boolean, current: String?) = AtomicFile.write(keyNoteFile(app),
+        Json.write(mapOf("members" to members) + (if (unknown) mapOf("unknown" to true) else mapOf()) + (current?.let { mapOf("current" to it) } ?: mapOf())).toByteArray())
+
+    internal fun earlierMembers(app: DeviceApp): List<String>? = keyNote(app).members
     /** Whether that note names them all: not where records were found here that no note says the key of. */
-    internal fun knowsEarlierMembers(app: DeviceApp): Boolean {
-        val file = earlierKeysFile(app).takeIf { it.isFile } ?: return true
-        return runCatching { Json.obj(file.readText()) }.getOrNull()?.let { it["unknown"] != true } ?: false
-    }
-    private fun noteEarlierMembers(app: DeviceApp, members: List<String>, unknown: Boolean) = AtomicFile.write(earlierKeysFile(app),
-        Json.write(mapOf("members" to members) + if (unknown) mapOf("unknown" to true) else mapOf()).toByteArray())
-    /** There are records here that this app has no note of. What their key left unsent then stays here, whoever's it is. */
+    internal fun knowsEarlierMembers(app: DeviceApp): Boolean = !keyNote(app).unknown
+    /**
+     * There are records here that this app can't open. Where no note says which key it had, what theirs left unsent stays here,
+     * whoever's it is. Where one does, that is the key they are of ([noteOwnKey]).
+     */
     internal fun noteUnknownKey(app: DeviceApp) {
-        if (!earlierKeysFile(app).isFile) noteEarlierMembers(app, listOf(), unknown = true)
+        val note = keyNote(app)
+        if (note.current == null && !note.unknown) noteKeys(app, note.members.orEmpty(), unknown = true, current = null)
+    }
+    /**
+     * Notes the key this app has now, before a session goes by the note. One noted before is an earlier one, however it went:
+     * a device can lose its key while its files stay.
+     */
+    private suspend fun noteOwnKey(app: DeviceApp) {
+        val key = app.own.memberKeyId(); val note = keyNote(app)
+        val members = note.members ?: return
+        if (note.current != key) noteKeys(app, (members - listOfNotNull(note.current).toSet() + listOfNotNull(note.current)) - key, note.unknown, key)
     }
 
     /** The library [account] removed this app's key: the app owes itself a new one, and [asks] that library again when given. */
@@ -526,12 +547,13 @@ object ColophonDevice {
                 OwedKey(member, note?.account, null).takeIf { note == null || member in earlierMembers(app).orEmpty() }
             } ?: return owedFile(app).gone()
             if (member == owed.member) {
-                noteEarlierMembers(app, earlierMembers(app).orEmpty() - owed.member + owed.member, unknown = !knowsEarlierMembers(app))
+                noteKeys(app, earlierMembers(app).orEmpty() - owed.member + owed.member, unknown = !knowsEarlierMembers(app), current = null)
                 // A home keeps no push address of a removed device.
                 if (app.notes.read()?.account == owed.account) leaveLibrary(app, endsPushes = false)
                 for (kept in listOf(PASSKEY_FILE, UNSURE_PASSKEY_FILE, WAITING_KEY_FILE, ENDING_ACCESS_FILE)) File(app.privateDirectory, kept).gone()
                 app.replaceMemberKey()
             }
+            noteOwnKey(app)
             if (owed.account != null && owed.home != null) {
                 val target = LibraryAddress(owed.account, owed.home)
                 val note = app.notes.read()
@@ -593,6 +615,7 @@ object ColophonDevice {
 
     private suspend fun ask(app: DeviceApp, address: LibraryAddress, comparesCheck: Boolean): ByteArray {
         // An app that left this library, or was removed from it, still holds its records: they stay, and it asks beside them.
+        noteOwnKey(app)
         val here = hasAuthority(app.medium)
         if (app.notes.read() != null || here && DeviceAuthority.localLibrary(app.medium, app.now()) != address.libraryId)
             throw SessionError.DestinationChanged()

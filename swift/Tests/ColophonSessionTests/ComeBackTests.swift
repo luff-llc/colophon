@@ -473,7 +473,8 @@ import Testing
         #expect(try note.namesAll())
         try note.noteUnknown()
         for id in [first, second] { try note.note(id) }
-        #expect(try !note.namesAll() && note.earlier() == [first])
+        #expect(try !note.namesAll())
+        #expect(try note.earlier() == [first])
         // Where a key is noted, that is the one they are of.
         try FileManager.default.removeItem(at: file)
         try note.note(first)
