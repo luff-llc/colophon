@@ -676,6 +676,39 @@ class ComeBackTest {
         assertEquals(UnsentChanges(), library.unsentChanges())
     }
 
+    /** The app signs a change with a key of the library: what it never sent stays here all the same, for its person to pick. */
+    @Test(timeout = 300_000)
+    fun aChangeWithTheLibrarysKeySendsNothingThatWasNeverSent() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        for (id in listOf("one", "two")) note(asker.open(), id)
+        assertFalse(asker.open().syncNow())
+        asker.flow.askToBeLetInAgain()
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        settled(asker.open())
+        val listed = asker.open().unsentChanges()
+        assertEquals(2, listed.changes.size, "$listed")
+        val key = SoftwareKeys()
+        library.appointHomes(listOf(), AdditionalController(key, "Second key"))
+        settled(library)
+        settled(asker.open())
+        asker.open().worker.useLibraryOwner(key)
+        fun there() = owner.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") }
+        val before = there()
+        asker.open().appointHomes(listOf(), AdditionalController(SoftwareKeys(), "Third key"))
+        settled(asker.open())
+        settled(library)
+        assertTrue(library.libraryKeys.any { it.label == "Third key" })
+        assertEquals(before, there())
+        assertEquals(listed, asker.open().unsentChanges())
+        asker.open().writeUnsent(listed.changes)
+        settled(asker.open())
+        assertTrue(asker.open().unsentChanges().changes.isEmpty())
+    }
+
     private suspend fun say(session: ColophonSession, id: String, text: String) =
         session.perform(DomainCommand("notes", "note.put", Json.write(mapOf("id" to id, "text" to text))), session.observedRevision)
 

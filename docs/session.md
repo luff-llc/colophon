@@ -432,6 +432,9 @@ follows the library, and gives an app these (the same names in Swift and Kotlin,
 JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its action):
 
 * `setApp(app, version)`: call it once after the engine opens, so the home can name this app to the library's other devices.
+* `keepUnsentOf(earlier)`: call it once after the engine opens, with the member IDs this device had before, or an empty list. An engine
+  opened as a key of the library hands in every record a home lacks, but not what those keys left unsent: the person picks from it
+  (`beginUnsent`). Without the call it sends no such record of anyone who is out.
 * `leftBehindJson(action)`: whom an action would leave behind. Ask it before finishing anything a person started, and show the
   names. One whose `follows` is true (`stillFollows` in Swift and Kotlin) gets everything else and only won't show what this change
   writes: say that, and never that it stops. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with

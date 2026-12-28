@@ -197,6 +197,28 @@ impl World {
     fn sent_by(&self, member: &str) -> usize {
         self.s.sim.files.keys().filter(|p| p.starts_with(&format!("ops/{member}/"))).count()
     }
+
+    /// A record of the phone's at the home, so far above all the home has that only what the old key left puts it within the
+    /// bound on clocks. Its path, and the highest clock of the rest.
+    fn rests_on_the_old_key(&mut self) -> (String, u64) {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let read = |path: &String| OperationHeader::parse(&self.old_src.get(path).unwrap()).unwrap().0;
+        let in_work = |p: &&String| p.starts_with("ops/") && p.contains("/work/");
+        let clock = |p: &String| p.split('/').nth(3).unwrap()[..12].parse::<u64>().unwrap();
+        let top = self.s.sim.files.keys().filter(in_work).map(clock).max().unwrap();
+        let seq = self.old_src.listing().iter().filter(in_work).map(read).find(|h| h.id == self.sent).unwrap().authority;
+        let (id, far) = ("f".repeat(32), top + 1_025);
+        let body = canonical(&json!({
+            "protocol": "colophon/operation/5", "account": self.s.f.account.id().as_str(), "namespace": "work", "author": self.phone_id,
+            "epoch": 1, "id": id, "clock": far, "authority": seq, "created": format_date(NOW + 4_600), "level": "write",
+            "previous": null, "nonce": STANDARD.encode([0; 12]), "ciphertext": STANDARD.encode([0; 16]),
+        })).unwrap();
+        let signed = json!({"body": STANDARD.encode(&body), "signature": STANDARD.encode(self.host.ids[&self.phone_id].sign(&body))});
+        let path = format!("ops/{}/work/{far:012}-{id}.json", self.phone_id);
+        self.s.sim.files.insert(path.clone(), canonical(&signed).unwrap());
+        self.s.sim.log.push(path.clone());
+        (path, top)
+    }
 }
 
 fn names(ids: &BTreeMap<&'static str, String>, found: &UnsentChanges) -> Vec<&'static str> {
@@ -392,6 +414,63 @@ fn what_got_to_a_home_is_not_listed_as_unsent() {
     }
 }
 
+/// The device signs changes with a key of the library too, on the files it has, and that session hands in all it holds. It
+/// sends nothing that an earlier key left, nor of anyone's who is out before the host said which keys those were.
+#[test]
+fn a_library_key_on_the_device_sends_nothing_unasked() {
+    for noted in [None, Some(true), Some(false)] {
+        let mut w = world();
+        let (path, _) = w.rests_on_the_old_key();
+        let (before, old, home) = (w.sent_by(&w.old), w.old.clone(), w.s.home.clone());
+        let (mut e, src, apart, files) = w.laptop(true);
+        let (earlier, again) = ([old.clone()], BTreeMap::new());
+        let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
+        let listed = e.unsent_changes(of, &files).unwrap();
+        assert_eq!((listed.changes.len(), w.sent_by(&old)), (12, before));
+
+        let d = w.s.f.d.clone();
+        let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW + 6_000);
+        match noted {
+            None => {}
+            Some(true) => owner.keep_unsent_of([old.clone()]),
+            Some(false) => owner.keep_unsent_of([]),
+        }
+        for step in 0..2 {
+            let at = NOW + 6_000 + step * 1_000;
+            owner.advance(at).unwrap();
+            let faults = sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, at);
+            assert!(faults.is_empty(), "{noted:?} {faults:?}");
+            if step == 0 {
+                let removal = owner.account().begin_end_member(&w.phone_id, std::slice::from_ref(&d)).unwrap();
+                engine_finish(&mut owner, &w.host, &src, removal);
+            }
+        }
+        if noted == Some(false) {
+            // Someone else's, as far as this device knows: a library that lived in a folder reaches its home whole.
+            assert_eq!(w.sent_by(&old), before + 13);
+            continue;
+        }
+        assert_eq!(w.sent_by(&old), before, "{noted:?}");
+        // Their clocks count there as ever: what rests on them isn't out of bounds when a change of law lists what stays.
+        // (This one has no payload.)
+        assert_eq!(owner.record_verdict(&path).unwrap(), "refused:invalidPayload");
+
+        // They can still be picked, and then go.
+        e.advance(NOW + 8_000).unwrap();
+        e.refresh(src.listing()).unwrap();
+        w.sync(&mut e, &src, NOW + 8_000);
+        let left = e.unsent_changes(of, &files).unwrap();
+        assert_eq!((left.changes.len(), &left.unsettled), (12, &listed.unsettled), "{noted:?}");
+        let log = left.changes.iter().find(|c| c.id == w.ids["log"]).unwrap();
+        let picked = BTreeMap::from([(log.id.clone(), None)]);
+        let write = e.begin_unsent(of, &picked, w.host.fresh()).unwrap().next.unwrap();
+        engine_finish(&mut e, &w.host, &src, write);
+        w.sync(&mut e, &src, NOW + 9_000);
+        assert_eq!(shown(&e, &w.new), [json!({"text": "a line"})]);
+        assert!(w.sent_by(&w.new) > 0);
+    }
+}
+
 /// A record that was changed in the folder, or lies at a path that isn't its own, is not this device's word.
 #[test]
 fn a_record_that_was_tampered_with_is_not_listed() {
@@ -429,24 +508,9 @@ fn a_record_that_was_tampered_with_is_not_listed() {
 /// next is measured from what they have too, and nothing of the old key goes out.
 #[test]
 fn what_an_old_key_never_sent_moves_no_clock() {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
     let mut w = world();
-    let read = |path: &String| OperationHeader::parse(&w.old_src.get(path).unwrap()).unwrap().0;
-    let in_work = |p: &&String| p.starts_with("ops/") && p.contains("/work/");
+    let (path, top) = w.rests_on_the_old_key();
     let clock = |p: &String| p.split('/').nth(3).unwrap()[..12].parse::<u64>().unwrap();
-    let top = w.s.sim.files.keys().filter(in_work).map(clock).max().unwrap();
-    let seq = w.old_src.listing().iter().filter(in_work).map(read).find(|h| h.id == w.sent).unwrap().authority;
-    let (id, far) = ("f".repeat(32), top + 1_025);
-    let body = canonical(&json!({
-        "protocol": "colophon/operation/5", "account": w.s.f.account.id().as_str(), "namespace": "work", "author": w.phone_id,
-        "epoch": 1, "id": id, "clock": far, "authority": seq, "created": format_date(NOW + 4_600), "level": "write",
-        "previous": null, "nonce": STANDARD.encode([0; 12]), "ciphertext": STANDARD.encode([0; 16]),
-    })).unwrap();
-    let signed = json!({"body": STANDARD.encode(&body), "signature": STANDARD.encode(w.host.ids[&w.phone_id].sign(&body))});
-    let path = format!("ops/{}/work/{far:012}-{id}.json", w.phone_id);
-    w.s.sim.files.insert(path.clone(), canonical(&signed).unwrap());
-    w.s.sim.log.push(path.clone());
-
     let (before, old) = (w.sent_by(&w.old), w.old.clone());
     let (mut e, src, apart, files) = w.laptop(true);
     let (earlier, again) = ([old.clone()], BTreeMap::new());
