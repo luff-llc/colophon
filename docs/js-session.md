@@ -320,6 +320,15 @@ answers (§13.6), is the issue `homeUnavailable`: the sync state is offline with
 (`HomeWords`), the loop backs off, and the device is not stopped. The retry signal of a refusal body is deferred (§16 of
 the design), so `Retry-After` is the only signal honoured.
 
+**A home that is full for one writer.** `429 refused:overQuota` to a record is no busy home. The home takes no more today of
+what that writer writes without effect, and the pass goes on with the rest. The exchange that hears it shows the issue
+`remoteCallRefused` with that code and is no sync. Later ones leave out that writer's records without effect until the
+home's time is over (at most a day, forgotten at a restart) and count as a sync: such a record would change nothing for
+anyone. So an app need not warn anyone. If it shows the issue, say that the home takes some old changes later, not that it
+can't be reached. In the shared sync status this one exchange reads as `homeUnavailable`, and the next one ends that.
+`sendOnly` ends its list there. No list goes to that home, whatever it holds, before the time is over or an hour has passed,
+though the home's time for that writer can be a day. Ordinary exchanges go on.
+
 **Waiting for approval.** 0.5 keeps `refused:revoked` for a call by a member no grant names (`refused:notGranted` is
 reserved). A device that asked to join and holds no grant for itself (its standing is unknown) shows a home's or its own
 check's `refused:revoked` as the issue `waitingForApproval`, not as revoked; its phase is `waitingForApproval`. A device

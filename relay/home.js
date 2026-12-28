@@ -1542,7 +1542,7 @@ export class HomeSlot {
   async putRecord(req, res, recordPath, body, digest, by) {
     const { HttpError, send } = this.deps;
     const conditional = req.headers['if-none-match'];
-    // A file whose name is taken is compared, not judged again: it stays or it conflicts.
+    // A file whose name is taken is compared, not judged again: it stays or it conflicts, also while the library is stopped here.
     if (conditional === '*' && this.slot.current.has(recordPath)) {
       const status = await this.slot.putImmutable(recordPath, body, digest);
       res.writeHead(status, { etag: `"${digest}"`, 'content-length': 0 });

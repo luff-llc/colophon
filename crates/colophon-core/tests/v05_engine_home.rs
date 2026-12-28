@@ -738,6 +738,33 @@ impl Wire for Flaky<'_> {
     }
 }
 
+/// `refused:overQuota` holds back one writer's records only. To a part of the history it is a busy home, since nothing
+/// would note a wait for that.
+#[test]
+fn only_a_writers_record_is_held_back_by_a_full_writer() {
+    struct Full<'a>(&'a mut SimHome, &'static str, usize);
+    impl Wire for Full<'_> {
+        fn call(&mut self, host: &Host, r: &Request, now_ms: i64) -> Response {
+            if r.method != Method::Put || !r.url.contains(self.1) {
+                return self.0.call(host, r, now_ms);
+            }
+            self.2 += 1;
+            let headers = vec![("Retry-After".into(), "60".into())];
+            Response { status: 429, headers, body: canonical(&json!({"result": "refused:overQuota"})).unwrap() }
+        }
+    }
+    for (at, busy) in [("/records/ops/", false), ("/records/history/", true)] {
+        let mut w = world();
+        let home = w.s.home.clone();
+        engine_write(&mut w.phone, &mut w.host, &w.phone_src, LISTEN, "queue", json!({"episodes": ["e2"]}));
+        engine_live(&mut w.phone, &mut w.host, &w.phone_src, json!({"id": "e1", "show": "show", "seconds": 200.0}));
+        let mut wire = Full(&mut w.s.sim, at, 0);
+        let faults = sync_pass(&mut w.phone, &w.phone_src, &home, &mut wire, &w.host, NOW + 2_000);
+        assert!(wire.2 > 0 && !faults.is_empty(), "{at}: {faults:?}");
+        assert_eq!(w.phone.exchange_retry_at(&home).is_some(), busy, "{at}: {faults:?}");
+    }
+}
+
 /// A home names no entry when it refuses one as too late, and it keeps those before it. So the device takes back only
 /// what the home's next signed head proves it lacks, and nothing while it gives no head.
 #[test]

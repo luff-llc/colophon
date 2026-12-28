@@ -82,6 +82,11 @@ test('one exchange sends the records it is given and says what became of each', 
     expect(sent.length).toEqual(2);
     expect(states(await session.sendOnly([b, c]))).toEqual({ [b]: 'waiting', [c]: 'waiting' });
     expect(sent.length).toEqual(2);
+    // That holds back the lists alone. An ordinary exchange asks the home, and goes on past each refusal.
+    sent = [];
+    await session.syncNow();
+    expect([b, c].every(id => sent.some(s => s.includes(id)))).toBe(true);
+    sent = sent.slice(0, 2);
     await Bun.sleep(1_100);
 
     // The home took it and its answer is lost: that is not called sent or refused, and the next call finds out.

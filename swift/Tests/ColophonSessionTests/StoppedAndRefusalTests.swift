@@ -285,6 +285,44 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(home.requestLog.count == sent, "not contacted again before the time it asked for")
     }
 
+    /// A home that is full for one writer is not a busy home: the pass goes on, and the next one asks at once.
+    @Test func aHomeThatIsFullForOneWriterStillTakesTheRest() async throws {
+        final class Puts: @unchecked Sendable {
+            private let lock = NSLock()
+            private var refused: String?
+            private var others: Set<String> = []
+            var othersCount: Int { lock.withLock { others.count } }
+            /// Whether this is the first one it saw, which stays refused.
+            func refuses(_ url: String) -> Bool {
+                lock.withLock {
+                    if refused == nil { refused = url }
+                    if url != refused { others.insert(url) }
+                    return url == refused
+                }
+            }
+        }
+        let home = SimHome(), puts = Puts()
+        let device = device(home)
+        await device.session.create()
+        device.session.stopSync()
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        for name in ["refused", "after"] {
+            try await device.session.perform(try .saveLink(url: URL(string: "https://example.org/\(name)")!, title: name),
+                                             observed: device.session.observedRevision)
+        }
+        home.answer = { request in
+            guard request.method == .put, request.url.contains("/records/ops/"), puts.refuses(request.url) else { return nil }
+            return HttpAnswer(status: 429, headers: [Header(name: "Retry-After", value: "3600")], body: refusalBody("refused:overQuota"))
+        }
+        _ = await device.session.syncNow()
+        await device.session.drainSync()
+        #expect(puts.othersCount == 1)
+        #expect(device.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: "refused:overQuota", retryAfterSeconds: 3600)])
+        home.answer = nil
+        #expect(await device.session.syncNow(), "\(device.session.homeIssues)")
+        #expect(device.session.homeIssues.isEmpty)
+    }
+
     /// The exchange after a busy answer waits for the time the home named, and asks nothing before it.
     @Test func aBusyHomeNamesTheTimeOfTheNextExchange() async throws {
         let home = SimHome(), clock = Clock()
