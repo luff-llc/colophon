@@ -199,7 +199,8 @@ import os
     var app: DeviceApp
     /// The last change made in a collection this app doesn't open (`add`), until it is sent and closed.
     @ObservationIgnored var adding: Task<Void, Never>?
-    /// The session `adding` has open on the library beside the app's own, and how many calls of `add` wait for their turn.
+    /// The session `adding` has open on the library beside the app's own, locked wherever that one is before its library is
+    /// left or its records move; and how many calls of `add` wait for their turn.
     @ObservationIgnored var addingSession: ColophonSession?
     @ObservationIgnored var addsWaiting = 0
     /// What an earlier `add` left unsent is being sent, or waits its turn to be (`sendAdded`). For each collection's mark:
@@ -2305,6 +2306,7 @@ import os
         try app.keychain.updateAccount(note.account) { $0.joiningKeptFrom = nil; $0.joiningInsteadOf = nil }
         session?.stopSync()
         await session?.lock()
+        await addingSession?.lock()
         session = nil
         app = originalApp
         asideLibraries = nil
@@ -4000,6 +4002,7 @@ import os
             if let replacing {
                 await dropApproval(in: replacing)
                 await replacing.lock()
+                await addingSession?.lock()
                 replacing.stopSync()
                 session = nil
             }
@@ -4214,6 +4217,7 @@ import os
             guard replacing === session, replacing.homes.isEmpty else { throw SessionError.destinationChanged }
             await dropApproval(in: replacing)
             await replacing.lock()
+            await addingSession?.lock()
             let keychain = app.keychain
             do {
                 passkeySetAside = try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer,
@@ -4325,6 +4329,7 @@ import os
             try app.keychain.selectSuccessor(note, replacing: from)
             await dropApproval(in: source)
             await source.lock()
+            await addingSession?.lock()
             app = kept
             session = nil
             pendingApproval = nil
@@ -4404,6 +4409,7 @@ import os
             var since: Date?
             if let seq = revokedAt { since = await Self.entryDates(of: current)[seq] }
             await current.lock()
+            await self?.addingSession?.lock()
             guard let self, case .removed = self.state, self.removedSelection?.member == member else { return }
             // The drained session may have written the note itself (its history copy, after the revocation it saved):
             // that is this device's own step, not another selection. Leave compares against the note as it is now.
@@ -4599,6 +4605,7 @@ import os
         await dropApproval(in: session)
         let push = await session.forgetPush()
         await session.lock()
+        await addingSession?.lock()
         do {
             guard let note = try app.keychain.selected(), note.account == account else { throw SessionError.destinationChanged }
             var removed = RemovedDevice(since: nil, canStillRead: true, canUsePasskey: await libraryHasPasskey())
