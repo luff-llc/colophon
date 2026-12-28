@@ -18,7 +18,8 @@ data class UnsentChanges(
     /**
      * How many changes no home has, by the ID of this device's earlier key that wrote them, while the library still lets
      * that key in. Whoever has the key may still send them, so they aren't listed. Removing that device here
-     * ([DeviceLibraryFlow.removeDevice]) sends them. Once another device removed it, they are in [changes].
+     * ([DeviceLibraryFlow.removeDevice]) sends those that lie in the library's folder. What was set aside, or all of them
+     * once another device removed it, is in [changes] then. Too high while a home wasn't asked in full.
      */
     val waiting: Map<String, Int> = mapOf(),
 )

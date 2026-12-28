@@ -38,12 +38,17 @@ struct DeviceAuthorityCopy: Codable, Sendable, Equatable {
         (objects("authority/", in: files.filter { $0.key.hasSuffix(".json") }), objects("receipts/", in: files))
     }
 
-    static func verify(_ files: [String: Data], now: Date) throws -> HistoryReport? {
+    /// The heads kept beside the history: they say which entries of it came to the home too late.
+    static func heads(_ files: [String: Data]) -> [ByteString] { objects("heads/", in: files) }
+
+    /// `takenBack`: whether a change counts that this device took back because it came to the home too late.
+    static func verify(_ files: [String: Data], now: Date, takenBack: Bool = false) throws -> HistoryReport? {
         let (entries, receipts) = history(files)
         guard !entries.isEmpty else { return nil }
         let pending = objects("transitions/", in: files) + objects("vetoes/", in: files) + receipts
-        return try accountVerifyHistory(objects: AuthorityObjects(entries: entries, pending: pending, heads: objects("heads/", in: files)),
-                                        nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded()))
+        let held = AuthorityObjects(entries: entries, pending: pending, heads: heads(files))
+        let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded())
+        return try takenBack ? accountVerifyHistory(objects: held, nowMs: nowMs) : accountVerifyDeviceHistory(objects: held, nowMs: nowMs)
     }
 
     static func save(_ files: [String: Data], to keychain: DeviceKeychain) throws -> Self {

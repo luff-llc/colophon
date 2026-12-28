@@ -105,7 +105,8 @@ pub struct UnsentChanges {
     pub unsettled: BTreeMap<String, u64>,
     /// How many changes no home has, by the earlier key that wrote them, where the library still lets that key in. They
     /// aren't listed, because whoever has the key may still send them. Once the key is removed they are. Empty while no
-    /// home has said what it holds, and without those of sections this device may not read.
+    /// home has said what it holds, too high while one has not said all of it, and without those of sections this device
+    /// may not read.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waiting: BTreeMap<String, u64>,
 }

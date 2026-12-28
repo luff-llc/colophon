@@ -54,7 +54,9 @@ struct LibraryRecords: Sendable {
         guard let kept else {
             // An entry that doesn't go on from the others is left out of the history, and nobody knows what the home had of it.
             let last = files.keys.compactMap(DeviceAuthorityCopy.entrySeq).max() ?? 0
-            guard !report.rollback, last <= UInt64(report.branch.count) else { throw HistoryUnclear() }
+            // One that came to the home too late goes on from them, and the home doesn't have it.
+            let read = try DeviceAuthorityCopy.verify(files, now: now, takenBack: true)?.branch.count ?? 0
+            guard !report.rollback, last <= UInt64(max(read, report.branch.count)) else { throw HistoryUnclear() }
             return report.branch.last.map { KnownHead(seq: UInt64(report.branch.count), digest: $0) }
         }
         if kept.seq > 0, kept.seq <= UInt64(report.branch.count), report.branch[Int(kept.seq) - 1] != kept.digest { throw HistoryUnclear() }
@@ -72,7 +74,7 @@ struct LibraryRecords: Sendable {
         guard let medium = try? location.resolve(), let listing = try? medium.listing(),
               let files = try? DeviceAuthorityCopy.files(in: medium, entries: listing) else { return [] }
         let (authority, receipts) = DeviceAuthorityCopy.history(files)
-        let entries = authority + receipts
+        let entries = authority + receipts + DeviceAuthorityCopy.heads(files)
         // The entries only suggest which key IDs to ask about; whether each is a current controller, and its
         // credential, comes from the verified history.
         var ids: [String] = []

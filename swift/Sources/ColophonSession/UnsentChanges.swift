@@ -14,7 +14,8 @@ public struct UnsentChanges: Sendable, Equatable {
     public var unsettled: [String: Int] = [:]
     /// How many changes no home has, by the ID of this device's earlier key that wrote them, while the library still lets
     /// that key in, as after a restore from a backup. Whoever has the key may still send them, so they aren't listed.
-    /// Removing that device here (`removeDevice`) sends them. Once another device removed it, they are in `changes`.
+    /// Removing that device here (`removeDevice`) sends those that lie in the library's folder. What was set aside, or all
+    /// of them once another device removed it, is in `changes` then. Too high while a home wasn't asked in full.
     public var waiting: [String: Int] = [:]
 
     public init(changes: [UnsentChange] = [], unreadable: [String: Int] = [:], unsettled: [String: Int] = [:], waiting: [String: Int] = [:]) {

@@ -352,6 +352,40 @@ import Testing
         await world.lock()
     }
 
+    /// The device signs a change of the library with a key of it, over the records it has: what it never sent stays here.
+    @Test func aChangeWithTheLibrarysKeySendsNothingThatWasNeverSent() async throws {
+        let (world, app, flow, removed) = try await removedDevice()
+        let old = try #require(flow.session)
+        let before = world.home.holds(prefix: "ops/\(removed)/")
+        _ = try await old.perform(try .saveLink(url: try #require(URL(string: "https://example.org/late")), title: "Late"),
+                                  observed: old.observedRevision)
+        let late = try app.records.resolve().listing(prefix: "ops/\(removed)/").map(\.path)
+        let bytes = try late.map { MediumWrite(path: $0, bytes: try app.records.resolve().read($0)) }
+        await flow.askToBeLetInAgain(withPasskey: false)
+        try await letIn(flow, world)
+        let first = try #require(flow.session, "\(flow.state)")
+        await first.lock()
+        // As after a restore: they lie in the library's own folder.
+        let medium = try app.records.resolve()
+        let held = Set(try medium.listing().map(\.path))
+        try medium.write(bytes.filter { !held.contains($0.path) })
+
+        let owner = try #require(world.owner.session)
+        let key = SoftwareKeys()
+        try await owner.addController(key, label: "Second key", roles: [.approve, .control])
+        #expect(await owner.syncNow())
+        guard case .opened(let session) = try await ColophonDevice.open(app, owner: key) else { Issue.record("expected to open"); return }
+        #expect(await session.syncNow())
+        let listed = try await session.unsentChanges()
+        #expect(listed.changes.count == 1, "\(listed)")
+        try await session.addController(SoftwareKeys(), label: "Third key", roles: [.approve])
+        #expect(await session.syncNow())
+        #expect(world.home.holds(prefix: "ops/\(removed)/") == before)
+        #expect(try await session.unsentChanges() == listed)
+        await session.lock()
+        await world.lock()
+    }
+
     /// Let in again, the person sees what the device never sent. What they pick is written once, by the new key, also when
     /// another app here goes on with it, and a file comes along from the folder set aside.
     @Test func whatWasNeverSentIsWrittenAgainOnAYes() async throws {

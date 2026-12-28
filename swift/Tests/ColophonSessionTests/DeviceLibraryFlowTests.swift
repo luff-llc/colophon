@@ -3064,6 +3064,61 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// Its own key as someone gave it less: nothing here makes it a key that changes the library again, and nothing says so.
+    @Test func aPhoneWhoseKeyWasGivenLessStaysSo() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8), signsWithoutPRF: true)
+        let lost = try await letInByPasskey(fixture, "Lost", ceremonies, home)
+        let gone = try #require(lost.session.memberID)
+        await lost.session.lock()
+        let app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        try await syncs(session)
+        let own = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+        let row = try #require(flow.devices.first { $0.id == gone })
+        #expect(row.makesThisDeviceAKey)
+
+        try await session.addController(app.keychain.ownerKeys, label: "Phone", roles: [.approve])
+        try await syncs(session)
+        #expect(session.libraryKeys.contains { $0.id == own })
+        #expect(!flow.devices.contains { $0.makesThisDeviceAKey })
+        let prompts = passkey.assertCount
+        await flow.removeDevice(row)
+        #expect(flow.notice != nil)
+        #expect(passkey.assertCount == prompts, "nobody was asked")
+        #expect(!ColophonDevice.hasControl(own, in: session) && flow.devices.contains { $0.id == gone })
+        #expect(!FileManager.default.fileExists(atPath: flow.endingAccessFile.path))
+        await session.lock()
+    }
+
+    /// A phone let in without the passkey can't remove anyone, and becomes nothing.
+    @Test func aPhoneWithoutThePasskeyBecomesNoKey() async throws {
+        let world = try await JoinCheckTests.World()
+        let app = world.fixture.app("Fresh", folder: true, items: MemoryKeychainItems(), transport: world.place)
+        guard case .waiting(let request) = try await ColophonDevice.join(app, account: world.library, home: try #require(URL(string: world.home.base)), homeLabel: "Home")
+        else { Issue.record("expected it to ask"); return }
+        let owner = try #require(world.owner.session)
+        let scanned = try await owner.scanRequest(request.request)
+        try await owner.approve(scanned.request, pairing: scanned.pairing)
+        #expect(await owner.syncNow())
+        let flow = world.fixture.flow(app, named: "Fresh")
+        await flow.start()
+        let session = try #require(flow.session, "\(flow.state)")
+        _ = await session.syncNow()
+        let own = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+        let row = try #require(flow.devices.first { !$0.isThisDevice })
+        #expect(!row.makesThisDeviceAKey)
+        await flow.removeDevice(row)
+        #expect(flow.notice != nil)
+        #expect(!session.libraryKeys.contains { $0.id == own } && flow.devices.contains { $0.id == row.id })
+        await session.lock()
+        await world.lock()
+    }
+
     /// An agent's access ends the same way, and what else there is to say of a removed device doesn't take the place of what
     /// became of this one.
     @Test func aPhoneThatBecameAKeySaysTheRestToo() async throws {

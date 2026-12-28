@@ -407,6 +407,9 @@ refused:revoked` at the door, or refused by its own check once it has synced the
   have passed.
 * `unseenActivations`: every activation since this host last showed the history that no key on this device signed, with when
   each home receipted it. `acknowledgeActivation(seq:)` records that the person saw that one activation (kept in the private journal); it never dismisses a waiting change, which stays until it is cancelled or takes effect.
+* `cameSecond`: changes of the library made on this device that did not happen, because another device changed the library first or
+  (`LostChange.tooLate`) because the home that decides got them more than five minutes after they were made. With who they would have
+  ended and is in still, and what waits here for that. The person makes the change again, or answers with `answerCameSecond`.
 * `noHome`: the warning of guide §5. `NoticeWords` holds the words the specification asks for.
 * `duties.removals` (§17.5 removal follow-up): when a controller's removal activates, what it admitted since the change's
   anchor and the removal did not remove (members whose grant it signed, `approve`/`sign` keys it added by immediate entries),
@@ -429,6 +432,9 @@ follows the library, and gives an app these (the same names in Swift and Kotlin,
 JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its action):
 
 * `setApp(app, version)`: call it once after the engine opens, so the home can name this app to the library's other devices.
+* `keepUnsentOf(earlier)`: call it once after the engine opens, with the member IDs this device had before, or an empty list. An engine
+  opened as a key of the library hands in every record a home lacks, but not what those keys left unsent: the person picks from it
+  (`beginUnsent`). Without the call it sends no such record of anyone who is out.
 * `leftBehindJson(action)`: whom an action would leave behind. Ask it before finishing anything a person started, and show the
   names. One whose `follows` is true (`stillFollows` in Swift and Kotlin) gets everything else and only won't show what this change
   writes: say that, and never that it stops. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with

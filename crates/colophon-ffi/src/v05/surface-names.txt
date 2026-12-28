@@ -113,6 +113,7 @@ AccountEngine.identity
 AccountEngine.is_load_deferred
 AccountEngine.is_locked
 AccountEngine.is_unlocked
+AccountEngine.keep_unsent_of
 AccountEngine.latest_epoch
 AccountEngine.law_app_json
 AccountEngine.law_check_json
@@ -625,6 +626,7 @@ fn:account_typed_address
 fn:account_typed_library
 fn:account_vault_public
 fn:account_verify_at_head
+fn:account_verify_device_history
 fn:account_verify_history
 fn:account_verify_member_link
 fn:account_verify_with_passkey
@@ -967,6 +969,7 @@ record:LostChange
 record:LostChange.event
 record:LostChange.id
 record:LostChange.text
+record:LostChange.too_late
 record:NamespaceRevision
 record:Notices
 record:Notices.activations
