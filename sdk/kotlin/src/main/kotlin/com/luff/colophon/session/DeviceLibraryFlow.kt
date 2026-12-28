@@ -913,7 +913,7 @@ class DeviceLibraryFlow(
         val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, previous?.passkey)
         app.notes.write(attempt)
         try {
-            try { letInWithPasskey(attempt, passkey) }
+            try { letInOrOpen(attempt, passkey) }
             catch (e: JoinError.Rejected) {
                 if (!e.isOwnKeyRemoved || app !== original || journeys.hasPair || !app.canReplaceMemberKey) throw e
                 app.checkReplaceMemberKey()
@@ -924,6 +924,7 @@ class DeviceLibraryFlow(
                 return true
             }
         }
+        catch (e: LetInHere) { throw e.why }
         catch (e: Exception) {
             // Never clear a different selection, or a passkey already saved by a successful sign-in.
             if (app.notes.read() == attempt) {
@@ -1213,7 +1214,10 @@ class DeviceLibraryFlow(
         }
     }
 
-    private suspend fun letInWithPasskey(note: DeviceNote, passkey: PasskeyAuthenticator) {
+    private suspend fun letInWithPasskey(note: DeviceNote, passkey: PasskeyAuthenticator) =
+        try { letInOrOpen(note, passkey) } catch (e: LetInHere) { throw e.why }
+    /** [LetInHere] when the passkey let this app in, its home doesn't know yet, and the library can't be opened now: its note stays. */
+    private suspend fun letInOrOpen(note: DeviceNote, passkey: PasskeyAuthenticator) {
         if (app.notes.read()?.account != note.account) throw SessionError.DestinationChanged()
         app.memberKeyId()
         var descriptor: ByteArray? = null
@@ -1221,10 +1225,10 @@ class DeviceLibraryFlow(
             ColophonDevice.letInOrKeep(app, passkey) { found -> found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore) }
         } catch (e: LetInHere) {
             descriptor?.let(::storeDescriptor)
-            if (e.why is CancellationException) throw e.why
+            if (e.why is CancellationException) throw e
             // It opens as at the next start, and its sync tells the home.
             machine.reset(); launch()
-            ColophonDevice.keepsItsOwnSigner(app, (state.value as? LibraryFlowState.Open)?.session ?: throw e.why, deviceOwner)
+            ColophonDevice.keepsItsOwnSigner(app, (state.value as? LibraryFlowState.Open)?.session ?: throw e, deviceOwner)
             return
         }
         descriptor?.let(::storeDescriptor)

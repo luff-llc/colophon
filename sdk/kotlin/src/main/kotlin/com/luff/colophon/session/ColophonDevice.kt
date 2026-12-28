@@ -326,7 +326,9 @@ object ColophonDevice {
      * Lets this app into the device's library with its passkey: one system prompt (two the first time a homed library
      * is read without a known passkey). [owner] makes the session's owner controller from the passkey the history names
      * (on Android `PasskeyProvider.restore(passkey.registrationDescriptor(), …)`); store that descriptor and pass the same
-     * provider to [open] at every launch.
+     * provider to [open] at every launch. When it throws after the passkey let this app in, only because the home couldn't be
+     * told, the note says so all the same ([DeviceNote.passkey], [DeviceNote.signsWithPasskey]): [open] opens the library, and
+     * its sync tells the home.
      */
     suspend fun letIn(app: DeviceApp, passkey: PasskeyAuthenticator, owner: (OwnerPasskey) -> AsyncKeyProvider): ColophonSession =
         try { letInOrKeep(app, passkey, owner) } catch (e: LetInHere) { throw e.why }
@@ -349,13 +351,13 @@ object ColophonDevice {
                     ColophonSession(app.configuration(note, owner(found))).also { takenUp = it.worker.takeUp() }
                 }
                 return letIn(app, note, session)
-            } catch (e: LetInHere) {
-                // What the passkey signed is kept and sent later: without it, no later try fits the records here.
-                if (app.notes.read()?.account == note.account) app.notes.write(note.copy(passkey = e.passkey, asked = null, signsWithPasskey = true))
-                throw e
             } catch (e: Throwable) {
-                // They are again those of a library it left.
-                if (takenUp) withContext(NonCancellable) {
+                // What the passkey signed is kept and sent later: without it, no later try fits the records here. A note that
+                // can't be written now still names this library and its home.
+                if (e is LetInHere && app.notes.read()?.account == note.account)
+                    try { app.notes.write(note.copy(passkey = e.passkey, asked = null, signsWithPasskey = true)) } catch (f: Exception) { e.addSuppressed(f) }
+                // Else they are again those of a library it left.
+                else if (takenUp) withContext(NonCancellable) {
                     try { onRecords(app, note) { it.worker.leave() } } catch (f: Exception) { e.addSuppressed(f) }
                 }
                 throw e

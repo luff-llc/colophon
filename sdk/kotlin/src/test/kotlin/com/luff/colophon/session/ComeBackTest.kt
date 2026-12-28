@@ -72,7 +72,14 @@ class ComeBackTest {
         suspend fun head() = transport.send(com.luff.colophon.HttpRequest(0uL, "", com.luff.colophon.HttpMethod.GET, "$base/head", listOf(), ByteArray(0)))
         /** Something else here writes the note right before it is next replaced. */
         var beforeNextReplace: ((DeviceNoteStore) -> Unit)? = null
-        private val note = object : DeviceNoteStore by FileDeviceNote(File(dir, "note.json")) {
+        /** The note of a sign-in with the passkey can't be written. */
+        var noNotes = false
+        private val file = FileDeviceNote(File(dir, "note.json"))
+        private val note = object : DeviceNoteStore by file {
+            override fun write(note: DeviceNote) {
+                if (note.signsWithPasskey && noNotes) throw java.io.IOException("the disk is full")
+                file.write(note)
+            }
             override fun replace(expected: DeviceNote, new: DeviceNote?): Boolean {
                 beforeNextReplace?.let { beforeNextReplace = null; it(this) }
                 return super.replace(expected, new)
@@ -1004,7 +1011,12 @@ class ComeBackTest {
 
     /** The passkey let the app's new key in, and the home can't be told: the library opens, and tells it later. */
     @Test(timeout = 300_000)
-    fun anAppLetInWhileItsHomeIsGoneOpens() = inWorld {
+    fun anAppLetInWhileItsHomeIsGoneOpens() = letInWhileItsHomeIsGone(noNotes = false)
+    /** The same, and this device can't write that down either: its note names the library and its home all the same. */
+    @Test(timeout = 300_000)
+    fun anAppLetInWhileItsHomeIsGoneOpensWithTheNoteItHas() = letInWhileItsHomeIsGone(noNotes = true)
+    private fun letInWhileItsHomeIsGone(noNotes: Boolean) = inWorld {
+        asker.noNotes = noNotes
         library.revoke(asker.keys.id); settled(library)
         assertFalse(asker.open().syncNow())
         asker.flow.leave()
@@ -1016,7 +1028,8 @@ class ComeBackTest {
         assertTrue(tried > 0)
         assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
         val note = assertNotNull(asker.device.notes.read())
-        assertTrue(note.passkey != null && note.signsWithPasskey, "as after any other sign-in with it")
+        assertTrue(noNotes || note.passkey != null && note.signsWithPasskey, "as after any other sign-in with it")
+        assertNotNull(note.home)
         asker.onRestored = {}; asker.beforeSend = {}; asker.online = true
         // Nobody asks it to sync.
         withTimeout(120_000) { while (library.state.value.members.none { it.id == asker.keys.id }) { delay(500); library.syncNow() } }
