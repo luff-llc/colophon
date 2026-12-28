@@ -40,7 +40,8 @@ import Observation
     }
     /// What each device, app and agent may sign for, by member (`SessionWorker.memberServices`).
     private(set) var memberServices: [String: [ServiceTerms]] = [:]
-    private(set) var libraryKeys: [Controller] = []
+    /// Set from the worker's snapshot; a test puts an older library's keys here.
+    var libraryKeys: [Controller] = []
     private(set) var libraryOwnerSlots: [Set<String>] = []
     /// Who follows the library, as its homes noted; empty until one has said.
     private(set) var followers: [LibraryFollower] = []

@@ -59,7 +59,7 @@ Words are in `flow.words`, `LetInWords` and `webLibraryWords`. `flow = new Libra
 ## Devices (devices.remove-with-key)
 - Rows: `flow.devices.rows`, `row.name`, `flow.words.deviceLine(row)`. No Remove on `isThisDevice` or while `!flow.canChangeKeys`.
 - Remove: ask `flow.words.removeDevice(row)` (it says when a key goes too) -> `flow.devices.remove(row)` with the very row shown, then the notice. With a passkey as this browser's key there can be two prompts.
-- Notices `deviceKeyStays` and `deviceMayHoldKey`: show them until dismissed, with a way to Keys. `row.mayHoldKey` (an older key only shares its name): `deviceLine` and `removeDevice` say it; that key is never removed with the device.
+- Notices `deviceKeyStays` and `deviceMayHoldKey`: show them until dismissed, with a way to Keys. `row.mayHoldKey` (an older key only shares its name, or is the first key of a library made before that one named its device): `deviceLine` and `removeDevice` say it; that key is never removed with the device.
 
 ## Apps and agents, Edit Access, Give Access Again (access.edit, sharing.widen-access)
 - List: `flow.access.rows`, `flow.words.accessLines(row)`; empty: `AccessWords.none`. Remove (not on `isThisDevice`): ask `flow.words.removeAccess(row)` -> `flow.access.remove(row)`.

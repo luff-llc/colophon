@@ -504,6 +504,8 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     public var isRemovedWithMore = false
     /// The device this key was made for is no longer in the library, and the key still is: it can still change it.
     public var isOfRemovedDevice = false
+    /// The library was made with this key, which doesn't say whose it is, and its first device was removed: that one may still hold it.
+    public var mayBeOfRemovedDevice = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
         self.changesKeys = changesKeys; self.isLastOwner = isLastOwner
@@ -518,8 +520,8 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     public var lastSeen: Date?
     /// The key of the library this device holds (it was made a key), removed with it. Nil when it holds none.
     public var keyID: String?
-    /// The library has a key with this device's name that names no device, and nothing says whose it is. Removing the device
-    /// leaves that key: say so before, and point to Keys.
+    /// The library has a key that doesn't say whose it is, with this device's name, or made with the library when this was its
+    /// first device. Removing the device leaves that key: say so before, and point to Keys.
     public var mayHoldKey = false
     /// The parts it reads, changes and may only suggest changes to.
     public var reads: [String] = []
