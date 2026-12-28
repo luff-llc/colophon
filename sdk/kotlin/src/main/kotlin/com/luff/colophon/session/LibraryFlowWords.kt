@@ -527,13 +527,15 @@ class LibraryFlowWords(
             key.removalEnded -> add("still a key: its removal ended without effect")
             key.madeMs != null -> add("added ${day(key.madeMs, nowMs)}")
         }
-        if (key.removedDevice != null) add(if (key.removedDeviceIsByName) "may be a removed device’s" else "its device was removed")
+        if (key.removedDevice != null) add(if (key.removedDeviceIsByName) (if (key.removedDeviceMayBeBack) "may be a removed device’s, or one’s that is back" else "may be a removed device’s") else "its device was removed")
         if (key.changesKeys && !key.isWaiting) add("changes keys")
         key.lastUsedMs?.let { add("last used ${day(it, nowMs)}") }
     }.joinToString(" · ")
 
     /** Over the Library page for each of `facts.removedDeviceKeys`: a removed device's key is still a key. */
-    fun removedDeviceKey(key: LibraryKey, nowMs: Long = System.currentTimeMillis()): String = if (key.removedDeviceIsByName) mayHoldKey(key.removedDevice ?: key.name, key.name) else "“${key.removedDevice}” was removed, but its key can still change your library. " + when {
+    fun removedDeviceKey(key: LibraryKey, nowMs: Long = System.currentTimeMillis()): String = if (key.removedDeviceMayBeBack)
+        "“${key.removedDevice}” was removed, and a device with that name is in your library again. A key called “${key.name}” may be either’s. If you use the one that is back, keep the key."
+        else if (key.removedDeviceIsByName) mayHoldKey(key.removedDevice ?: key.name, key.name) else "“${key.removedDevice}” was removed, but its key can still change your library. " + when {
         !key.isBeingRemoved -> removeKey(key.name, key.isLastOwner)
         key.removingAtMs?.let { it <= nowMs } != true -> "It stops being a key ${at(key.removingAtMs)}."
         key.isRemovedWithMore -> "Finish its removal in ${Page.waitingChanges}."
@@ -541,7 +543,7 @@ class LibraryFlowWords(
     }
 
     private fun mayHoldKey(name: String, key: String) =
-        "“$name” was removed, but it may still hold a key of your library: a key called “$key” stays. Check Library > Keys, and remove that key if it was this device’s."
+        "“$name” was removed, but it may still hold a key of your library: a key called “$key” stays. Check Library > Keys, and remove that key if it was its own."
 
     /** Remove Key isn't offered for the last key that changes keys. */
     private fun removeKey(name: String, isLastOwner: Boolean) =
@@ -740,18 +742,24 @@ class LibraryFlowWords(
     private fun makesKey(it: Boolean) = if (!it) null else
         "To do this, $thisDevice becomes a key of your library, and stays one. It can then let devices in and change your library’s keys without your passkey."
 
+    /** The choice to show beside [confirmRemoveDevice], off until the person turns it on; null when there is none. */
+    fun alsoRemoveKey(d: LibraryDevice, nowMs: Long = System.currentTimeMillis()): String? = d.offeredKey?.let { key ->
+        "Also remove the key “${key.name}”" + (key.lastUsedMs?.let { ", last used ${day(it, nowMs)}" } ?: "")
+    }
+
     fun confirmRemoveDevice(d: LibraryDevice): Screen = Screen("Remove “${d.name}”?", listOfNotNull(
         makesKey(d.makesThisDeviceAKey),
         "It can’t open your library after this. What it already added stays in your library.",
         d.keyId?.let { if (d.keyIsLastOwner) "Its key stays, because no other key can change your library’s keys: add another key first." else "Its key goes with it, so it can’t change your library’s keys or homes either." },
-        "It may also hold ${d.mayHoldKeyName?.let { "the key “$it”" } ?: "a key"} of your library, which stays: check Library > Keys afterwards.".takeIf { d.mayHoldKey }))
+        "It may also hold ${d.mayHoldKeyName?.let { "the key “$it”" } ?: "a key"} of your library, which stays${if (d.offeredKey != null) " unless you choose to remove it too." else ": check Library > Keys afterwards."}".takeIf { d.mayHoldKey }))
 
     fun confirmRemoveKey(k: LibraryKey): Screen = Screen("Remove “${k.name}”?", listOf(
         "It won’t open your library or change its keys after this. Your other keys keep working."))
 
     fun confirmEndAccess(a: LibraryAccess): Screen = Screen("End access for “${a.name}”?", listOfNotNull(
         makesKey(a.makesThisDeviceAKey),
-        "It can’t read or change your library after this. What it already changed stays."))
+        "It can’t read or change your library after this. What it already changed stays.",
+        a.mayHoldKeyName?.let { "It may also hold the key “$it” of your library, which stays: check Library > Keys afterwards." }))
 
     /** Asked before a waiting change is finished: all it does again. */
     fun confirmFinishChange(c: LibraryWaitingChange): Screen = Screen("Finish this change?", effects(c.does) +

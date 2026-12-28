@@ -51,6 +51,11 @@ test('a removal that must wait signs nothing, and a key that stays after its dev
   expect(row()).toBeUndefined();
   expect(flow.state.notice).toMatchObject({ kind: 'deviceKeyStays', key: { id: await keyIdOf(phoneKey) } });
   expect(flow.words.notice(flow.state.notice!)).toContain('its key “Phone” is still a key of your library');
+  // Keys goes on saying it when the notice is gone.
+  flow.dismissNotice();
+  expect(flow.keys.ofRemovedDevices.map(k => [k.id, k.removedHolder])).toEqual([[await keyIdOf(phoneKey), { name: 'Phone', isCertain: true, mayBeBack: false }]]);
+  expect(flow.words.keyLine(flow.keys.ofRemovedDevices[0]!)).toContain('its device was removed');
+  expect(flow.words.removedDeviceKey(flow.keys.ofRemovedDevices[0]!)).toBe('“Phone” was removed, but its key can still change your library. Open Keys and remove “Phone”.');
 
   const tablet = await join('Tablet');
   await slow();
@@ -71,14 +76,22 @@ test("a key that only shares a device's name is never removed with it, and the p
   const phones = () => flow.devices.rows.filter(d => d.name === 'Phone'), isKey = () => owner.session.libraryKeys.some(k => k.id === id);
   // The only device that ever had the name, and still a name proves nothing.
   expect(phones().map(d => [d.keyId, d.mayHoldKey])).toEqual([[undefined, true]]);
-  expect(flow.words.removeDevice(phones()[0]!).message).toContain('It may also hold a key of your library, which stays');
+  const asks = flow.words.removeDevice(phones()[0]!);
+  expect(asks.message).toContain('It may also hold the key “Phone” of your library, which stays unless you choose');
+  expect(asks.alsoKey).toBe('Also remove the key “Phone”');
   await flow.devices.remove(phones()[0]!);
   expect(flow.state.notice).toEqual({ kind: 'deviceMayHoldKey', name: 'Phone' });
   expect(flow.words.notice(flow.state.notice!)).toContain('a key called “Phone” stays. Check Keys');
   expect([phones(), isKey()]).toEqual([[], true]);
+  expect(flow.keys.ofRemovedDevices.map(k => k.removedHolder)).toEqual([{ name: 'Phone', isCertain: false, mayBeBack: false }]);
 
   const second = await join('Phone');
   expect(phones().map(d => [d.id, d.keyId, d.mayHoldKey])).toEqual([[second.session.memberId, undefined, true]]);
+  expect(flow.keys.ofRemovedDevices).toEqual([]);
+  // The person chose to remove the key too.
+  await flow.devices.remove(phones()[0]!, { alsoKey: true });
+  expect(flow.state.notice).toBeUndefined();
+  expect([phones(), isKey()]).toEqual([[], false]);
   owner.close(); first.close(); second.close();
 }, 90_000);
 
@@ -95,7 +108,24 @@ test('the device that made the library takes its key with it, and an older key t
   const shows = (libraryKeys: typeof older) => (session as unknown as { set(next: { libraryKeys: typeof older }): void }).set({ libraryKeys });
   shows(older);
   expect(flow.devices.rows.map(d => [d.name, d.keyId !== undefined, d.mayHoldKey])).toEqual([['Laptop', false, true], ['Phone', true, undefined]]);
-  expect(flow.words.removeDevice(laptop()).message).toContain('It may also hold a key of your library, which stays');
+  expect(flow.words.removeDevice(laptop()).message).toContain('It may also hold the key “Owner” of your library, which stays');
+  expect(flow.words.removeDevice(laptop()).alsoKey).toBe('Also remove the key “Owner”');
+  // Not for a computer, whose key the tool there works with, nor for one whose name another device has.
+  const { id } = laptop(), people = session.members, called = (label: string) => people.map(m => m.id === id ? { ...m, label } : m);
+  const lists = (members: typeof people) => (session as unknown as { set(next: { members: typeof people }): void }).set({ members });
+  lists(called("Owner's device"));
+  expect(flow.devices.rows.map(d => [d.mayHoldKey, d.offeredKey])).toEqual([[true, undefined], [undefined, undefined]]);
+  lists(called('Phone'));
+  expect(flow.devices.rows[0]!.offeredKey).toBeUndefined();
+  // Removed, and one of its name let in under a new ID: the key may be either's.
+  lists([...people.map(m => m.id === id ? { ...m, revokedAt: 8n } : m), { ...people.find(m => m.label === 'Laptop')!, id: 'back', since: 9n }]);
+  expect(flow.keys.ofRemovedDevices.map(k => k.removedHolder)).toEqual([{ name: 'Laptop', isCertain: false, mayBeBack: true }]);
+  expect(flow.words.removedDeviceKey(flow.keys.ofRemovedDevices[0]!)).toContain('If you use the one that is back, keep the key.');
+  // An app that made the library: its access goes, the key stays, and that is said.
+  lists(people.map(m => m.label === 'Laptop' ? { ...m, kind: glue.AccountMemberKind.App } : m));
+  expect(flow.access.rows.map(a => a.mayHoldKey)).toEqual([true]);
+  expect(flow.words.removeAccess(flow.access.rows[0]!).message).toContain('It may also hold a key of your library, which stays');
+  lists(people);
   // With a newer key of its own beside it: that one goes with the device, the older one may be its too.
   shows([...older, { ...older.find(k => k.id === made)!, id: 'newer', holder: laptop().id, addedSeq: 9n }]);
   expect([laptop().keyId, laptop().mayHoldKey]).toEqual(['newer', true]);
@@ -120,5 +150,6 @@ test('the first key of an older library stays when its device goes, and the pers
   expect(flow.words.notice(flow.state.notice!)).toContain('a key called “Owner” stays. Check Keys');
   expect(flow.devices.rows.map(d => d.name)).toEqual(['Phone']);
   expect(session.libraryKeys.some(k => k.id === made)).toBe(true);
+  expect(flow.keys.ofRemovedDevices.map(k => k.id)).toEqual([made]);
   owner.close(); phone.close();
 }, 90_000);

@@ -205,10 +205,12 @@ data class LibraryKey(
     val isRemovedWithMore: Boolean = false,
     /** When it was last used with a home, when one has said. */
     val lastUsedMs: Long? = null,
-    /** The device that held it, which was removed: whoever has that device can still use this key ([LibraryPageFacts.removedDeviceKeys]). */
+    /** The device, app or agent that held it, which was removed: whoever has that device can still use this key ([LibraryPageFacts.removedDeviceKeys]). */
     val removedDevice: String? = null,
     /** [removedDevice] may have held it: it is an older key, which names no holder. It has the device's name, or the library was made with it and that was its first device. */
     val removedDeviceIsByName: Boolean = false,
+    /** One with that name is in the library: it may be the same one, let in again, that still uses the key. Only with [removedDeviceIsByName]. */
+    val removedDeviceMayBeBack: Boolean = false,
     /**
      * Its removal, asked for on this device, waits no more and it is still a key: another change took effect first, which
      * ends all that wait, or someone stopped it. Offer Remove Key again (unless [isLastOwner]) and Keep Key.
@@ -262,6 +264,12 @@ data class LibraryDevice(
     val mayHoldKey: Boolean = false,
     /** That key's name in Keys. */
     val mayHoldKeyName: String? = null,
+    /**
+     * That key, where it can go with the device if the person says so: a choice of its own beside the question, off until they
+     * turn it on ([DeviceLibraryFlow.removeDevice] with `alsoKey`). Null where the key is the last one that changes keys, is a
+     * computer's, or may be one's that is still in.
+     */
+    val offeredKey: LibraryKey? = null,
     /** Removing it first makes this device a key of the library, for good: the question before the removal says so. */
     val makesThisDeviceAKey: Boolean = false,
 )
@@ -284,6 +292,8 @@ data class LibraryAccess(
     val isAgent: Boolean = false,
     /** Ending it first makes this device a key of the library, for good: the question before that says so. */
     val makesThisDeviceAKey: Boolean = false,
+    /** It made the library with this key, by its name in Keys, which doesn't say who holds it. Ending its access leaves the key: the person looks in Keys. */
+    val mayHoldKeyName: String? = null,
     internal val account: String? = null,
     internal val since: ULong = 0uL,
 )

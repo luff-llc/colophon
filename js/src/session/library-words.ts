@@ -233,7 +233,7 @@ export class LibraryFlowWords {
       case 'keyChangeUnread': return `“${notice.name}” isn’t a key yet. Read the change that adds it in ${KeysWords.waitingChanges} and finish it there, then choose ${KeysWords.finishAdding}.`;
       case 'lastKey': return 'This is the last key that can change your library’s keys, so it can’t be removed. Add another key first.';
       case 'deviceKeyStays': return `The device was removed, but its key ${this.quotedKey(notice.key)} is still a key of your library. Remove it in ${KeysWords.title}, so it can’t change your library’s keys.`;
-      case 'deviceMayHoldKey': return `The device was removed, but it may still hold a key of your library: a key ${notice.name === undefined ? 'without a name' : `called “${notice.name}”`} stays. Check ${KeysWords.title}, and remove that key if it was this device’s.`;
+      case 'deviceMayHoldKey': return `${notice.isApp ? 'Its access' : 'The device'} was removed, but it may still hold a key of your library: a key ${notice.name === undefined ? 'without a name' : `called “${notice.name}”`} stays. Check ${KeysWords.title}, and remove that key if it was ${notice.isApp ? 'its own' : 'this device’s'}.`;
       case 'changeNeedsProposal':
         return `Your library’s own rules make this change wait, so it has to be proposed. On the computer that made your library, run colophon keys remove or colophon revoke with its name. It could take effect ${when(nowMs + notice.delayMs, nowMs)}.`;
       case 'accessWaiting':
@@ -340,7 +340,16 @@ export class LibraryFlowWords {
     return sentenceCase([
       ...(!key.isBeingRemoved ? [] : [until === undefined ? 'being removed' : until <= nowMs ? finish : `being removed: gone ${when(until, nowMs)}`]),
       ...(key.madeMs === undefined ? [] : [`made ${day(key.madeMs, nowMs)}`]),
+      ...(!key.removedHolder ? [] : [key.removedHolder.isCertain ? 'its device was removed' : key.removedHolder.mayBeBack ? 'may be a removed device’s, or one’s that is back' : 'may be a removed device’s']),
     ].join(' · '));
+  }
+  /** Over the Library page, for each of `keys.ofRemovedDevices`: a removed device's key is still a key. */
+  removedDeviceKey(key: LibraryKey): string {
+    const { name, isCertain, mayBeBack } = key.removedHolder ?? { isCertain: false, mayBeBack: false }, who = name === undefined ? 'A device without a name' : `“${name}”`;
+    if (key.isBeingRemoved) return `${who} was removed. ${isCertain ? 'Its key' : `The key ${this.quotedKey(key)}, which may be its own,`} is being removed too: ${KeysWords.title} shows until when.`;
+    if (mayBeBack) return `${who} was removed, and a device with that name is in your library again. A key called ${this.quotedKey(key)} may be either’s. If you use the one that is back, keep the key.`;
+    const what = isCertain ? 'but its key can still change your library.' : `but it may still hold a key of your library: a key called ${this.quotedKey(key)} stays.`;
+    return `${who} was removed, ${what} ${key.isLastOwner ? 'Add another key first, then remove' : isCertain ? `Open ${KeysWords.title} and remove` : `Check ${KeysWords.title}, and if it was that device’s, remove`} ${this.quotedKey(key)}.`;
   }
 
   /** Asked before `keys.remove`. */
@@ -356,12 +365,18 @@ export class LibraryFlowWords {
       ...(endsMs === undefined ? [] : [endsMs > nowMs ? `works until ${day(endsMs, nowMs)}` : `stopped ${day(endsMs, nowMs)}`]),
     ].join(' · '));
   }
-  /** Asked before `devices.remove`. */
-  removeDevice(device: LibraryDevice): { title: string; message: string } {
-    const key = (device.keyId === undefined ? '' : ' It is also a key of your library: its key is removed too, so it can’t change your library’s keys.')
-      + (device.mayHoldKey ? ` It may also hold a key of your library, which stays: check ${KeysWords.title} afterwards.` : '');
+  /**
+   * Asked before `devices.remove`. `alsoKey`: a choice to show beside the question, off until the person turns it on, for
+   * `remove(row, { alsoKey: true })`. Absent when there is nothing to choose.
+   */
+  removeDevice(device: LibraryDevice): { title: string; message: string; alsoKey?: string } {
+    const key = (device.keyId === undefined ? '' : device.keyIsLast ? ' It is also the last key that can change your library: its key stays. Add another key first, then remove it.'
+      : ' It is also a key of your library: its key is removed too, so it can’t change your library’s keys.')
+      + (!device.mayHoldKey ? '' : device.offeredKey ? ` It may also hold the key ${this.quotedKey(device.offeredKey)} of your library, which stays unless you choose to remove it too.`
+        : ` It may also hold a key of your library, which stays: check ${KeysWords.title} afterwards.`);
     return { title: `Remove “${device.name ?? 'a device without a name'}”?`,
-      message: `Once removal syncs, it can’t receive updates or change your library.${key} Files it already downloaded stay on it.` };
+      message: `Once removal syncs, it can’t receive updates or change your library.${key} Files it already downloaded stay on it.`,
+      ...(device.offeredKey ? { alsoKey: `Also remove the key ${this.quotedKey(device.offeredKey)}` } : {}) };
   }
 
   /** All that an app or agent may do, a line each. */
@@ -390,7 +405,7 @@ export class LibraryFlowWords {
   }
   /** Asked before `access.remove`. */
   removeAccess(access: LibraryAppAccess): { title: string; message: string } {
-    return { title: `Remove access for “${access.name ?? 'an app or agent without a name'}”?`, message: 'Once removal syncs, it can’t get new records or change your library. It keeps what it already read.' };
+    return { title: `Remove access for “${access.name ?? 'an app or agent without a name'}”?`, message: `Once removal syncs, it can’t get new records or change your library.${access.mayHoldKey ? ` It may also hold a key of your library, which stays: check ${KeysWords.title} afterwards.` : ''} It keeps what it already read.` };
   }
 
   /** A waiting change, whole: everything it does, whose it is, and when it can take effect. */

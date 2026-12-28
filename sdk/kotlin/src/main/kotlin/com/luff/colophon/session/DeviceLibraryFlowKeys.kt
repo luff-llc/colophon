@@ -417,18 +417,20 @@ private fun holderDevice(key: Controller, st: SessionState, nowMs: Long): Accoun
 }
 
 /**
- * The device that may hold [key] because it made the library: the first one let in, removed or not. Only for a key the
+ * Who may hold [key] because they made the library: the first device, app or agent let in, removed or not. Only for a key the
  * library was made with that changes keys and names no holder, as every one did before a new library's key named its
- * device. Nothing in the library proves it, so such a key is never removed with the device.
+ * device. Nothing in the library proves it, so such a key goes with them only when the person says so.
  */
 internal fun makerOf(key: Controller, members: List<AccountMember>): AccountMember? {
     if (key.holder != null || key.form == SignForm.WEBAUTHN || key.provisional || key.addedSeq != 1uL || ControllerRole.CONTROL !in key.roles) return null
     val people = setOf(AccountMemberKind.DEVICE, AccountMemberKind.APP, AccountMemberKind.AGENT)
-    // Where an app or an agent came first, that made the library, and no device's name fits its key.
-    val first = members.filter { it.kind in people && !it.provisional }.minByOrNull { it.since }?.takeIf { it.kind == AccountMemberKind.DEVICE } ?: return null
+    val first = members.filter { it.kind in people && !it.provisional }.minByOrNull { it.since } ?: return null
     // Let in again under the same ID, it holds the key now.
     return members.firstOrNull { it.id == first.id && it.revokedAt == null } ?: first
 }
+
+/** Whether [label] is what the `colophon` tool calls the device it makes: a computer's. */
+internal fun isToolsDevice(label: String) = listOf("'s device", "’s device").any { label.trim().endsWith(it, ignoreCase = true) }
 
 private fun toolDeviceLabels(keyLabel: String) = listOf("$keyLabel's device", "$keyLabel’s device")
 
@@ -440,6 +442,5 @@ private fun toolDeviceLabels(keyLabel: String) = listOf("$keyLabel's device", "$
 private fun isComputerKey(key: Controller, st: SessionState, nowMs: Long): Boolean {
     val label = key.label.trim()
     val device = (holderDevice(key, st, nowMs) ?: makerOf(key, st.members))?.label?.trim() ?: return key.holder == null && label.equals("owner", ignoreCase = true)
-    return toolDeviceLabels(label).any { it.equals(device, ignoreCase = true) } ||
-        device.endsWith("'s device", ignoreCase = true) || device.endsWith("’s device", ignoreCase = true)
+    return isToolsDevice(device)
 }
