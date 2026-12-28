@@ -770,6 +770,36 @@ class ComeBackTest {
         for (id in listOf("one", "two", "three")) assertTrue("\"$id\"" in library.view("notes"), id)
     }
 
+    /** No note says whose the records are: what their key never sent stays here, also when the app signs with a library key. */
+    @Test(timeout = 300_000)
+    fun whatAKeyNobodyNotedNeverSentStays() = inWorld {
+        val lost = asker.keys.id
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.online = false
+        for (id in listOf("one", "two")) note(asker.open(), id)
+        asker.open().shutdown()
+        asker.keys.replace(); asker.device.notes.clear()
+        File(asker.dir, "session").deleteRecursively()
+        File(asker.dir, "session").mkdirs()
+        library.revoke(lost); settled(library)
+        asker.online = true
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.signInWithPasskey(address)
+        val session = asker.open()
+        settled(session); settled(library)
+        val key = SoftwareKeys()
+        library.appointHomes(listOf(), AdditionalController(key, "Second key"))
+        settled(library); settled(session)
+        session.worker.useLibraryOwner(key)
+        fun there() = owner.medium.listing().map { it.path }.filter { it.startsWith("ops/$lost/") }
+        val before = there()
+        session.appointHomes(listOf(), AdditionalController(SoftwareKeys(), "Third key"))
+        settled(session); settled(library)
+        assertTrue(library.libraryKeys.any { it.label == "Third key" })
+        assertEquals(before, there())
+    }
+
     /** Another library's passkey doesn't let the app in: it goes on asking. */
     @Test(timeout = 300_000)
     fun aForeignPasskeyLeavesTheAppAsking() = inWorld {

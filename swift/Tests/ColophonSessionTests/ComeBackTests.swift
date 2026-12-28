@@ -461,6 +461,19 @@ import Testing
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
         #expect(throws: StorageError.self, "what can't be read is never taken for none") { try note.earlier() }
+        #expect(throws: StorageError.self) { try note.namesAll() }
+
+        // Records were found with no note of their key: that stays said, whatever keys come after.
+        try FileManager.default.removeItem(at: file)
+        #expect(try note.namesAll())
+        try note.noteUnknown()
+        for id in [first, second] { try note.note(id) }
+        #expect(try !note.namesAll() && note.earlier() == [first])
+        // Where a key is noted, that is the one they are of.
+        try FileManager.default.removeItem(at: file)
+        try note.note(first)
+        try note.noteUnknown()
+        #expect(try note.namesAll())
     }
 
     /// What the core says of each change reaches the app whole: what it would go over, what is still open, and why one was

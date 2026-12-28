@@ -3711,6 +3711,8 @@ import os
     /// Offers "Use Passkey" only when this device's copy of the history names a passkey that could open the library:
     /// otherwise every passkey the system offers belongs elsewhere (another app's library) and can only fail.
     private func foundRecords(_ records: LibraryRecords) async {
+        do { try OwnKeys(in: app.privateContainer).noteUnknown() }
+        catch { Self.log.error("the key of found records could not be noted as unknown") }
         var hasPasskey = false
         if records.account != nil, !records.localOnly {
             let credentials = await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())

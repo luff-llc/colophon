@@ -3370,6 +3370,30 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// The backup is from before devices noted their keys. The phone can't tell whose the records are, so what their key never
+    /// sent stays on it, also when the phone signs a change with a key of the library.
+    @Test func aPhoneThatCantNameItsOldKeySendsNothingOfIt() async throws {
+        let (fixture, phone, ceremonies, home, owner, old) = try await phoneWithUnsentChanges()
+        try FileManager.default.removeItem(at: phone.privateContainer.appendingPathComponent("own-keys"))
+        try await owner.revoke(memberID: old, publish: true)
+        var app = phone
+        app.keychain = fixture.keychain(MemoryKeychainItems())
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(!session.worker.configuration.knowsEarlierMembers)
+        #expect(await session.syncNow())
+
+        let other = try #require(owner.memberID)
+        await owner.lock()
+        await flow.removeDevice(try #require(flow.devices.first { $0.id == other }))
+        #expect(session.members.contains { $0.id == other && $0.revokedAt != nil }, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        #expect(home.holds(prefix: "ops/\(old)/reading.saved/").isEmpty, "no old signature leaves the device")
+        await session.lock()
+    }
+
     /// Where the library's changes wait, the restored phone can't remove its old key by itself, and doesn't offer it.
     @Test func whereChangesWaitTheRestoredPhoneOffersNoRemoval() async throws {
         let (fixture, phone, ceremonies, _, owner, old) = try await phoneWithUnsentChanges()

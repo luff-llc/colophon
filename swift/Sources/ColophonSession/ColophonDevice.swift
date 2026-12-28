@@ -34,6 +34,7 @@ public struct DeviceApp: Sendable {
         configuration.scheduler = scheduler
         configuration.appName = appName
         configuration.earlierMembers = try? earlierMembers()
+        configuration.knowsEarlierMembers = (try? OwnKeys(in: privateContainer).namesAll()) ?? false
         return configuration
     }
 
@@ -64,10 +65,25 @@ struct OwnKeys {
     private let file: URL
     init(in privateContainer: URL) { file = privateContainer.appendingPathComponent("own-keys") }
 
-    private func read() throws -> [String] {
+    /// The line that says this device had a key which nobody noted.
+    private static let unknown = "unknown"
+
+    private func lines() throws -> [String] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return String(decoding: try AtomicFile.read(file, maximumBytes: 1 << 20), as: UTF8.self).split(separator: "\n").map(String.init)
-            .filter { $0.count == 32 && $0.allSatisfy { "0123456789abcdef".contains($0) } }
+    }
+    private func read() throws -> [String] {
+        try lines().filter { $0.count == 32 && $0.allSatisfy { "0123456789abcdef".contains($0) } }
+    }
+
+    /// Whether every key this device had is named here, as far as it knows.
+    func namesAll() throws -> Bool { try !lines().contains(Self.unknown) }
+
+    /// There are records here that this device has no key for, as when a backup came back that has no such note. What their
+    /// key left unsent then stays here, whoever's it is. Nothing to say where a key is noted: that is the one.
+    func noteUnknown() throws {
+        guard try read().isEmpty else { return }
+        try AtomicFile.write(Data(Self.unknown.utf8), to: file)
     }
 
     func earlier() throws -> [String] { try read().dropLast() }
@@ -75,7 +91,8 @@ struct OwnKeys {
     func note(_ id: String) throws {
         let noted = try read()
         guard noted.last != id else { return }
-        try AtomicFile.write(Data((noted.filter { $0 != id } + [id]).joined(separator: "\n").utf8), to: file)
+        let mark = try namesAll() ? [] : [Self.unknown]
+        try AtomicFile.write(Data((mark + noted.filter { $0 != id } + [id]).joined(separator: "\n").utf8), to: file)
     }
 }
 
@@ -314,6 +331,8 @@ public struct DeviceRequest: Sendable {
             guard records.account == account, home != nil || records.localOnly else { throw SessionError.destinationChanged }
         }
 
+        // A new key over records that are here already: whose they were isn't known.
+        if hasAuthority, try !app.keychain.hasMemberKey() { try OwnKeys(in: app.privateContainer).noteUnknown() }
         let owner = app.keychain.ownerKeys
         let ownerID = try await KeyCustody.keyID(of: owner)
         let member = try await KeyCustody.keyID(of: app.keychain.keys)

@@ -185,7 +185,7 @@ class DeviceApp(
             libraryNamespaces = (libraryNamespaces + DeviceRecordsTerms.DEVICE_NAMESPACE).distinct(), medium = medium, privateDirectory = privateDirectory, keys = memberKeys,
             ownerController = owner, recoveryKeys = recoveryKeys, homes = listOfNotNull(home), createWithoutHome = home == null,
             additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, scheduler = scheduler, appName = appName, appVersion = appVersion)
-            .also { it.earlierMembers = ColophonDevice.earlierMembers(this) }
+            .also { it.earlierMembers = ColophonDevice.earlierMembers(this); it.knowsEarlierMembers = ColophonDevice.knowsEarlierMembers(this) }
 }
 
 /** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */
@@ -457,6 +457,8 @@ object ColophonDevice {
             try { session.leave(endsPushes) } finally { session.shutdown() }
         }
         note?.let { app.deviceSecrets.remove(it.account) }
+        // The records that stay are of keys this app knows: the one it keeps, and those noted.
+        if (!earlierKeysFile(app).isFile) noteEarlierMembers(app, listOf(), unknown = false)
         app.notes.clear()
     }
 
@@ -491,6 +493,17 @@ object ColophonDevice {
         val file = earlierKeysFile(app).takeIf { it.isFile } ?: return listOf()
         return (runCatching { Json.obj(file.readText()) }.getOrNull()?.get("members") as? List<*>)?.filterIsInstance<String>()
     }
+    /** Whether that note names them all: not where records were found here that no note says the key of. */
+    internal fun knowsEarlierMembers(app: DeviceApp): Boolean {
+        val file = earlierKeysFile(app).takeIf { it.isFile } ?: return true
+        return runCatching { Json.obj(file.readText()) }.getOrNull()?.let { it["unknown"] != true } ?: false
+    }
+    private fun noteEarlierMembers(app: DeviceApp, members: List<String>, unknown: Boolean) = AtomicFile.write(earlierKeysFile(app),
+        Json.write(mapOf("members" to members) + if (unknown) mapOf("unknown" to true) else mapOf()).toByteArray())
+    /** There are records here that this app has no note of. What their key left unsent then stays here, whoever's it is. */
+    internal fun noteUnknownKey(app: DeviceApp) {
+        if (!earlierKeysFile(app).isFile) noteEarlierMembers(app, listOf(), unknown = true)
+    }
 
     /** The library [account] removed this app's key: the app owes itself a new one, and [asks] that library again when given. */
     internal suspend fun owe(app: DeviceApp, account: String?, asks: LibraryAddress?) =
@@ -513,8 +526,7 @@ object ColophonDevice {
                 OwedKey(member, note?.account, null).takeIf { note == null || member in earlierMembers(app).orEmpty() }
             } ?: return owedFile(app).gone()
             if (member == owed.member) {
-                AtomicFile.write(earlierKeysFile(app),
-                    Json.write(mapOf("members" to earlierMembers(app).orEmpty() - owed.member + owed.member)).toByteArray())
+                noteEarlierMembers(app, earlierMembers(app).orEmpty() - owed.member + owed.member, unknown = !knowsEarlierMembers(app))
                 // A home keeps no push address of a removed device.
                 if (app.notes.read()?.account == owed.account) leaveLibrary(app, endsPushes = false)
                 for (kept in listOf(PASSKEY_FILE, UNSURE_PASSKEY_FILE, WAITING_KEY_FILE, ENDING_ACCESS_FILE)) File(app.privateDirectory, kept).gone()
