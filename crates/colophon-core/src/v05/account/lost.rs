@@ -81,6 +81,15 @@ pub(crate) struct HeldRecords {
     still_in: BTreeSet<String>,
 }
 impl HeldRecords {
+    /// Hold for each of these who read on, in a section, what cites the seq or a later one.
+    fn hold(&mut self, read_on: impl IntoIterator<Item = (String, String, u64)>) {
+        for (id, ns, first) in read_on {
+            self.still_in.insert(id);
+            let at = self.sections.entry(ns).or_insert(first);
+            *at = first.min(*at);
+        }
+    }
+
     /// Whether anything of `namespace` is held.
     pub(crate) fn section(&self, namespace: &str) -> bool {
         self.sections.contains_key(namespace)
@@ -403,6 +412,15 @@ impl Account {
         held_records(self.read_on(&self.lost_histories()))
     }
 
+    /// Hold also what was written, after the history that a home is at, for a section that someone reads `there` and no more
+    /// here.
+    pub(crate) fn hold_for_those_still_in(&self, there: &State, held: &mut HeldRecords) {
+        let first = there.history().len() as u64 + 1;
+        let now = readers(self.d.auth.state(), self.now_ms);
+        let on = readers(there, self.now_ms).into_iter().filter(|r| !now.contains(r));
+        held.hold(on.map(|(id, ns)| (id, ns, first)));
+    }
+
     /// The paths of the admitted records that are held.
     pub(crate) fn held_paths(&self) -> Vec<&str> {
         let held = self.held_records();
@@ -693,11 +711,7 @@ fn branch_to(objects: &Objects, tip: &str) -> Objects {
 
 fn held_records(read_on: Vec<(String, String, u64)>) -> HeldRecords {
     let mut out = HeldRecords::default();
-    for (id, ns, first) in read_on {
-        out.still_in.insert(id);
-        let at = out.sections.entry(ns).or_insert(first);
-        *at = first.min(*at);
-    }
+    out.hold(read_on);
     out
 }
 

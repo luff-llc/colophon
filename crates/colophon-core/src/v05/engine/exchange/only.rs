@@ -205,7 +205,7 @@ impl<S: RecordSource> Engine<S> {
         self.home_mut(home).only = Some(only);
         let go = planned?;
         let prefix = self.refused_authority_prefix(home);
-        let held = self.account.held_records();
+        let held = self.held_records(home);
         for path in &go {
             if !self.plan_push_path(home, endpoint, path.clone(), false, (prefix.as_ref(), &held, &BTreeSet::new())) {
                 // Judged a moment ago, so this is a store that no longer gives the same bytes.
@@ -236,7 +236,7 @@ impl<S: RecordSource> Engine<S> {
         waits.retain(|p| clock_key(p).is_some() && !remote.contains_key(p) && !go.contains(p));
         let earlier = self.earlier_ones(&go, &waits);
         let clocks = self.clocks_of_others(home, endpoint, &go, &waits);
-        let held = self.account.held_records();
+        let held = self.held_records(home);
         let prefix = self.refused_authority_prefix(home);
         let said = self.said(&go)?;
         let waiting: BTreeSet<String> = waits.iter().filter_map(|p| id_of(p)).collect();

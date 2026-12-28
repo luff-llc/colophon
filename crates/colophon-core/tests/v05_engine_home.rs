@@ -13,6 +13,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::encoding::{canonical, decode_base64};
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
 use colophon_core::v05::engine::offer::{HomeHolds, OfferEnd};
+use colophon_core::v05::engine::exchange::only::SendState;
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::account::CameSecond;
 use colophon_core::v05::records::Level;
@@ -1150,6 +1151,15 @@ fn another_app_follows_when_the_maker_takes_its_change_back() {
             if member {
                 engine_write(&mut other, &mut w.host, &src, LISTEN, "queue", json!({"episodes": ["under the change"]}));
             }
+            // Before the maker is back, whoever it removed is still in at the home.
+            let sent = |w: &World| w.s.sim.files.keys().filter(|path| path.starts_with(&format!("ops/{laptop}/"))).count();
+            if first && member {
+                for _ in 0..2 {
+                    now += 1_000;
+                    sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now);
+                    assert!(!removal || sent(&w) == 0, "{case}: nor is it sent meanwhile");
+                }
+            }
             now += 1_000;
             sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, now);
             assert_eq!((owner.account().head(), owner.late_changes().len()), (before.clone(), 1), "{case}");
@@ -1158,7 +1168,6 @@ fn another_app_follows_when_the_maker_takes_its_change_back() {
             assert_eq!(sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now), [], "{case}");
             assert_eq!((other.account().head(), other.late_changes().len()), (before.clone(), 1), "{case}");
             if member {
-                let sent = |w: &World| w.s.sim.files.keys().filter(|path| path.starts_with(&format!("ops/{laptop}/"))).count();
                 let under = sent(&w);
                 assert_eq!(under, usize::from(!removal), "{case}: what it wrote under a removal waits");
                 engine_write(&mut other, &mut w.host, &src, LISTEN, "queue", json!({"episodes": ["since"]}));
@@ -1173,6 +1182,96 @@ fn another_app_follows_when_the_maker_takes_its_change_back() {
                 assert_eq!((other.account().head(), other.late_changes().len()), (before, 2), "{case}: its own");
             }
         }
+    }
+}
+
+/// The owner removed someone while offline, and another app on these files, opened anew, reaches the home first. The removed
+/// one still reads there, so nothing written under the removal goes to the home for a section they read. All else does.
+/// It ends when the owner's app comes back, or when the library changes at the home in any other way. Then the person is
+/// told, and decides what happens with it.
+#[test]
+fn what_is_written_under_a_removal_that_the_home_lacks_stays_here() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        MakerBack,
+        ChangedElsewhere,
+    }
+    for (end, again) in [(End::MakerBack, true), (End::MakerBack, false), (End::ChangedElsewhere, false)] {
+        let case = format!("{end:?} removed again {again}");
+        let mut f = create(&["own", "shared"]);
+        let home = appoint_home(&mut f);
+        let [me, leaves] = [41, 42].map(|seed| f.host.identity(seed));
+        let both = [("own", "write"), ("shared", "write")];
+        admit(&mut f, &me, "Phone", "device", terms_for(&both), terms_for(&both));
+        admit(&mut f, &leaves, "Guest", "device", terms_for(&[("shared", "read")]), terms_for(&[("shared", "read")]));
+        let (src, elsewhere, d) = (MemSource::new(), MemSource::new(), f.d.clone());
+        src.store_account(&f.account);
+        elsewhere.store_account(&f.account);
+        let mut sim = SimHome::new(&f, &home, "https://home.example", NOW);
+        sim.up_to_date = true;
+        let mut host = std::mem::replace(&mut f.host, Host::new());
+        let mut owner = controller_engine(&f, &host, &src, &d, NOW);
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut sim, &host, NOW), []);
+        let removal = owner.account().begin_end_member(&leaves, std::slice::from_ref(&d)).unwrap();
+        engine_finish(&mut owner, &host, &src, removal);
+        let removed = owner.account().head();
+
+        let mut now = NOW + 600_000;
+        let mut other = member_engine(&f, &host, &src, &me, now);
+        let sent = |sim: &SimHome, section: &str| sim.files.keys().filter(|path| path.starts_with(&format!("ops/{me}/{section}/"))).count();
+        for (at, text) in ["one", "two"].into_iter().enumerate() {
+            for section in ["shared", "own"] {
+                engine_write(&mut other, &mut host, &src, section, "note", json!({"text": text}));
+            }
+            now += 1_000;
+            let faults = sync_pass(&mut other, &src, &home, &mut sim, &host, now);
+            assert!(matches!(&faults[..], [Fault::Refused { code, .. }] if code == "refused:late"), "{case}: {faults:?}");
+            assert_eq!((other.account().head(), sent(&sim, "shared"), sent(&sim, "own")), (removed.clone(), 0, at + 1), "{case}");
+        }
+
+        // Nor when it is asked for by name.
+        let named: Vec<String> = src.listing().iter().filter(|p| p.starts_with(&format!("ops/{me}/shared/"))).map(|p| p.rsplit_once('-').unwrap().1.trim_end_matches(".json").to_string()).collect();
+        other.exchange_only(&home, &named).unwrap();
+        now += 1_000;
+        sync_pass(&mut other, &src, &home, &mut sim, &host, now);
+        let answers = other.exchange_only_sent(&home);
+        assert!(answers.len() == 2 && answers.iter().all(|r| r.state == SendState::NotSent), "{case}: {answers:?}");
+        assert_eq!(sent(&sim, "shared"), 0, "{case}");
+        other.exchange_everything(&home).unwrap();
+
+        now += 1_000;
+        if end == End::MakerBack {
+            sync_pass(&mut owner, &src, &home, &mut sim, &host, now);
+        } else {
+            let mut other_owner = controller_engine(&f, &host, &elsewhere, &d, now);
+            let rekey = other_owner.account().begin_rekey(&["own".to_string()], std::slice::from_ref(&d), host.fresh()).unwrap();
+            engine_finish(&mut other_owner, &host, &elsewhere, rekey);
+            assert_eq!(sync_pass(&mut other_owner, &elsewhere, &home, &mut sim, &host, now), [], "{case}");
+        }
+        now += 1_000;
+        other.refresh(src.listing()).unwrap();
+        sync_pass(&mut other, &src, &home, &mut sim, &host, now);
+        now += 1_000;
+        assert_eq!(sync_pass(&mut other, &src, &home, &mut sim, &host, now), [], "{case}");
+        let told = other.notices(0, &Default::default(), &[]).came_second.unwrap();
+        // After a take-back the library hasn't come to the place they cite, so all four wait, and the two for the section
+        // that nobody reads on in can be written again at once.
+        let counts = if end == End::MakerBack { (0, 4, 2) } else { (2, 2, 0) };
+        assert_eq!((told.held, told.waiting, told.again), counts, "{case}");
+        assert_eq!((told.still_in, told.changes.len()), (vec![leaves.clone()], 1), "{case}");
+        assert_eq!(sent(&sim, "shared"), 0, "{case}");
+        if again {
+            let removal = owner.account().begin_end_member(&leaves, std::slice::from_ref(&d)).unwrap();
+            engine_finish(&mut owner, &host, &src, removal);
+            now += 1_000;
+            assert_eq!(sync_pass(&mut owner, &src, &home, &mut sim, &host, now), [], "{case}");
+            other.refresh(src.listing()).unwrap();
+        } else {
+            other.answer_came_second(told.changes.into_iter().map(|c| c.id));
+        }
+        now += 1_000;
+        assert_eq!(sync_pass(&mut other, &src, &home, &mut sim, &host, now), [], "{case}");
+        assert_eq!(sent(&sim, "shared"), 2, "{case}: it goes once the removal is there, or the person lets them stay");
     }
 }
 
