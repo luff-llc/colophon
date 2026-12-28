@@ -441,6 +441,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case accessWaiting(name: String, until: Date?)
         /// This device became a key of the library (after Make This Device a Key).
         case becameKey
+        /// This device became a key of the library to end someone's access, and there is more to say. `stillIn`: the one
+        /// whose access was to end still has it, because the rest failed.
+        indirect case becameKeyAnd(Kind, stillIn: String?)
         /// Removing the key `name` is part of a change that does more: the person sees all of it in Waiting Changes and
         /// finishes it there.
         case keyRemovedWithMore(name: String)
@@ -523,6 +526,8 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     /// The library has a key that doesn't say whose it is, with this device's name, or made with the library when this was its
     /// first device. Removing the device leaves that key: say so before, and point to Keys.
     public var mayHoldKey = false
+    /// Removing it first makes this device a key of the library, for good: the question before the removal says so.
+    public var makesThisDeviceAKey = false
     /// The parts it reads, changes and may only suggest changes to.
     public var reads: [String] = []
     public var changes: [String] = []
@@ -562,6 +567,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var followingApp: String?
     var account: String?
     public internal(set) var isAgent = false
+    /// Ending its access first makes this device a key of the library, for good: the question before that says so.
+    public var makesThisDeviceAKey = false
     var grantSequence: UInt64?
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes

@@ -40,6 +40,11 @@ sealed class LibraryFlowNotice {
     data object KeyPending : LibraryFlowNotice()
     /** Removing a key ([name]) waits out the library's delay: until [untilMs], when known. */
     data class KeyRemovalWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /**
+     * This device became a key of the library to end someone's access, and there is [other] to say. [stillIn]: the one whose
+     * access was to end still has it, because the rest failed.
+     */
+    data class BecameKeyAnd(val other: LibraryFlowNotice, val stillIn: String? = null) : LibraryFlowNotice()
     /** Device [name] was removed, but its key [key] is still one of the library's: the person removes it in Keys. */
     data class RemovedDeviceKeyStays(val name: String, val key: String, /** No other key changes keys: another one is added first. */ val isLastOwner: Boolean = false) : LibraryFlowNotice()
     /** Device [name] was removed. An older key, called [key] in Keys, which may be its own, stays ([LibraryDevice.mayHoldKey]): the person looks there. */
@@ -248,6 +253,8 @@ data class LibraryDevice(
     val mayHoldKey: Boolean = false,
     /** That key's name in Keys. */
     val mayHoldKeyName: String? = null,
+    /** Removing it first makes this device a key of the library, for good: the question before the removal says so. */
+    val makesThisDeviceAKey: Boolean = false,
 )
 
 /** An app or agent that was given access. [hasEnded]: its end passed; it stays listed so it can be given access again. */
@@ -266,6 +273,8 @@ data class LibraryAccess(
     val services: List<ServiceTerms>? = listOf(),
     /** An agent gets more only from a review of what it has ([DeviceLibraryFlow.renewalReview]). */
     val isAgent: Boolean = false,
+    /** Ending it first makes this device a key of the library, for good: the question before that says so. */
+    val makesThisDeviceAKey: Boolean = false,
     internal val account: String? = null,
     internal val since: ULong = 0uL,
 )

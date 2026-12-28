@@ -402,6 +402,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .changeNotFinishedHere:
             return "\(capitalThisDevice) can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. It can let devices in and change your library’s keys."
+        case .becameKeyAnd(let other, let stillIn):
+            return [notice(.becameKey, now: now), stillIn.map { "“\($0)” still has access to your library." }, notice(other, now: now)]
+                .compactMap { $0 }.joined(separator: " ")
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
         case .homeAddressInvalid: return "No home can have that address. It is https:// and a name of letters, digits, dots and hyphens, or an IPv4 address written in full, such as https://home.example.org."
         case .homeNeedsUpdate(let name):
@@ -716,13 +719,17 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return Self.sentenceCase(parts.joined(separator: " · "))
     }
     public static let removeDevice = "Remove"
-    /// Says what becomes of the device's key of the library too.
+    /// Before the person's yes, not after it: their passkey's prompt can't say it.
+    private func makesKey(_ it: Bool) -> String {
+        it ? "To do this, \(thisDevice) becomes a key of your library, and stays one. It can then let devices in and change your library’s keys without your passkey. " : ""
+    }
+    /// Says what becomes of the device's key of the library too, and when this device becomes one.
     public func removeDeviceConfirmation(_ device: LibraryDevice) -> (title: String, message: String) {
         let its = device.keyID == nil ? "" : " It is also a key of your library: its key is removed too, so it can’t change your library’s keys."
         let key = its + (!device.mayHoldKey ? "" : device.keyID != nil ? " It may also hold an older key of your library, which stays. Look in Keys afterwards, and remove it there if it is this device’s."
             : " It may also hold the key named “\(device.name)” in Keys, which stays. If that key is this device’s, remove it there too, or the device can still change your library.")
         return ("Remove “\(device.name)”?",
-                "Once removal syncs, it can’t receive updates or change your library.\(key) Files it already downloaded stay on it.")
+                makesKey(device.makesThisDeviceAKey) + "Once removal syncs, it can’t receive updates or change your library.\(key) Files it already downloaded stay on it.")
     }
 
     private static func suggestionLine(_ namespaces: [String]) -> String {
@@ -901,8 +908,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
          "Start a New Library")
     }
     public func accessHeader(_ name: String) -> String { "What “\(name)” can use" }
-    public func removeAccessConfirmation(_ name: String) -> (title: String, message: String) {
-        ("Remove access for “\(name)”?", "Once removal syncs, it can’t get new records or change your library. It keeps what it already read.")
+    /// Says when this device becomes a key of the library too.
+    public func removeAccessConfirmation(_ access: LibraryAccess) -> (title: String, message: String) {
+        ("Remove access for “\(access.name)”?", makesKey(access.makesThisDeviceAKey) + "Once removal syncs, it can’t get new records or change your library. It keeps what it already read.")
     }
 
     // MARK: Let a device in

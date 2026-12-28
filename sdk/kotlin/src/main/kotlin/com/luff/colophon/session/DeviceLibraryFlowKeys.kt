@@ -140,6 +140,7 @@ private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
     delayEnd(session)?.let { return say(LibraryFlowNotice.ChangeNeedsProposal(it)) }
     val own = KeyCustody.keyId(deviceOwner)
     if (!holdsPasskey(session.state.value)) throw SessionError.OwnerRequired()
+    if (heldBack(session.state.value, own)) throw SessionError.OwnerRequired()
     signWithPasskey(session)
     val label = ownKeyLabel(session, own)
     val outcome = try {
@@ -153,23 +154,45 @@ private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
 }
 
 /**
- * Whether this app can end someone's access now. That first takes in what every home holds, and a home takes a passkey's
- * signature only for reading the history. So where the passkey signs, this app's own key takes over, and becomes a key of
- * the library for it if it isn't one, with the passkey's yes. When that can't be done now, the notice says why.
+ * Whether ending someone's access makes this app's own key a key of the library first: the person is told so before they
+ * say yes ([LibraryDevice.makesThisDeviceAKey], [LibraryAccess.makesThisDeviceAKey]). Ending access first takes in what every
+ * home holds, and a home takes a passkey's signature only for reading the history.
  */
-internal suspend fun DeviceLibraryFlow.canEndAccess(session: ColophonSession): Boolean {
+internal fun DeviceLibraryFlow.becomesKeyToEndAccess(st: SessionState): Boolean {
+    val own = deviceOwnerId ?: return false
+    return st.homes.isNotEmpty() && !st.opensAlone(own) && holdsPasskey(st) && !heldBack(st, own) &&
+        st.notices.waiting.none { change -> change.addsKeys.any { it.id == own } }
+}
+
+/** Whether [own] is a key of the library that may not change it: a key that was put aside, or given less, stays so. */
+private fun heldBack(st: SessionState, own: String): Boolean =
+    st.libraryKeys.any { it.id == own && !it.provisional && (it.suspended || ControllerRole.CONTROL !in it.roles) }
+
+/** Whether a step made this app's own key a key of the library, however the step went on and as often as it runs. */
+internal class OwnKeyStep { var became = false }
+
+/**
+ * Whether this app can end someone's access now. Where the passkey signs, this app's own key takes over, and becomes a key of
+ * the library for it if it isn't one ([becomesKeyToEndAccess]), with the passkey's yes: only once every home answered, so that
+ * nobody is asked for a change that can't go on. When that can't be done now, the notice says why.
+ */
+internal suspend fun DeviceLibraryFlow.canEndAccess(session: ColophonSession, step: OwnKeyStep): Boolean {
     val own = deviceOwnerId ?: return true
     if (session.homes.isEmpty() || signingKeyId == own) return true
-    val st = session.state.value
-    if (!st.opensAlone(own)) {
-        if (!holdsPasskey(st)) return true
-        st.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }?.let {
+    if (!session.state.value.opensAlone(own)) {
+        if (!holdsPasskey(session.state.value)) return true
+        if (!session.syncWhole()) { say(LibraryFlowNotice.HomeNotAnswering); return false }
+        session.state.value.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }?.let {
             say(LibraryFlowNotice.WaitsForKeyChange(it.knownEnd(settings.now())))
             return false
         }
-        ownKeyAsked = true
-        addOwnKey(session)
-        if (!session.state.value.opensAlone(own)) return false
+        if (!session.state.value.opensAlone(own)) {
+            ownKeyAsked = true
+            try { addOwnKey(session) } finally { step.became = session.state.value.opensAlone(own) }
+            if (!step.became) return false
+            // Said with what the rest has to say, which syncs again itself.
+            say(null)
+        }
     }
     ownKeySigns = true
     chooseSigner(session)

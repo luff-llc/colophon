@@ -134,6 +134,8 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
         return checkNotNull(phone.flow.facts(phone.session.state.value).libraryAddress)
     }
 
+    fun phoneNamed(name: String): Phone = phones.single { it.name == name }
+
     fun pass(ms: Long) { now.addAndGet(ms) }
 
     suspend fun close() {

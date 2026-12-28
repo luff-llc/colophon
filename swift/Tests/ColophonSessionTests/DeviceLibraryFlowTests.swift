@@ -2868,7 +2868,17 @@ import ColophonHosts
         let (app, flow, session) = try await signedIn("Phone")
         let own = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
         #expect(!ColophonDevice.hasControl(own, in: session))
-        await flow.removeDevice(try #require(flow.devices.first { $0.id == first }))
+        let words = LibraryFlowWords(appName: "Phone", collection: "list", items: "items", device: "iPhone")
+        let shown = try #require(flow.devices.first { $0.id == first })
+        #expect(shown.makesThisDeviceAKey && !flow.devices.contains { $0.isThisDevice && $0.makesThisDeviceAKey })
+        #expect(words.removeDeviceConfirmation(shown).message.hasPrefix("To do this, this iPhone becomes a key of your library, and stays one."))
+        // One who wasn't told isn't made one.
+        var older = shown
+        older.makesThisDeviceAKey = false
+        await flow.removeDevice(older)
+        #expect(flow.notice?.cause == .changedMeanwhile, "\(String(describing: flow.notice))")
+        #expect(!ColophonDevice.hasControl(own, in: session) && flow.devices.contains { $0.id == first })
+        await flow.removeDevice(shown)
         #expect(session.members.contains { $0.id == first && $0.revokedAt != nil }, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
         #expect(flow.notice?.kind == .becameKey, "\(String(describing: flow.notice))")
         #expect(session.libraryKeys.contains { $0.id == own && $0.holder == session.memberID })
@@ -2878,11 +2888,161 @@ import ColophonHosts
         let again = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
         await again.start()
         let reopened = try #require(again.session, "\(again.state)")
-        await again.removeDevice(try #require(again.devices.first { $0.id == second }))
+        let last = try #require(again.devices.first { $0.id == second })
+        #expect(!last.makesThisDeviceAKey)
+        await again.removeDevice(last)
         #expect(reopened.members.contains { $0.id == second && $0.revokedAt != nil }, "\(String(describing: again.notice)) \(String(describing: again.lastFailure))")
         #expect(again.notice == nil, "\(String(describing: again.notice))")
         #expect(refused.withLock { $0 } == 0)
         await reopened.lock()
+    }
+
+    /// A device let in with the library's passkey alone, synced with its home.
+    private func letInByPasskey(_ fixture: Fixture, _ name: String, _ ceremonies: FlowPasskey,
+                                _ transport: any HomeTransport) async throws -> (flow: DeviceLibraryFlow, session: ColophonSession, own: String) {
+        let app = fixture.app(name, folder: true, items: MemoryKeychainItems(), transport: transport)
+        let flow = fixture.flow(app, named: name, ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        try await syncs(session)
+        return (flow, session, try await KeyCustody.keyID(of: app.keychain.ownerKeys))
+    }
+    /// A real home signs what it took a moment later.
+    private func syncs(_ session: ColophonSession) async throws {
+        var whole = await session.syncNow()
+        for _ in 0..<50 where !whole {
+            try await Task.sleep(for: .milliseconds(100))
+            whole = await session.syncNow()
+        }
+        try #require(whole, "\(session.homeIssues) \(session.lastError ?? "-")")
+    }
+
+    /// Without its home the phone asks for nothing. When the home is lost after the person's yes, they hear both: it is a
+    /// key, and the lost phone is still in.
+    @Test func aPhoneThatBecameAKeyAndLostItsHomeSaysBoth() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8), signsWithoutPRF: true)
+        let lost = try await letInByPasskey(fixture, "Lost", ceremonies, home)
+        let gone = try #require(lost.session.memberID)
+        await lost.session.lock()
+        let (flow, session, own) = try await letInByPasskey(fixture, "Phone", ceremonies, home)
+        let row = try #require(flow.devices.first { $0.id == gone })
+
+        let prompts = passkey.assertCount + passkey.prfRequests
+        home.online = false
+        await flow.removeDevice(row)
+        #expect(flow.notice?.kind == .couldNotFinish && flow.notice?.cause == .homeUnreachable, "\(String(describing: flow.notice))")
+        #expect(passkey.assertCount + passkey.prfRequests == prompts, "nobody was asked")
+        #expect(!session.libraryKeys.contains { $0.id == own } && flow.devices.contains { $0.id == gone })
+        home.online = true
+        try await syncs(session)
+
+        // The home takes the key, and then nothing answers.
+        let cut = OSAllocatedUnfairLock(initialState: false)
+        home.answer = { request in
+            cut.withLock { isCut in
+                if isCut { return HttpAnswer(status: 503, headers: [], body: Data()) }
+                if request.method == .post, request.url.hasSuffix("/authority") { isCut = true }
+                return nil
+            }
+        }
+        await flow.removeDevice(row)
+        let said = try #require(flow.notice)
+        if case .becameKeyAnd(_, let stillIn) = said.kind { #expect(stillIn == row.name) } else { Issue.record("\(said) \(String(describing: flow.lastFailure))") }
+        let words = LibraryFlowWords(appName: "Phone", collection: "list", items: "items", device: "iPhone").notice(said)
+        #expect(words.contains("is a key of your library now") && words.contains("“\(row.name)” still has access to your library."), "\(words)")
+        #expect(ColophonDevice.hasControl(own, in: session) && flow.devices.contains { $0.id == gone })
+
+        // Once the home is back it goes on, and asks for nothing more.
+        home.answer = nil
+        try await syncs(session)
+        let left = try #require(flow.devices.first { $0.id == gone })
+        #expect(!left.makesThisDeviceAKey)
+        let asked = passkey.assertCount + passkey.prfRequests
+        await flow.removeDevice(left)
+        #expect(flow.notice == nil, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(!flow.devices.contains { $0.id == gone })
+        #expect(passkey.assertCount + passkey.prfRequests == asked)
+        await session.lock()
+    }
+
+    /// An agent's access ends the same way, and what else there is to say of a removed device doesn't take the place of what
+    /// became of this one.
+    @Test func aPhoneThatBecameAKeySaysTheRestToo() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8), signsWithoutPRF: true)
+        let lost = try await letInByPasskey(fixture, "Lost", ceremonies, home)
+        let gone = try #require(lost.session.memberID)
+        await lost.session.lock()
+        let words = LibraryFlowWords(appName: "Phone", collection: "list", items: "items", device: "iPhone")
+
+        let (flow, session, own) = try await letInByPasskey(fixture, "Phone", ceremonies, home)
+        let line = try await requestLine(fixture, account: account, label: "Helper", kind: .agent,
+                                         terms: ["records": [["namespace": "reading.saved", "access": "read"]]])
+        await flow.allow(try #require(await flow.read(code: line, from: .camera)))
+        try await syncs(session)
+        let helper = try #require(flow.access.first { $0.isAgent }, "\(String(describing: flow.notice))")
+        #expect(helper.makesThisDeviceAKey && words.removeAccessConfirmation(helper).message.contains("becomes a key of your library, and stays one"))
+        await flow.removeAccess(helper.id)
+        #expect(flow.notice?.kind == .becameKey, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(ColophonDevice.hasControl(own, in: session) && !flow.access.contains { $0.id == helper.id })
+        await session.lock()
+
+        let pad = try await letInByPasskey(fixture, "Pad", ceremonies, home)
+        let name = try #require(pad.flow.devices.first { $0.id == gone }).name
+        // An older key with the lost phone's name.
+        try await pad.session.addController(SoftwareKeys(), label: name, roles: [.approve, .control])
+        try await syncs(pad.session)
+        let row = try #require(pad.flow.devices.first { $0.id == gone })
+        #expect(row.mayHoldKey && row.makesThisDeviceAKey, "\(row)")
+        await pad.flow.removeDevice(row)
+        #expect(pad.flow.notice?.kind == .becameKeyAnd(.deviceMayHoldKey(name: row.name), stillIn: nil),
+                "\(String(describing: pad.flow.notice)) \(String(describing: pad.flow.lastFailure))")
+        #expect(!pad.flow.devices.contains { $0.id == gone })
+        await pad.session.lock()
+    }
+
+    /// The same at the home people run, which takes the passkey's signature for the history alone.
+    @Test(.timeLimit(.minutes(10))) func aPhoneLetInByThePasskeyRemovesAnotherAtARealHome() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let app = fixture.app("Owner")
+        let owner = try await ColophonDevice.create(app, home: nil, owner: app.keychain.ownerKeys)
+        let account = try #require(owner.libraryID)
+        let relay = RelayHome(base: fixture.homeBase.appendingPathComponent(account).absoluteString)
+        defer { relay.stop() }
+        let transport = relay.transport()
+        let configuration = HomeConfiguration(endpoint: try #require(URL(string: relay.base + "/")), request: { account in
+            try relay.start(account: account)
+            return try relay.memberRequest(account: account)
+        }, transport: transport)
+        let appointed = try await owner.appointHomes([configuration],
+            adding: (key: passkey, label: "LUFF library December 2026", roles: [.approve, .control, .recover]))
+        #expect(appointed == .done)
+        try await syncs(owner)
+        await owner.lock()
+
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8), signsWithoutPRF: true)
+        let lost = try await letInByPasskey(fixture, "Lost", ceremonies, transport)
+        let gone = try #require(lost.session.memberID)
+        await lost.session.lock()
+        let (flow, session, own) = try await letInByPasskey(fixture, "Phone", ceremonies, transport)
+        let row = try #require(flow.devices.first { $0.id == gone })
+        #expect(row.makesThisDeviceAKey)
+        await flow.removeDevice(row)
+        #expect(flow.notice?.kind == .becameKey, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure)) \(session.homeIssues)")
+        #expect(ColophonDevice.hasControl(own, in: session) && !flow.devices.contains { $0.id == gone })
+        try await syncs(session)
+        await session.lock()
+
+        // The home holds both: whoever signs in next sees them.
+        let another = try await letInByPasskey(fixture, "Pad", ceremonies, transport)
+        #expect(!another.flow.devices.contains { $0.id == gone } && another.session.libraryKeys.contains { $0.id == own })
+        await another.session.lock()
     }
 
     /// A phone, let in by the passkey, that writes two things its home never gets, and another device that owns the library.

@@ -1,7 +1,11 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.AccountMemberKind
+import com.luff.colophon.AccountRequest
 import com.luff.colophon.HttpMethod
+import com.luff.colophon.RequestSpec
+import com.luff.colophon.Signature
+import com.luff.colophon.accountFormatDate
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -41,6 +45,11 @@ class RemoveDeviceTest {
             fun out(id: String) = phone.session.state.value.members.first { it.id == id }.revokedAt != null
             val first = page().devices.single { it.name.endsWith("Lost") }
             assertEquals(BecomeKey.WithPasskey, page().becomeKey)
+            // The person reads before their yes what else it does.
+            val words = LibraryFlowWords("Taupe", "notes")
+            fun said(id: String) = words.confirmRemoveDevice(page().devices.single { it.id == id }).lines.any { "becomes a key of your library, and stays one" in it }
+            assertTrue(said(first.id))
+            assertTrue(page().devices.filter { it.makesThisDeviceAKey }.none { it.isThisDevice })
 
             // The person closes the passkey's prompt: nothing changed, and they hear why.
             test.closesPrompt = true
@@ -51,6 +60,7 @@ class RemoveDeviceTest {
 
             phone.flow.removeDevice(first.id)
             assertTrue(out(first.id), "${phone.flow.notice.value} ${phone.session.lastError}")
+            assertTrue(phone.session.libraryKeys.none { it.id == first.keyId }, "the lost phone's own key goes with it")
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, phone.flow.notice.value)
             assertNull(page().becomeKey)
 
@@ -59,9 +69,147 @@ class RemoveDeviceTest {
             phone.launch().start()
             test.sync(phone)
             val second = page().devices.single { it.name.endsWith("Pad") }
+            assertTrue(!said(second.id))
             phone.flow.removeDevice(second.id)
             assertTrue(out(second.id), "${phone.flow.notice.value} ${phone.session.lastError}")
             assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value)
+        } finally { test.close() }
+    }
+
+    /** A library made on "Lost", and a phone with the passkey alone. */
+    private suspend fun PhonesAtAHome.passkeyPhone(): PhonesAtAHome.Phone {
+        val lost = Phone("Lost"); val phone = Phone("Phone"); val address = library(lost)
+        sync(lost)
+        phone.flow.start(); phone.flow.signInWithPasskey(address)
+        assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value)
+        sync(phone)
+        sync(lost)
+        return phone
+    }
+    private fun PhonesAtAHome.Phone.page() = flow.facts(session.state.value)
+    private fun PhonesAtAHome.Phone.isKey() = session.libraryKeys.any { it.holder == session.state.value.memberId }
+
+    /** Without its home the phone asks for nothing. When the home is lost after the person's yes, they hear both: it is a key, and the lost phone is still in. */
+    @Test(timeout = 300_000)
+    fun aPasskeyPhoneThatLosesItsHomeSaysWhatItDid() = runBlocking<Unit> {
+        val test = PhonesAtAHome("passkey-cut")
+        try {
+            val phone = test.passkeyPhone(); val words = LibraryFlowWords("Taupe", "notes")
+            val lost = phone.page().devices.single { !it.isThisDevice }
+            test.closesPrompt = true
+            phone.online = false
+            phone.flow.removeDevice(lost.id)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.HomeNotAnswering, phone.flow.notice.value)
+            assertTrue(test.closesPrompt, "nobody was asked")
+            assertTrue(!phone.isKey() && phone.page().devices.any { it.id == lost.id })
+            test.closesPrompt = false
+            phone.online = true
+
+            // The phone's key signs that it wants to be one right before the passkey's prompt.
+            phone.signing = { phone.online = false }
+            phone.flow.removeDevice(lost.id)
+            phone.signing = {}
+            val both = LibraryFlowNotice.BecameKeyAnd(LibraryFlowNotice.HomeNotAnswering, lost.name)
+            assertEquals<LibraryFlowNotice?>(both, phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(phone.isKey() && phone.page().devices.any { it.id == lost.id })
+            val said = words.notice(both)
+            assertTrue("is a key of your library now" in said && "“${lost.name}” still has access" in said && "home isn’t answering" in said, said)
+
+            // Once the home is back it goes on, and asks for nothing more.
+            phone.online = true
+            test.sync(phone)
+            assertTrue(!phone.page().devices.single { it.id == lost.id }.makesThisDeviceAKey)
+            phone.flow.removeDevice(lost.id)
+            assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(phone.page().devices.none { it.id == lost.id })
+        } finally { test.close() }
+    }
+
+    /** What else there is to say of the removed device doesn't take the place of what became of this one, nor the other way round. */
+    @Test(timeout = 300_000)
+    fun aPasskeyPhoneSaysTheRestToo() = runBlocking<Unit> {
+        val test = PhonesAtAHome("passkey-both")
+        try {
+            val phone = test.passkeyPhone(); val lost = test.phoneNamed("Lost")
+            val pad = test.Phone("Pad")
+            pad.flow.start(); pad.flow.signInWithPasskey(phone.page().libraryAddress!!); test.sync(pad); test.sync(phone); test.sync(lost)
+            val row = phone.page().devices.single { it.name.endsWith("Pad") }
+            // An older key with the pad's name.
+            lost.session.appointHomes(listOf(), AdditionalController(SoftwareKeys(), row.name, ColophonDevice.OWNER_ROLES))
+            test.sync(lost); test.sync(phone)
+            // Someone couldn't follow the removal: it runs again after the person's answer.
+            val old = LibraryLeftBehind("a", "Old tablet")
+            phone.signing = {
+                if (phone.isKey() && old.id !in currentCoroutineContext()[LeavingBehindChosen]?.ids.orEmpty()) throw SessionError.LeavesBehind(listOf(old))
+            }
+            phone.flow.removeDevice(row.id)
+            assertEquals(LibraryLeavingBehind(listOf(old)), phone.flow.leavingBehind.value, "${phone.flow.notice.value} ${phone.session.lastError}")
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, phone.flow.notice.value)
+            assertTrue(phone.isKey() && phone.page().devices.any { it.id == row.id })
+            phone.flow.continueLeavingBehind()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKeyAnd(LibraryFlowNotice.RemovedDeviceMayHoldKey(row.name)), phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(phone.page().devices.none { it.id == row.id })
+        } finally { test.close() }
+    }
+
+    /** An agent's access ends the same way. Where changes wait nothing is started, and a key put aside is not called a key. */
+    @Test(timeout = 300_000)
+    fun aPasskeyPhoneEndsAnAgentsAccess() = runBlocking<Unit> {
+        val test = PhonesAtAHome("passkey-agent")
+        try {
+            val phone = test.passkeyPhone(); val lost = test.phoneNamed("Lost"); val words = LibraryFlowWords("Taupe", "notes")
+            val keys = SoftwareKeys(); val public = keys.publicKeys()
+            val raw = AccountRequest.prepare(RequestSpec(lost.session.libraryId!!, public.signing, public.agreement, "Book helper", AccountMemberKind.AGENT,
+                """{"records":[{"access":"read","namespace":"notes"}]}""", accountFormatDate(test.now.get() - 1000), null, null, listOf())).use { r ->
+                r.finish(Signature(keys.sign(r.step().body), null, null)).raw
+            }
+            val asked = lost.session.scanRequest(raw)
+            lost.session.approve(asked.request, asked.pairing, ServiceGrant(listOf(), records = listOf("notes")))
+            test.sync(lost); test.sync(phone)
+            val row = phone.page().access.single()
+            assertTrue(row.makesThisDeviceAKey && words.confirmEndAccess(row).lines.any { "becomes a key of your library" in it })
+
+            // Its own key as someone put it aside: nothing here makes it a key again, and nothing says so.
+            val st = phone.session.state.value; val own = assertNotNull(phone.flow.deviceOwnerId)
+            val aside = st.libraryKeys.first { it.holder != null }.copy(id = own, holder = st.memberId, suspended = true)
+            assertTrue(!phone.flow.becomesKeyToEndAccess(st.copy(libraryKeys = st.libraryKeys + aside)))
+            assertTrue(!phone.flow.becomesKeyToEndAccess(st.copy(libraryKeys = st.libraryKeys + aside.copy(suspended = false, roles = listOf(com.luff.colophon.ControllerRole.APPROVE)))))
+            assertTrue(phone.flow.becomesKeyToEndAccess(st))
+
+            phone.flow.removeAccess(row.id)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(phone.isKey() && phone.page().access.isEmpty())
+        } finally { test.close() }
+
+        val slow = PhonesAtAHome("passkey-waits")
+        try {
+            val phone = slow.passkeyPhone(); val lost = slow.phoneNamed("Lost")
+            val veto = lost.page().keys.single { it.kind == LibraryKey.Kind.THIS_DEVICE }.id
+            lost.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"$veto"}}""")
+            slow.sync(lost); slow.sync(phone)
+            slow.closesPrompt = true
+            phone.flow.removeDevice(phone.page().devices.single { !it.isThisDevice }.id)
+            assertIs<LibraryFlowNotice.ChangeNeedsProposal>(phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(slow.closesPrompt && !phone.isKey(), "nobody was asked")
+        } finally { slow.close() }
+    }
+
+    /** A phone let in without the passkey can't remove anyone, and becomes nothing. */
+    @Test(timeout = 300_000)
+    fun aPhoneWithoutThePasskeyBecomesNoKey() = runBlocking<Unit> {
+        val test = PhonesAtAHome("no-passkey")
+        try {
+            val lost = test.Phone("Lost"); val phone = test.Phone("Phone"); val address = test.library(lost)
+            phone.flow.start(); phone.flow.askAnotherDevice(address)
+            lost.flow.allow(assertNotNull(lost.flow.read(phone.waiting.code, RequestSource.CAMERA)))
+            test.sync(lost)
+            phone.flow.checkWaiting()
+            test.sync(phone)
+            val row = phone.page().devices.single { !it.isThisDevice }
+            assertTrue(!row.makesThisDeviceAKey)
+            phone.flow.removeDevice(row.id)
+            assertNotNull(phone.flow.notice.value)
+            assertTrue(!phone.isKey() && phone.page().devices.any { it.id == row.id })
         } finally { test.close() }
     }
 
