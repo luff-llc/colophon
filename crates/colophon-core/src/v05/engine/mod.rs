@@ -1107,7 +1107,7 @@ impl<S: RecordSource> Engine<S> {
         let mut changed: Vec<String> = self
             .restored
             .iter()
-            .filter(|(p, e)| !is_replaceable(p) && self.ix.have.get(*p).is_some_and(|h| h.sha != sha_of(e)))
+            .filter(|(p, e)| !p.starts_with("heads/") && self.ix.have.get(*p).is_some_and(|h| h.sha != sha_of(e)))
             .map(|(p, _)| p.clone())
             .collect();
         changed.sort();
