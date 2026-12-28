@@ -2295,7 +2295,7 @@ impl<S: RecordSource> Engine<S> {
     /// What isn't sent to `home` for who could read it there: what waits for the person's answer to a change that came
     /// second, and what was written under a change that this home calls too late. That one may never happen, and until the
     /// device that made it takes it back, whoever it removed is still in at the home.
-    pub(super) fn held_records(&self, home: &str) -> HeldRecords {
+    fn held_records(&self, home: &str) -> HeldRecords {
         let mut held = self.account.held_records();
         if self.exchange.homes[home].authority_late {
             if let Some(there) = self.refused_authority_prefix(home) {
