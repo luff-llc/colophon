@@ -1,7 +1,8 @@
 //! Records held here whose writer is out, which the entry that ended it didn't keep, and which no home is known to have.
 //! What a device wrote and never sent under an earlier key of its own is the usual case (`unsent.rs`).
 //!
-//! **They never leave this device** (`Engine::stays_here`). That is the guard, and it doesn't turn on any clock.
+//! **They don't leave this device unasked** (`Engine::waits_for_its_person`). That is the guard, and it doesn't turn on
+//! any clock.
 //!
 //! **Nor do their clocks count here**, so that nothing waits for them. If they counted, this device alone would take a
 //! record far above the rest for one within the bound ([`crate::v05::records::Reach`]). Whatever it wrote next would lie
@@ -10,16 +11,12 @@
 //! In a library with a home, "nobody else has them" is what the homes list. Until a device has read that list, and for a
 //! record that reached it by a shared folder and no home yet, it counts less than others do. That ends with the listing. In a
 //! library without a home nothing would end it, so there everything counts, and what a device writes in that time can be
-//! measured from such a record.
-//!
-//! **What this device wrote on top of one stays here too** once there is a home, for good. It could have no effect there,
-//! until the others' clocks had caught up: then it would come up over all that was written since, and nobody would have said
-//! yes to that. So it has no effect here either and is in the list the person picks from ([`super::UnsentChanges`]). What the
-//! device writes from then on goes, and doesn't name it as the one before ([`Account::own_tips`]). One a home has already can't be held any more
-//! (`Notices::held_back` says so).
+//! measured from such a record. It goes to the next home alone and waits there: it has its effect, here too, once the person
+//! picked the old change or the clocks there have caught up. What the device writes from then on doesn't wait with it
+//! (`Notices::held_back` tells the person).
 use super::{Account, Changes};
-use crate::v05::live::ClockKey;
-use crate::v05::records::{Judged, Outcome};
+use crate::v05::live::{AtHome, ClockKey, DurableIndex};
+use crate::v05::records::{Judged, Outcome, Reach};
 use crate::v05::Reason;
 use crate::v05::Result;
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,77 +50,45 @@ impl Account {
         out
     }
 
-    /// The paths of the records whose clocks don't count here now: all of `left_behind_by_others`, and those of this
-    /// device that stayed so far.
-    pub(crate) fn uncounted_now(&self, at_a_home: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
-        if !self.d.auth.state().is_v1() {
-            return BTreeSet::new();
-        }
-        let left = self.left_behind_by_others(at_a_home).into_values().flat_map(BTreeMap::into_values);
-        let mine = format!("ops/{}/", self.me.id());
-        let stayed = self.uncounted.iter().filter(|path| path.starts_with(&mine) && !at_a_home(path));
-        let mut out: BTreeSet<String> = left.chain(stayed.cloned()).collect();
-        // Where the saved state is gone, the records still say which ones were stepped over.
-        for (ns, left) in self.left_behind_by_others(at_a_home) {
-            let lowest = left.keys().next().map_or(0, |key| key.0);
-            let (aside, own) = self.stepped_over(&ns);
-            let stay = own.into_iter().filter(|(digest, j)| aside.contains(digest) && j.clock > lowest && !at_a_home(&j.path));
-            out.extend(stay.map(|(_, j)| j.path.clone()));
+    /// The fewest of `left` that something this device wrote is measured from.
+    pub(crate) fn rests_on(&self, left: &Left) -> BTreeSet<String> {
+        let me = self.me.id();
+        let mut out = BTreeSet::new();
+        for (ns, left) in left {
+            let clocks = self.d.judgement.records.iter().filter(|j| {
+                j.namespace.as_ref() == Some(ns) && (j.reach != Reach::None || self.uncounted.contains(&j.path))
+            });
+            let clocks = clocks.filter_map(|j| Some((j.clock, j.author.clone()?, j.id.clone()?))).collect();
+            let live = self.d.live.heads.iter().filter(|head| head.author == me && head.namespace == *ns);
+            let home = AtHome {
+                lacks: left.keys().cloned().collect(),
+                live: live.map(|head| (head.generation, head.author.clone(), head.id.clone())).collect(),
+                ..AtHome::default()
+            };
+            let needed = DurableIndex::of_clocks(ns, clocks).built_on(ns, me, &home);
+            out.extend(needed.iter().filter_map(|key| left.get(key).cloned()));
         }
         out
     }
 
-    /// The records of this device in `ns` by digest, and which of them were stepped over: what it wrote next has the same
-    /// one before it, though it is later, and a lower clock. What goes on from such a one falls with it.
-    fn stepped_over(&self, ns: &str) -> (BTreeSet<&str>, BTreeMap<&str, &Judged>) {
-        let mine = self.d.judgement.records.iter().filter(|j| {
-            j.author.as_deref() == Some(self.me.id())
+    /// The paths of the records whose clocks don't count here now: all of `left_behind_by_others`. What this device wrote
+    /// on top of one has no effect here either, as it has none for the others, and what it writes next doesn't wait with it.
+    pub(crate) fn uncounted_now(&self, may_go: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
+        if !self.d.auth.state().is_v1() {
+            return BTreeSet::new();
+        }
+        self.left_behind_by_others(may_go).into_values().flat_map(BTreeMap::into_values).collect()
+    }
+
+    /// How many records of this device in `ns` lie too far above the rest to have effect.
+    pub(crate) fn too_far_ahead(&self, ns: &str) -> u64 {
+        let me = self.me.id();
+        let far = |j: &&Arc<Judged>| {
+            j.author.as_deref() == Some(me)
                 && j.namespace.as_deref() == Some(ns)
-                && !j.live
-                && !matches!(j.outcome, Outcome::Invalid(_))
-        });
-        let own: BTreeMap<&str, &Judged> = mine.filter_map(|j| Some((j.digest.as_deref()?, &**j))).collect();
-        let mut after: BTreeMap<Option<&str>, Vec<(&str, &Judged)>> = BTreeMap::new();
-        for (digest, j) in &own {
-            after.entry(j.previous.as_deref()).or_default().push((digest, j));
-        }
-        let over = |a: &Judged, b: &Judged| b.clock < a.clock && b.created_ms >= a.created_ms;
-        let mut next: Vec<&str> = own.iter().filter(|(_, j)| self.uncounted.contains(&j.path)).map(|(digest, _)| *digest).collect();
-        for beside in after.values().filter(|beside| beside.len() > 1) {
-            next.extend(beside.iter().filter(|(_, a)| beside.iter().any(|(_, b)| over(a, b))).map(|(digest, _)| *digest));
-        }
-        let mut aside = BTreeSet::new();
-        while let Some(digest) = next.pop() {
-            if aside.insert(digest) {
-                next.extend(after.get(&Some(digest)).into_iter().flatten().map(|(digest, _)| *digest));
-            }
-        }
-        (aside, own)
-    }
-
-    /// The ends of this device's chain in `ns`: what its next record there names as the one before, if it is one. A record
-    /// that stays here is none, nor one that was stepped over: only what was written after it goes on.
-    pub(super) fn own_tips(&self, ns: &str) -> Vec<String> {
-        let tips = self.d.windex.tips.get(&(self.me.id().to_owned(), ns.to_owned())).map_or(&[][..], Vec::as_slice);
-        let mine = format!("ops/{}/{ns}/", self.me.id());
-        if tips.len() < 2 && !self.uncounted.iter().any(|path| path.starts_with(&mine)) {
-            return tips.to_vec();
-        }
-        let (aside, own) = self.stepped_over(ns);
-        let goes_on = || own.iter().filter(|(digest, _)| !aside.contains(*digest));
-        let named: BTreeSet<&str> = goes_on().filter_map(|(_, j)| j.previous.as_deref()).collect();
-        goes_on().filter(|(digest, _)| !named.contains(*digest)).map(|(digest, _)| (*digest).to_owned()).collect()
-    }
-
-    /// The records of this device that lie too far above the rest to have effect, or stay here because they did.
-    pub(crate) fn too_far_ahead(&self) -> impl Iterator<Item = &Judged> {
-        let mine = |j: &&Judged| j.author.as_deref() == Some(self.me.id()) && too_far(j);
-        self.d.judgement.records.iter().map(|j| &**j).filter(mine)
-    }
-
-    /// Whether the record at `path` is one of those.
-    pub(crate) fn is_too_far_ahead(&self, path: &str, bytes: &[u8]) -> bool {
-        self.judged_exact(path, bytes).is_some_and(|j| j.author.as_deref() == Some(self.me.id()) && too_far(j))
+                && j.outcome == Outcome::Refused(Reason::ClockJump.as_str())
+        };
+        self.d.judgement.records.iter().filter(far).count() as u64
     }
 
     /// Judge without the clocks of the records at these paths. What that changed, unless they are the same as before.
@@ -139,8 +104,4 @@ impl Account {
     pub(crate) fn uncounted(&self) -> &BTreeSet<String> {
         &self.uncounted
     }
-}
-
-fn too_far(j: &Judged) -> bool {
-    j.outcome == Outcome::Refused(Reason::ClockJump.as_str())
 }

@@ -728,7 +728,7 @@ struct RevokeInfo {
 #[derive(Clone, Debug)]
 pub struct RecordAuthority {
     modules: crate::domain::ModuleRegistry,
-    /// The paths of records held whose clocks don't count here, as no home has them. One whose writer is in has no effect.
+    /// The paths of records held whose clocks don't count here, as no home has them.
     uncounted: std::sync::Arc<BTreeSet<String>>,
     state: State,
     authority_seq: u64,
@@ -2117,12 +2117,6 @@ fn judge_candidate(
         j.outcome = Outcome::Refused("notGranted");
         return j;
     };
-    let left_out = auth.uncounted.contains(&c.path);
-    // One of this device's own that stays here: its clock could not count, and does not later either.
-    if left_out && member.revoked_seq.is_none() {
-        j.outcome = Outcome::Refused(Reason::ClockJump.as_str());
-        return j;
-    }
     let highest_clock = st.highest.get(&hd.namespace).copied().unwrap_or(0);
     let mut count = |j: &mut Judged| {
         j.reach = if hd.clock <= highest_clock.saturating_add(CLOCK_AHEAD) { Reach::Counts } else { Reach::TooFar };
@@ -2130,6 +2124,7 @@ fn judge_candidate(
             st.highest.insert(hd.namespace.clone(), highest_clock.max(hd.clock));
         }
     };
+    let left_out = auth.uncounted.contains(&c.path);
     if auth.state().is_v1() && hd.authority >= member.granted_seq && !left_out {
         count(&mut j);
     }

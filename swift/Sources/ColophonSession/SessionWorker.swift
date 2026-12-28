@@ -1412,12 +1412,13 @@ actor SessionWorker {
         return try ApartRecords(beside: medium, earlier: try earlierMembers(), held: Set(medium.listing().map(\.path)))
     }
 
-    /// What this device wrote and the library never took.
+    /// What an earlier key of this device wrote and the library never took.
     func unsentChanges() async throws -> UnsentChanges {
         try await gated {
             try await unlockIfPossible()
             guard let engine, !locked, !combining else { throw SessionError.notReady }
             let earlier = try earlierMembers()
+            guard !earlier.isEmpty else { return UnsentChanges() }
             let of = try apartRecords().unsent(earlier)
             return try UnsentChanges(json: try await engine.run { try $0.unsentJson(of: of) })
         }

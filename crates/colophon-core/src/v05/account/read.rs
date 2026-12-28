@@ -306,25 +306,25 @@ pub struct Notices {
     pub no_home: bool,
     /// Changes made here that lost to another device's, and what this member wrote since.
     pub came_second: Option<super::CameSecond>,
-    /// Sections where something this device wrote has no effect. The engine fills it (`Engine::notices`).
+    /// Sections where something this device wrote waits for older changes. The engine fills it (`Engine::notices`).
     #[serde(default)]
     pub held_back: Vec<HeldBack>,
     /// Semantic warning codes for the law in force.
     pub law_warnings: Vec<String>,
 }
 
-/// Changes of this device that have no effect, here or elsewhere. They were made on top of records that no home has and
-/// that go nowhere: the writer is out and the removal didn't keep them.
+/// Changes this device made on top of records that no home has and that go nowhere unasked: the writer is out and the
+/// removal didn't keep them. They have no effect, here or elsewhere, until those are there or the others have written enough.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldBack {
     /// The section.
     pub namespace: String,
-    /// How many stay on this device until the person picks them to be written again ([`super::UnsentChanges`]).
-    pub here: u64,
-    /// How many a home has already. They take effect by themselves once the others have written enough, in the place they
-    /// were written for: over what was written since.
-    pub at_home: u64,
+    /// How many changes of this device wait.
+    pub changes: u64,
+    /// The operation IDs they wait for, by who wrote them. One of an earlier key of this device is in
+    /// [`super::UnsentChanges`], where the person can pick it. For another's only an owner's device that has it can help.
+    pub waits_for: Vec<(String, String)>,
 }
 
 /// A share a member is owed (§9.4): an epoch of a namespace in its scope that no epoch object

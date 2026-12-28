@@ -303,7 +303,7 @@ export interface SessionNotices {
   vaultRetiring: boolean;
   /** Changes made on this device that lost to another device's, and what it wrote under them. */
   cameSecond?: CameSecond;
-  /** Changes made on this device that have no effect, because they rest on older ones no home has. Say so: nobody sees them, this device neither. */
+  /** Changes made on this device that wait for older ones no home has. Say so: until then nobody has them, this device neither. */
   heldBack: HeldBack[];
   /** Changes the homes refused (`ChangeRefused`) that were made after all. Nobody should make them again. Answered as `cameSecond` is. */
   madeAfterAll: LostChange[];

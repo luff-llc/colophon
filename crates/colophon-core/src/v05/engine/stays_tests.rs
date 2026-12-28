@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use crate::v05::history::stage1_tests::support::{admit, appoint_home, b64, create, run, terms_for, MemSource, DEVICE_KEY, HOUR, T0};
 
 #[test]
-fn a_record_of_a_writer_who_is_out_is_never_handed_in() {
+fn a_record_that_waits_for_its_person_is_never_handed_in() {
     let mut f = create(&["notes"]);
     let home = appoint_home(&mut f);
     let [old, new, other] = [31, 32, 33].map(|seed| f.host.identity(seed));
@@ -55,10 +55,6 @@ fn a_record_of_a_writer_who_is_out_is_never_handed_in() {
     // A home that names the place but holds another file there doesn't have it.
     e.home_mut(&home).remote.insert(left.clone(), "0".repeat(64));
     assert!(!goes(&mut e, &left));
-    // Nor does it go once it was written again.
-    e.note_written_again([left.clone()]);
-    assert!(!goes(&mut e, &left));
-    let have = e.ix.have[&left].sha;
-    e.home_mut(&home).remote.insert(left.clone(), super::super::hex(&have));
-    assert!(goes(&mut e, &left), "a home has it already");
+    e.note_picked([left.clone()]);
+    assert!(goes(&mut e, &left), "the person picked it");
 }

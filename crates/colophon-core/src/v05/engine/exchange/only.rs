@@ -234,7 +234,7 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut waits = self.local_paths(false);
         waits.retain(|p| clock_key(p).is_some() && !remote.contains_key(p) && !go.contains(p));
-        let earlier = self.earlier_ones(endpoint, &go, &waits);
+        let earlier = self.earlier_ones(&go, &waits);
         let clocks = self.clocks_of_others(home, endpoint, &go, &waits);
         let held = self.account.held_records();
         let prefix = self.refused_authority_prefix(home);
@@ -308,23 +308,21 @@ impl<S: RecordSource> Engine<S> {
 
     /// For each path of `go`, this device's own records in the section that wait, aren't listed and come before it: those
     /// with a lower clock, and the one it names as the one before, whose clock can be as high where it stopped counting
-    /// since. One that stays here for good ([`Engine::stays_here`]) only where it is named. Not by following those names
-    /// further: they lead nowhere past a record that the home has already, or that can't be read just now. A retained live copy is no part of the chain (§9.5).
-    fn earlier_ones(&mut self, endpoint: &str, go: &[String], waits: &[String]) -> Needs {
+    /// since. Not by following those names further: they lead nowhere past a record that the home has already, or that
+    /// can't be read just now. A retained live copy is no part of the chain (§9.5).
+    fn earlier_ones(&mut self, go: &[String], waits: &[String]) -> Needs {
         let me = self.account.identity().id().to_string();
         let sections: BTreeSet<String> = go.iter().filter_map(|p| clock_key(p)).map(|(ns, _)| ns).collect();
-        // The clock, the ID, the digest that a record after it names, and whether it stays here.
-        type Waiting = (u64, String, Option<String>, bool);
-        let mut mine: BTreeMap<String, Vec<Waiting>> = BTreeMap::new();
+        // By section: the clock, the ID, and the digest that a record after it names.
+        let mut mine: BTreeMap<String, Vec<(u64, String, Option<String>)>> = BTreeMap::new();
         for path in waits {
             let Some((ns, (clock, author, id))) = clock_key(path) else { continue };
             if author != me || !sections.contains(&ns) {
                 continue;
             }
-            let stays = self.exchange_record(path).is_some_and(|(bytes, _)| self.stays_here(endpoint, path, &bytes));
             let header = self.header_here(path);
             if header.as_ref().is_none_or(|h| h.live.is_none()) {
-                mine.entry(ns).or_default().push((clock, id, header.map(|h| crate::v05::encoding::digest(&h.body)), stays));
+                mine.entry(ns).or_default().push((clock, id, header.map(|h| crate::v05::encoding::digest(&h.body))));
             }
         }
         mine.values_mut().for_each(|all| all.sort_unstable());
@@ -333,9 +331,8 @@ impl<S: RecordSource> Engine<S> {
             let Some((ns, (clock, ..))) = clock_key(path) else { continue };
             let Some(waiting) = mine.get(&ns) else { continue };
             let before = self.header_here(path).and_then(|h| h.previous);
-            let named = |digest: &Option<String>| before.is_some() && *digest == before;
-            let first = waiting.iter().filter(|(c, _, digest, stays)| (!stays && *c < clock) || named(digest));
-            out.insert(path.clone(), first.map(|(_, id, ..)| id.clone()).collect());
+            let comes_before = |(c, _, digest): &&(u64, String, Option<String>)| *c < clock || (before.is_some() && *digest == before);
+            out.insert(path.clone(), waiting.iter().filter(comes_before).map(|(_, id, _)| id.clone()).collect());
         }
         out
     }

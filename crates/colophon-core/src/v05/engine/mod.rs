@@ -873,7 +873,7 @@ impl<S: RecordSource> Engine<S> {
         let mut restored_revisions = None;
         let mut live_witness = witnessed;
         let mut saved_exchange = BTreeMap::new();
-        let mut again = BTreeSet::new();
+        let mut picked = BTreeSet::new();
         let mut intake_dependencies_changed = None;
         let chunks: BTreeMap<String, Vec<SavedChunk>> = BTreeMap::new();
         let mut early: BTreeSet<String> = BTreeSet::new();
@@ -910,7 +910,7 @@ impl<S: RecordSource> Engine<S> {
             restored_revisions = Some(b.revisions);
             live_witness = b.live_witness;
             saved_exchange = b.exchange;
-            again = b.again;
+            picked = b.picked;
         }
         stats.refused_parts = bad_parts.len() as u64;
         if !bad_parts.is_empty() {
@@ -958,7 +958,7 @@ impl<S: RecordSource> Engine<S> {
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
-        e.exchange.again = again;
+        e.exchange.picked = picked;
         if let Some(changed) = intake_dependencies_changed {
             e.resume_intake(changed);
         }
@@ -2001,9 +2001,9 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut retained = std::mem::take(&mut action.retained);
         action.read_by_all = self.why_unread(&action).map_or(Ok(()), Err);
-        let again = action.picked.take();
+        let picked = action.picked.take();
         let mut f = self.account.finish(action, signatures)?;
-        self.note_written_again(again);
+        self.note_picked(picked);
         if f.unrecorded {
             // The live heads it keeps are held already, and become durable whatever the home says.
             retained.extend(f.records.drain(..).map(|r| (r.path, r.bytes)));
@@ -2534,7 +2534,7 @@ impl<S: RecordSource> Engine<S> {
                     .collect()
             },
             uncounted: self.account.uncounted().clone(),
-            again: self.exchange.again.clone(),
+            picked: self.exchange.picked.clone(),
             parts: BTreeMap::new(),
         };
         let mut h = Sha256::new();

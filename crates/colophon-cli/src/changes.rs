@@ -229,16 +229,10 @@ pub(crate) fn report(s: &Session, keys: &[String]) -> (Report, u64) {
     }
     for held in &notices.held_back {
         text.push_str(&format!(
-            "\n\n{} of the changes made here in {} have no effect, here or elsewhere: they were made on top of what a removed key \
-             wrote and no home has.",
-            held.here + held.at_home, held.namespace
+            "\n\n{} of the changes made here in {} wait: they were made on top of what a removed key wrote and no home has. \
+             Nobody has them, this computer neither, until an owner's device sends that or the others have written enough.",
+            held.changes, held.namespace
         ));
-        if held.here > 0 {
-            text.push_str(&format!(" {} of them stay on this computer. Make them again if you still want them.", held.here));
-        }
-        if held.at_home > 0 {
-            text.push_str(&format!(" A home has {}: once the others have written enough, they take effect by themselves.", held.at_home));
-        }
     }
     if notices.no_home {
         text.push_str(

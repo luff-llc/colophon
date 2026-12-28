@@ -478,7 +478,7 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
     val owed: List<Owed> get() = notices.owed
     /** Changes made on this device that lost to another device's, and what it wrote under them. */
     val cameSecond: CameSecond? get() = notices.cameSecond
-    /** Changes made on this device that have no effect, because they rest on older ones no home has. Say so: nobody sees them, this device neither. [ColophonSession.unsentChanges] lists them. */
+    /** Changes made on this device that wait for older ones no home has. Say so: until then nobody has them, this device neither. */
     val heldBack: List<HeldBack> get() = notices.heldBack
     companion object {
         val empty = SessionNotices(Notices(listOf(), listOf(), listOf(), listOf(), false, false, null, listOf()))
