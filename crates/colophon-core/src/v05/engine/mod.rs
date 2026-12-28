@@ -847,7 +847,7 @@ impl<S: RecordSource> Engine<S> {
                 for had in account.had_after_all(&heads) {
                     account.note_late(&had, false)?;
                 }
-                for late in account.proven_late(&heads) {
+                for late in account.proven_late(&heads, true) {
                     account.note_late(&late, true)?;
                 }
                 account.begin_recorded(&heads);

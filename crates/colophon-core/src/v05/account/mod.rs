@@ -1243,10 +1243,15 @@ impl Account {
         d: Derived,
         objects: Objects,
         records: Vec<HeldRecord>,
-        persisted: Persisted,
+        mut persisted: Persisted,
         now_ms: i64,
     ) -> Changes {
         let mut changes = self.diff(&d, &objects);
+        // What the home was supposed to have had was supposed of the entries there. It holds up to the first that gave way.
+        if persisted.supposed() > 0 {
+            let stays = self.d.verdict.branch.iter().zip(&d.verdict.branch).take_while(|(was, is)| was == is).count() as u64;
+            persisted.suppose(persisted.supposed().min(stays));
+        }
         self.d = d;
         self.objects = objects;
         self.records = records;
