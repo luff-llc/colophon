@@ -85,6 +85,18 @@ class ComeBackTest {
         fun open(): ColophonSession = assertIs<LibraryFlowState.Open>(flow.state.value, "${flow.state.value} ${flow.notice.value}").session
     }
 
+    /** The app ends someone else's access with the key of the library it holds, which first hands in all that the home lacks. */
+    private suspend fun World.removesAnother() {
+        val other = Phone("Fawn", relay, passkey, base)
+        try {
+            other.flow.start(); other.flow.signInWithPasskey(address)
+            settled(other.open()); settled(asker.open())
+            asker.open().revoke(other.keys.id)
+            settled(asker.open()); settled(library)
+            assertNotNull(member(other.keys.id).revokedAt)
+        } finally { runCatching { other.flow.session?.shutdown() }; other.dir.deleteRecursively() }
+    }
+
     private suspend fun settled(session: ColophonSession) {
         repeat(60) {
             if (session.syncNow() && session.homeIssues.isEmpty() && session.homeFaults.isEmpty()) return
@@ -698,10 +710,7 @@ class ComeBackTest {
         asker.open().worker.useLibraryOwner(key)
         fun there() = owner.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") }
         val before = there()
-        asker.open().appointHomes(listOf(), AdditionalController(SoftwareKeys(), "Third key"))
-        settled(asker.open())
-        settled(library)
-        assertTrue(library.libraryKeys.any { it.label == "Third key" })
+        removesAnother()
         assertEquals(before, there())
         assertEquals(listed, asker.open().unsentChanges())
         asker.open().writeUnsent(listed.changes)
