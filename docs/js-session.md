@@ -547,8 +547,14 @@ isn't in the list. Ask with `flow.words.removeDevice(row)`, then `flow.devices.r
 device's key goes with it. If the device became a key since, nothing is done, because the person wasn't told. Where the
 library's rules make the removal wait, nothing is signed and the notice says what to do. If the device is out but its key
 couldn't be removed, the notice says that the key stays. An older key that doesn't name its device is never
-removed with one, as a shared name proves nothing: the row has `mayHoldKey`, the question says so, the key stays, and the
-notice `deviceMayHoldKey` says to look in Keys.
+removed with one unasked, as a shared name proves nothing: the row has `mayHoldKey`, the question says so, the key stays, and
+the notice `deviceMayHoldKey` says to look in Keys. Where the key can go along (`row.offeredKey`), the question has `alsoKey`: show
+it as a choice of its own, off, and pass `{ alsoKey: true }` to `remove` only when the person turned it on. The row of an app or
+agent that made the library has `mayHoldKey` too.
+
+A removed device's key that is still a key says so on its row (`removedHolder`, `flow.words.keyLine`), however the device was
+removed. Show `flow.words.removedDeviceKey(key)` over the Library page for each of `flow.keys.ofRemovedDevices`, with a way to
+Keys, until there is none: a notice can give way to another.
 
 ### What apps and agents may do, on your own screens
 
