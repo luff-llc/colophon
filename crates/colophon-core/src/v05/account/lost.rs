@@ -144,7 +144,12 @@ impl Account {
         if self.persisted.is_late(digest) == late {
             return Ok(None);
         }
-        let persisted = self.persisted.with_late(digest, late);
+        let mut persisted = self.persisted.with_late(digest, late);
+        if late {
+            // The home never had this one, so what was supposed of it holds only for what is before it.
+            let entry = self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok()).find(|e| e.env.digest == digest);
+            persisted.suppose(entry.map_or(0, |e| persisted.supposed().min(e.seq.saturating_sub(1))));
+        }
         let d = self.candidate(&self.objects, &self.records, &persisted, self.now_ms)?;
         let (objects, records) = (self.objects.clone(), self.records.clone());
         Ok(Some(self.commit(d, objects, records, persisted, self.now_ms)))
@@ -176,14 +181,35 @@ impl Account {
 
     /// The entries that one of these signed `heads` proves came too late ([`late_by_heads`]) and that this device doesn't
     /// hold as that yet. Not among them is what the home may have had: a copy of the home from before it signs as well,
-    /// and then it is the home that lost something.
-    pub(crate) fn proven_late(&self, heads: &[Vec<u8>]) -> Vec<String> {
-        let had = |late: &Late| {
-            let marked = self.persisted.head_mark(&late.home).map_or(0, |(seq, _)| seq);
-            late.seq <= marked.max(self.persisted.recorded().unwrap_or(0)) && self.d.verdict.branch.contains(&late.digest)
+    /// and then it is the home that lost something. `beside` says that the heads were read from the files. No engine leaves
+    /// one there that stops short of what it takes the home to have had, so where another key made the change, that key's
+    /// own device has taken it back.
+    pub(crate) fn proven_late(&self, heads: &[Vec<u8>], beside: bool) -> Vec<String> {
+        let mut own: Option<BTreeSet<String>> = None;
+        let mut had = |late: &Late| {
+            let sure = self.had_up_to(&late.home);
+            let supposed = self.persisted.supposed();
+            let own = own.get_or_insert_with(|| self.entries_signed_here(true));
+            let up_to = if beside && !own.contains(&late.digest) { sure } else { sure.max(supposed) };
+            late.seq <= up_to && self.d.verdict.branch.contains(&late.digest)
         };
         let late = late_by_heads(&self.objects, &self.persisted, heads, self.now_ms);
         late.into_iter().filter(|l| !self.persisted.is_late(&l.digest) && !had(l)).map(|l| l.digest).collect()
+    }
+
+    /// Up to where `home`, which decides, had the history for sure: what it said here, or what its word beside the files covers.
+    fn had_up_to(&self, home: &str) -> u64 {
+        let marked = self.persisted.head_mark(home).map_or(0, |(seq, _)| seq);
+        marked.max(self.persisted.recorded().unwrap_or(0))
+    }
+
+    /// The entries held that this identity made or co-signed, or else all the others.
+    fn entries_signed_here(&self, here: bool) -> BTreeSet<String> {
+        let me = match &self.me {
+            Identity::Controller(id) | Identity::Member(id) => id,
+        };
+        let entries = self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok());
+        entries.filter(|e| e.env.signer_ids().contains(me) == here).map(|e| e.env.digest).collect()
     }
 
     /// The entries held as too late that one of these `heads`, by the home that decides, covers after all.
@@ -238,31 +264,27 @@ impl Account {
 
     /// These files were opened without a saved state: the home that decides may have had more of them than it says now.
     /// It had what its furthest head among `heads` covers, which every engine keeps beside the files. What another key made
-    /// came here from that home, or from a device that takes it back itself. So only this identity's own changes since
-    /// then may never have been there. (What the home gave a receipt for is never proven late.)
+    /// came here from that home, or from a device that takes it back itself, so the home is supposed to have had it. Only
+    /// what this identity made or co-signed since then may never have been there. (What the home gave a receipt for is
+    /// never proven late.)
     pub(crate) fn begin_recorded(&mut self, heads: &[Vec<u8>]) {
         if self.persisted.recorded().is_some() {
             return;
         }
-        let me = match &self.me {
-            Identity::Controller(id) | Identity::Member(id) => id,
-        };
         let homes = self.authority_exchange_homes();
         let covered = heads.iter().filter_map(|head| {
             crate::v05::heads::head_by(head).filter(|by| super::decides(&homes, by) && self.signed_by(by, head))?;
             Some(crate::v05::history::late::claims(head)?.0)
         });
-        let mut had: BTreeSet<String> = covered.collect();
-        let entries = self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok());
-        had.extend(entries.filter(|e| !e.env.signer_ids().contains(me)).map(|e| e.env.digest));
-        let last = self.d.verdict.branch.iter().rposition(|digest| had.contains(digest));
-        self.persisted.note_recorded(last.map_or(0, |at| at as u64 + 1));
+        let up_to = |had: BTreeSet<String>| self.d.verdict.branch.iter().rposition(|d| had.contains(d)).map_or(0, |at| at as u64 + 1);
+        let (sure, supposed) = (up_to(covered.collect()), up_to(self.entries_signed_here(false)));
+        self.persisted.note_recorded(sure);
+        self.persisted.suppose(supposed);
     }
 
     /// Whether `home` may have had more of the history held here than up to `seq`, by what this device knows.
     pub(crate) fn had_beyond(&self, home: &str, seq: u64) -> bool {
-        let marked = self.persisted.head_mark(home).map_or(0, |(seq, _)| seq);
-        seq < self.head().0.min(marked.max(self.persisted.recorded().unwrap_or(0)))
+        seq < self.head().0.min(self.had_up_to(home).max(self.persisted.supposed()))
     }
 
     /// Whether an entry at `seq` is held that is not the one that stands.

@@ -3969,7 +3969,8 @@ impl<S: RecordSource> Engine<S> {
         let Ok(beside) = self.head_beside(&format!("{}/{home}.json", paths::HEADS)) else { return Ok(()) };
         let mut heads = vec![head.clone()];
         heads.extend(beside);
-        let late = self.account.proven_late(&heads);
+        let mut late = self.account.proven_late(&heads, false);
+        late.extend(self.account.proven_late(&heads[1..], true));
         for digest in &late {
             self.take_back(digest, &mut report.changes)?;
         }
@@ -3988,7 +3989,7 @@ impl<S: RecordSource> Engine<S> {
                 super::absorb(total, changes);
             }
         }
-        for digest in self.account.proven_late(heads) {
+        for digest in self.account.proven_late(heads, true) {
             self.take_back(&digest, total)?;
         }
         Ok(())

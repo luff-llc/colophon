@@ -1076,6 +1076,106 @@ fn a_home_that_went_back_takes_only_its_makers_changes_from_who_opens_the_files_
     }
 }
 
+/// The owner of two keys changed the library with one, then with the other. An app of the first opened anew keeps its own
+/// change too, because another key's goes on from it, and it leaves the next app no word of the home that went back.
+#[test]
+fn what_another_key_built_on_is_kept_by_who_made_it_too() {
+    let mut w = world();
+    let (home, d, p) = (w.s.home.clone(), w.s.f.d.clone(), w.s.f.p.clone());
+    let src = w.laptop_src.clone();
+    let path = format!("heads/{home}.json");
+    let mut then = Vec::new();
+    for (at, key) in [None, Some(&d), Some(&p)].into_iter().enumerate() {
+        if let Some(key) = key {
+            w.home_takes(|c, _, seed| c.begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(key), seed).unwrap());
+        }
+        assert_eq!(w.pass('l', Mode::Honest, NOW + 1_000 * at as i64).0, []);
+        then.push(w.s.sim.clone());
+    }
+    let had = w.s.sim.head_seq();
+    src.remove(&path);
+    for at in [NOW + 600_000, NOW + 610_000] {
+        let mut anew = controller_engine(&w.s.f, &w.host, &src, &d, at);
+        let mut stale = Wrapped { inner: &mut w.s.sim, mode: Mode::Stale(Box::new(then[0].clone())), seen: vec![] };
+        sync_pass(&mut anew, &src, &home, &mut stale, &w.host, at);
+        assert_eq!((anew.account().head().0, anew.late_changes().len(), src.get(&path)), (had, 0, None));
+    }
+}
+
+/// An app of another key opens the files for the first time while the owner's change waits there, not sent yet. It reaches
+/// the home too late, the owner's app takes it back, and the other one goes on from there too: what it writes reaches the
+/// home, and a change that it then makes itself too late is taken back as well.
+#[test]
+fn another_app_follows_when_the_maker_takes_its_change_back() {
+    for (member, first) in [(true, false), (true, true), (false, false), (false, true)] {
+        for removal in [false, true] {
+            let case = format!("member {member} first {first} removal {removal}");
+            let mut w = world();
+            w.s.sim.up_to_date = true;
+            let (home, d, p, laptop, phone) = (w.s.home.clone(), w.s.f.d.clone(), w.s.f.p.clone(), w.laptop_id.clone(), w.phone_id.clone());
+            let src = device_source(&w.s);
+            let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+            assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+            let before = owner.account().head();
+            if removal {
+                let end = owner.account().begin_end_member(&phone, std::slice::from_ref(&d)).unwrap();
+                engine_finish(&mut owner, &w.host, &src, end);
+            } else {
+                let rekey = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+                engine_finish(&mut owner, &w.host, &src, rekey);
+            }
+            let mut now = NOW + 600_000;
+            let mut other = if member { member_engine(&w.s.f, &w.host, &src, &laptop, now) } else { controller_engine(&w.s.f, &w.host, &src, &p, now) };
+            if first {
+                sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now);
+                assert_eq!(other.account().head(), owner.account().head(), "{case}: not its own to take back");
+            }
+            // What it supposes is kept with its state, and so is that it only supposes it.
+            let saved = other.save([7; 32]).unwrap();
+            let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(support::data_modules::registry());
+            let me = match member {
+                true => colophon_core::v05::account::Identity::Member(laptop.clone()),
+                false => colophon_core::v05::account::Identity::Controller(p.clone()),
+            };
+            let mut other = Engine::open(src.clone(), src.listing(), me, options, Some(&saved), now).unwrap();
+            other.load().unwrap();
+            if member {
+                let steps = other.begin_unlock_epochs();
+                other.finish_unlock_epochs(w.host.answer_epochs(&laptop, steps)).unwrap();
+            }
+            if first {
+                sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now);
+                assert_eq!(other.account().head(), owner.account().head(), "{case}: nor after a restart");
+            }
+            if member {
+                engine_write(&mut other, &mut w.host, &src, LISTEN, "queue", json!({"episodes": ["under the change"]}));
+            }
+            now += 1_000;
+            sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, now);
+            assert_eq!((owner.account().head(), owner.late_changes().len()), (before.clone(), 1), "{case}");
+            now += 1_000;
+            other.refresh(src.listing()).unwrap();
+            assert_eq!(sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now), [], "{case}");
+            assert_eq!((other.account().head(), other.late_changes().len()), (before.clone(), 1), "{case}");
+            if member {
+                let sent = |w: &World| w.s.sim.files.keys().filter(|path| path.starts_with(&format!("ops/{laptop}/"))).count();
+                let under = sent(&w);
+                assert_eq!(under, usize::from(!removal), "{case}: what it wrote under a removal waits");
+                engine_write(&mut other, &mut w.host, &src, LISTEN, "queue", json!({"episodes": ["since"]}));
+                now += 1_000;
+                assert_eq!(sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now), [], "{case}");
+                assert_eq!(sent(&w), under + 1, "{case}: what it wrote since goes there");
+            } else {
+                let rekey = other.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&p), w.host.fresh()).unwrap();
+                engine_finish(&mut other, &w.host, &src, rekey);
+                now += 600_000;
+                sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now);
+                assert_eq!((other.account().head(), other.late_changes().len()), (before, 2), "{case}: its own");
+            }
+        }
+    }
+}
+
 /// While the home's word beside the files can't be read, nothing is taken back and nothing is written over it.
 #[test]
 fn a_word_of_the_home_that_cannot_be_read_now_is_waited_for() {
