@@ -382,6 +382,8 @@ fn a_home_takes_only_so_many_records_without_effect_a_day() {
         src.put(path, bytes.clone());
     }
     let mut device = member_engine(&f, &f.host, &src, &phone, at + 4 * SEC);
+    // Neither of the two was this phone.
+    device.keep_unsent_of([]);
     let faults = relay_pass(&mut device, &src, &key.id, &mut RealRelay::new(&home), &f.host, at + 4 * SEC);
     assert_eq!(faults.len(), 2, "one for each writer: {faults:?}");
     let there = |records: &[(String, Vec<u8>)], at: i64| {
