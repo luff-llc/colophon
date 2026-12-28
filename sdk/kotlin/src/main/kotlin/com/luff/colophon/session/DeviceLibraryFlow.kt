@@ -668,7 +668,22 @@ class DeviceLibraryFlow(
             for (effect in next.effects) perform(effect)?.let(events::addLast)
             step = next
         }
-        step?.let { show(it) }
+        step?.let { show(it); sayWhatItWaitsFor() }
+    }
+
+    /** What an app that the passkey let in still waits for, when nothing else is said: the library's own delay, or its keys. */
+    private suspend fun sayWhatItWaitsFor() {
+        if (_notice.value != null) return
+        try {
+            when (state.value) {
+                is LibraryFlowState.FoundRecords -> ColophonDevice.waitingAdmission(app)?.let { _notice.value = LibraryFlowNotice.WaitsToBeLetIn(it.knownEnd(settings.now())) }
+                // After a wait nobody handed it the library's keys yet: a passkey doesn't, a device with a key of its own does.
+                is LibraryFlowState.Unavailable -> candidate?.takeIf { it.worker.isOwedKeys() }?.let {
+                    _notice.value = LibraryFlowNotice.OpensWithAnotherDevice(exists = it.state.value.libraryKeys.any(Controller::handsOnKeys))
+                }
+                else -> {}
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {} // Only words: the state stands.
     }
 
     /** Does one effect; the event it answers, if any. */
@@ -1234,8 +1249,6 @@ class DeviceLibraryFlow(
         descriptor?.let(::storeDescriptor)
         ColophonDevice.keepsItsOwnSigner(app, session, deviceOwner)
         arrivedByPasskey(session)
-        // After a wait nobody handed it the library's keys yet: a passkey doesn't, a device with a key of its own does.
-        if (state.value is LibraryFlowState.Unavailable && session.worker.isOwedKeys()) _notice.value = LibraryFlowNotice.OpensWithAnotherDevice
     }
 
     /**
@@ -2424,7 +2437,7 @@ class DeviceLibraryFlow(
             chain.any(passkeys::isCancellation) -> LibraryFlowNotice.PasskeyCancelled
             chain.any(passkeys::isMissing) -> LibraryFlowNotice.PasskeyNotHere
             chain.any { it is KeyCustodyException.NoSecureHardware } -> LibraryFlowNotice.NoSecureHardware
-            chain.any { it is JoinError.Waits } -> LibraryFlowNotice.WaitsToBeLetIn(chain.firstNotNullOf { it as? JoinError.Waits }.untilMs)
+            chain.any { it is JoinError.Waits } -> chain.firstNotNullOf { it as? JoinError.Waits }.let { LibraryFlowNotice.WaitsToBeLetIn(it.untilMs, it.again) }
             busy -> LibraryFlowNotice.HomeBusy
             chain.any { it is HomeTransportException } -> LibraryFlowNotice.HomeNotAnswering
             // An address this phone has no way to: what the person can do is look at the address.

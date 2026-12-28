@@ -3527,8 +3527,8 @@ import ColophonHosts
     }
 
     /// Until when the sign-in that just ended waits.
-    private func waitsUntil(_ flow: DeviceLibraryFlow) throws -> Date {
-        guard case .waitsToBeLetIn(let until)? = flow.notice?.kind else {
+    private func waitsUntil(_ flow: DeviceLibraryFlow, again expected: Bool = false) throws -> Date {
+        guard case .waitsToBeLetIn(let until, let again)? = flow.notice?.kind, again == expected else {
             Issue.record("\(String(describing: flow.notice)) \(String(describing: flow.lastFailure)) \(flow.state)")
             throw SessionError.notReady
         }
@@ -3565,7 +3565,7 @@ import ColophonHosts
         try await Task.sleep(for: .seconds(max(0, again.timeIntervalSinceNow) + 1.5))
         await flow.signInWithPasskey()
         // It is in, and a passkey hands out none of the library's keys: a device with its own key does.
-        #expect(flow.notice?.kind == .opensWithAnotherDevice, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(flow.notice?.kind == .opensWithAnotherDevice(exists: true), "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
         #expect(flow.session?.libraryID == own)
         try await syncs(owner)
         for _ in 0..<50 where !owner.notices.owed.isEmpty { try await Task.sleep(for: .milliseconds(100)); await owner.syncNow() }
@@ -3596,7 +3596,7 @@ import ColophonHosts
         try await syncs(owner)
         try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 1.5))
         await flow.signInWithPasskey()
-        let anew = try waitsUntil(flow)
+        let anew = try waitsUntil(flow, again: true)
         #expect(anew > until)
         try await syncs(owner)
         let id = try await KeyCustody.keyID(of: app.keychain.keys)
@@ -3620,7 +3620,7 @@ import ColophonHosts
         #expect(flow.state == before)
         try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 1.5))
         await flow.signInWithPasskey()
-        #expect(flow.notice?.kind == .opensWithAnotherDevice, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(flow.notice?.kind == .opensWithAnotherDevice(exists: true), "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
         #expect(flow.state == before && flow.session == nil)
         try await syncs(owner)
         let id = try await KeyCustody.keyID(of: app.keychain.keys)

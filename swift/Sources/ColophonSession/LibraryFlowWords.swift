@@ -405,10 +405,15 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .changeNeedsProposal(let until):
             let when = until.map { " It could take effect \(Self.when($0, now: now))." } ?? ""
             return "Your library’s own rules make this change wait, so it has to be proposed. On the computer that made your library, run colophon keys remove or colophon revoke with its name.\(when)"
-        case .waitsToBeLetIn(let until):
+        case .waitsToBeLetIn(let until, let again):
             let when = until.map { Self.when($0, now: now) } ?? "after your library’s waiting time"
-            return "Your library’s own rules make a new device wait. \(thisDevice.prefix(1).uppercased() + thisDevice.dropFirst()) can open it \(when): sign in with your passkey again then."
-        case .opensWithAnotherDevice:
+            let why = again ? "The wait to let \(thisDevice) in starts over: it was stopped, or another change to your library came first."
+                : "Your library’s own rules make a new device wait."
+            return "\(why) \(thisDevice.prefix(1).uppercased() + thisDevice.dropFirst()) can open it \(when): sign in with your passkey again then."
+        case .opensWithAnotherDevice(let exists):
+            guard exists else {
+                return "Your library let \(thisDevice) in, but it can’t open here yet: the library is opened only with your passkey, and a passkey can’t hand on its keys to a new device."
+            }
             return "Your library let \(thisDevice) in. Once another device that can change your library has been online with the app open, sign in with your passkey again, and it opens here."
         case .accessWaiting(let name, let until):
             guard let until else { return "More access for “\(name)” is proposed and takes effect after your library’s waiting period." }

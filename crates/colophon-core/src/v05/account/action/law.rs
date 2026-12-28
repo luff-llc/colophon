@@ -1183,17 +1183,7 @@ impl Account {
         let (Some((_, by, _, entry)), Ok(law)) = (waiting, self.waiting_law(id)) else {
             return false;
         };
-        let bare = |law: &Law| {
-            let mut law = law.clone();
-            law.revision = 0;
-            for g in &mut law.grants {
-                g.since = 0;
-                if end_of == Some(g.id.as_str()) {
-                    g.expires = None;
-                }
-            }
-            law
-        };
+        let bare = |law: &Law| undated(law, end_of);
         let rows = |name: &str| entry[name].as_array().cloned().unwrap_or_default();
         // What is kept of their writing grows with what they write: whom it is about is what counts.
         let whom = |rows: &[Value]| -> std::collections::BTreeSet<String> {
@@ -1212,12 +1202,7 @@ impl Account {
                 .collect()
         };
         let c = &would.carried;
-        let none = |name: &str| match &entry[name] {
-            Value::Null => true,
-            Value::Array(rows) => rows.is_empty(),
-            Value::Object(fields) => fields.is_empty(),
-            _ => false,
-        };
+        let none = |name: &str| names_none(&entry[name]);
         would.signers.first() == Some(&by)
             && entry["operation"] == "propose"
             && ["members", "access", "links", "accounts", "founded"].iter().all(|name| none(name))
@@ -1226,6 +1211,29 @@ impl Account {
             && whom(&rows("removed")) == whom(&c.removed)
             && whom(&self.closed_rows(new, &c.accounts, rows("retained"))) == whom(&self.closed_rows(new, &c.accounts, c.retained.clone()))
             && bare(&law) == bare(new)
+    }
+
+    /// The request of the one device or app the waiting change `id` lets in, as the entry holds it (base64), when it is
+    /// what `member.add` of that request makes now and does nothing beside it. Read from what the change says, so a
+    /// device without the library's keys can ask.
+    pub fn waiting_lets_in(&self, id: &str) -> Option<String> {
+        let st = self.d.auth.state();
+        let (.., entry) = st.waiting_proposals().into_iter().find(|(held, ..)| held == id)?;
+        let [row] = entry["members"].as_array()?.as_slice() else {
+            return None;
+        };
+        let request = row["request"].as_str()?;
+        let args = json!({"request": request, "terms": row["terms"]});
+        let would = self.build_acts(&[("member.add".to_owned(), args)], None).ok()?;
+        let [member] = would.carried.members.as_slice() else {
+            return None;
+        };
+        let alone = entry["operation"] == "propose"
+            && ["request", "terms"].iter().all(|name| row[name] == member[name])
+            && ["access", "links", "accounts", "founded", "keys", "removed", "retained", "rules"].iter().all(|name| names_none(&entry[name]))
+            && undated(&self.waiting_law(id).ok()?, None) == undated(&would.law, None)
+            && self.newer_access_cut(id).is_ok_and(|cut| cut.is_empty());
+        alone.then(|| request.to_owned())
     }
 
     /// The `retained` rows of a change to this law that close something: not those for what only
@@ -1722,6 +1730,29 @@ fn check_statement(c: &Controller, statement: &[u8], sig: &SignatureResult) -> R
         return Err(crate::v05::bad_signature("invalid law statement signature"));
     }
     Ok(())
+}
+
+/// A law without what only says when: its revision, and since when each grant holds. `end_of`: a grant whose end is left out too.
+fn undated(law: &Law, end_of: Option<&str>) -> Law {
+    let mut law = law.clone();
+    law.revision = 0;
+    for g in &mut law.grants {
+        g.since = 0;
+        if end_of == Some(g.id.as_str()) {
+            g.expires = None;
+        }
+    }
+    law
+}
+
+/// Whether an entry's field is absent or empty.
+fn names_none(field: &Value) -> bool {
+    match field {
+        Value::Null => true,
+        Value::Array(rows) => rows.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

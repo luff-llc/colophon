@@ -175,7 +175,8 @@ sealed class JoinError(message: String) : Exception(message) {
         }
     }
     /** The passkey let this device in, and the library's own rules make that wait: until [untilMs], when known. The same sign-in after that finishes it. */
-    class Waits(val untilMs: Long?) : JoinError("the library's rules make a new device wait")
+    class Waits(val untilMs: Long?, /** It waited before: that was stopped, or another change to the library came first. */ val again: Boolean = false) :
+        JoinError("the library's rules make a new device wait")
     /** The request stored at `requests/<member ID>.json` names another account (an earlier join on this medium). */
     class OtherRequest(val path: String) : JoinError("the request at $path is for another account")
 }
@@ -416,14 +417,16 @@ class ColophonJoin(
      */
     private suspend fun letInAfterTheWait(session: ColophonSession, member: String, owner: String, request: ByteArray) {
         // Only one that does nothing else: it takes nothing from anyone, so what this device doesn't hold can't stop it.
-        suspend fun mine() = session.worker.waitingAdmission(member, owner)
+        suspend fun mine() = session.worker.waitingAdmission(member, owner, request)
         session.syncNow()
+        var again = false
         val waiting = mine() ?: run {
+            again = !session.worker.isAdmissionWaiting(member) && DeviceAuthority.names(member, session.worker.configuration.medium)
             session.approveOwnRequest(request)
             session.syncNow()
-            mine() ?: throw JoinError.Rejected("unavailable", "the home does not hold this device's admission yet")
+            mine() ?: throw JoinError.Waits(null, again)
         }
-        if (!waiting.recorded || waiting.dueMs > now) throw JoinError.Waits(waiting.knownEnd(now))
+        if (!waiting.recorded || waiting.dueMs > now) throw JoinError.Waits(waiting.knownEnd(now), again)
         session.enactChange(waiting.id, asSigned = true)
     }
 

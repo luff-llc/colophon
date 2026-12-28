@@ -2829,13 +2829,21 @@ actor SessionWorker {
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {
         try WaitingChange.list(try engine.lawWaitingJson())
     }
-    /// The waiting change `owner` signed that lets `member` in and does nothing else, as this device holds it: also before
-    /// it is let in, when `notices` says nothing yet.
-    func waitingAdmission(of member: String, by owner: String) async throws -> WaitingChange? {
+    /// The waiting change `owner` signed that lets `member` in by `request` and does nothing else, as this device holds it:
+    /// also before it is let in, when `notices` says nothing yet.
+    func waitingAdmission(of member: String, by owner: String, request: Data) async throws -> WaitingChange? {
         try await gated {
             _ = try await reconcile()
             let all = try await engine?.run { try Self.waitingChanges($0) } ?? []
-            return all.filter { $0.by == owner && $0.letsInOnly(member) }.min { $0.dueMs < $1.dueMs }
+            return all.filter { $0.by == owner && $0.letsIn(member, by: request) }.min { $0.dueMs < $1.dueMs }
+        }
+    }
+    /// Whether any change that waits, whoever signed it, lets `member` in.
+    func isAdmissionWaiting(of member: String) async throws -> Bool {
+        try await gated {
+            _ = try await reconcile()
+            let all = try await engine?.run { try Self.waitingChanges($0) } ?? []
+            return all.contains { change in change.admits.contains { $0.id == member } }
         }
     }
     /// Whether the library let this device in and nobody handed it its keys yet.

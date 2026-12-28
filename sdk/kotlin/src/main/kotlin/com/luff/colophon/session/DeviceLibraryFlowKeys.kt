@@ -20,6 +20,9 @@ import kotlin.coroutines.cancellation.CancellationException
 internal fun SessionState.opensAlone(id: String?): Boolean = id != null && setOf(id) in libraryOwnerSlots &&
     libraryKeys.any { it.id == id && ControllerRole.CONTROL in it.roles && !it.provisional && !it.suspended }
 
+/** A device's or a computer's own key of the library: it reads, so it can hand the library's keys on to a new device. A passkey can't. */
+internal fun Controller.handsOnKeys(): Boolean = form != SignForm.WEBAUTHN && ControllerRole.CONTROL in roles && !provisional && !suspended
+
 /** Whether no key but [id] can change the library's keys: it can't be removed. */
 internal fun SessionState.isLastOwner(id: String): Boolean = libraryOwnerSlots.none { id !in it }
 

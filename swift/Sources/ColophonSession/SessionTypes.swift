@@ -521,16 +521,19 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let homes: Bool
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
+    /// The request (base64) of the one it lets in, when it does nothing beside that.
+    let letsInOnly: String?
     public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [], endsWriting: Bool = false,
                 widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], addsLimited: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = []) {
         self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
         self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.addsLimited = addsLimited; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
         self.homeEndpoints = homeEndpoints
+        letsInOnly = nil
     }
-    /// It lets `member` in and does nothing beside it.
-    func letsInOnly(_ member: String) -> Bool {
-        admits.map(\.id) == [member] && !recovery && !endsWriting && !homes && addsKeys.isEmpty
-            && [removes, widens, addsOwners, addsLimited, dropsKeys, homeEndpoints].allSatisfy(\.isEmpty)
+    /// It lets `member` in by `request` and does nothing beside it.
+    func letsIn(_ member: String, by request: Data) -> Bool {
+        guard let letsInOnly, admits.map(\.id) == [member] else { return false }
+        return Data(base64Encoded: letsInOnly) == request
     }
     /// `lawWaitingJson`'s rows.
     static func list(_ json: String) throws -> [WaitingChange] {

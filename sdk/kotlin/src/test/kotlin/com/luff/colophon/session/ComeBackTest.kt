@@ -999,6 +999,8 @@ class ComeBackTest {
             // Again too early, also after a relaunch: nothing more is signed.
             val signed = passkey.changeCount
             fawn.restart()
+            assertIs<LibraryFlowState.FoundRecords>(fawn.flow.state.value)
+            assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
             fawn.flow.signInWithPasskey(address)
             // The home's own time by now: it recorded the change a moment later.
             assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
@@ -1009,7 +1011,9 @@ class ComeBackTest {
             delay(until + 1_500 - System.currentTimeMillis())
             fawn.flow.signInWithPasskey(address)
             // It is in, and a passkey hands out none of the library's keys: a device with its own key does.
-            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice, fawn.flow.notice.value)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(), fawn.flow.notice.value)
+            fawn.restart()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(), fawn.flow.notice.value)
             settled(library); settled(library)
             fawn.restart()
             assertEquals(library.libraryId, fawn.open().libraryId)
@@ -1021,6 +1025,32 @@ class ComeBackTest {
             settled(fawn.open())
             settled(library)
             assertTrue(owner.medium.listing().any { it.path.startsWith("ops/${fawn.keys.id}/notes/") }, "what it writes arrives")
+        } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
+    }
+
+    /** Only the passkey opens the library: nobody can hand its keys on, and the app doesn't promise that another device will. */
+    @Test(timeout = 300_000)
+    fun whereOnlyThePasskeyIsLeftItSaysThatNobodyCanOpenIt() = inWorld {
+        val own = library.libraryKeys.single { it.form != com.luff.colophon.SignForm.WEBAUTHN }.id
+        val sepia = Phone("Sepia", relay, passkey, base)
+        try {
+            sepia.flow.start()
+            sepia.flow.signInWithPasskey(address)
+            val open = sepia.open()
+            open.removeLibraryKey(own, listOf(passkey))
+            settled(open)
+            assertTrue(open.libraryKeys.none { it.id == own }, "the last key of a device is gone")
+            open.performAct("delay.set", """{"seconds":10,"veto":{"key":"${open.libraryKeys.single().id}"}}""")
+            settled(open)
+        } finally { runCatching { sepia.flow.session?.shutdown() }; sepia.dir.deleteRecursively() }
+        val fawn = Phone("Fawn", relay, passkey, base)
+        try {
+            fawn.flow.start()
+            fawn.flow.signInWithPasskey(address)
+            val until = assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs)
+            delay(until + 1_500 - System.currentTimeMillis())
+            fawn.flow.signInWithPasskey(address)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = false), fawn.flow.notice.value)
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
     }
 
@@ -1039,7 +1069,8 @@ class ComeBackTest {
             settled(library)
             delay(until + 1_500 - System.currentTimeMillis())
             fawn.flow.signInWithPasskey(address)
-            assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) > until)
+            val anew = assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value)
+            assertTrue(anew.again && assertNotNull(anew.untilMs) > until)
             settled(library)
             assertTrue(library.state.value.members.none { it.id == fawn.keys.id && !it.provisional })
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }

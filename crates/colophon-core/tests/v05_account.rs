@@ -7525,7 +7525,8 @@ fn a_member_let_into_a_long_history_is_sent_it_in_parts() {
 /// The owner's change that lets in whoever each act's request names, each scanned here.
 fn lets_in(f: &Fixture, acts: &[(String, Value)], seed: Option<[u8; 32]>) -> LawEvidence {
     let request = |args: &Value| STANDARD.decode(args["request"].as_str().unwrap()).unwrap();
-    let by = acts.iter().map(|(_, args)| Admission::Paired(scanned(f, &request(args)))).collect();
+    let asked = acts.iter().filter(|(_, args)| args.get("request").is_some());
+    let by = asked.map(|(_, args)| Admission::Paired(scanned(f, &request(args)))).collect();
     f.account.begin_acts_admitting(acts, by, vec![], std::slice::from_ref(&f.d), seed).unwrap()
 }
 
@@ -8588,6 +8589,33 @@ fn a_waiting_removal_says_whether_it_does_more() {
     change_law(&mut f, LawChange::Propose(law));
     let waiting = f.account.law_waiting().into_iter().find(|w| w.id != waiting.id).unwrap();
     assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id], false));
+}
+
+/// A waiting change that lets one in names its request only when it does nothing beside that.
+#[test]
+fn a_waiting_admission_says_whether_it_does_more() {
+    let mut f = create(&["notes"]);
+    appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    let (id, terms) = (f.host.identity(31), agent_terms("read"));
+    let request = request_for(&f, &f.host, &id, "Phone", "agent", terms.clone(), f.account.now_ms());
+    let add = ("member.add".to_owned(), json!({"request": b64(&request.raw), "terms": terms}));
+    let second = f.host.identity(32);
+    let other = request_for(&f, &f.host, &second, "Pad", "agent", terms.clone(), f.account.now_ms());
+    let more = ("member.add".to_owned(), json!({"request": b64(&other.raw), "terms": agent_terms("read")}));
+    let told = |f: &mut Fixture, acts: &[(String, Value)]| {
+        let before: Vec<_> = f.account.law_waiting().into_iter().map(|w| w.id).collect();
+        let seed = f.host.fresh();
+        let evidence = lets_in(f, acts, Some(seed));
+        sign_law(f, evidence);
+        let waiting = f.account.law_waiting().into_iter().find(|w| !before.contains(&w.id)).unwrap();
+        assert_eq!(waiting.admits.first().map(|(id, _)| id), Some(&id));
+        waiting.lets_in_only
+    };
+    assert_eq!(told(&mut f, &[add.clone()]), Some(b64(&request.raw)));
+    assert_eq!(told(&mut f, &[add.clone(), more]), None);
+    let delay = ("delay.set".to_owned(), json!({"seconds": 60, "veto": {"key": f.d}}));
+    assert_eq!(told(&mut f, &[add, delay]), None);
 }
 
 /// Owners who decide together: `f.d` and the key this returns.

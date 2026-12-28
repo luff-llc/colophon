@@ -59,8 +59,9 @@ public enum JoinError: Error, Equatable, Sendable {
     /// does not reach the invite's head or a head that stayed behind (`unavailable`), or a page that is not one.
     case rejected(code: String, detail: String)
     /// The passkey let this device in, and the library's own rules make that wait: until `until`, when known. The same
-    /// sign-in after that finishes it.
-    case waits(until: Date?)
+    /// sign-in after that finishes it. `again`: it waited before, and that was stopped, or another change to the library
+    /// came first.
+    case waits(until: Date?, again: Bool)
     /// The request stored at `requests/<member ID>.json` names another account (an earlier join on this medium).
     case otherRequest(path: String)
 }
@@ -488,17 +489,23 @@ public struct ColophonJoin: Sendable {
     /// meanwhile.
     @MainActor private func letInAfterTheWait(_ session: ColophonSession, member: String, owner: String, request: Data) async throws {
         // Only one that does nothing else: it takes nothing from anyone, so what this device doesn't hold can't stop it.
-        var waiting = try await session.worker.waitingAdmission(of: member, by: owner)
-        if waiting == nil { try await session.approveOwnRequest(expected: request) }
-        if waiting?.recorded != true {
+        let worker = session.worker
+        var found = try await worker.waitingAdmission(of: member, by: owner, request: request)
+        var again = false
+        if found == nil {
+            if try await !worker.isAdmissionWaiting(of: member) {
+                again = try LibraryRecords.names(member, in: worker.configuration.location.resolve())
+            }
+            try await session.approveOwnRequest(expected: request)
+        }
+        if found?.recorded != true {
             await session.syncNow()
-            waiting = try await session.worker.waitingAdmission(of: member, by: owner)
+            found = try await worker.waitingAdmission(of: member, by: owner, request: request)
         }
-        guard let waiting else {
-            throw JoinError.rejected(code: "unavailable", detail: "the home does not hold this device's admission yet")
-        }
+        guard let waiting = found else { throw JoinError.waits(until: nil, again: again) }
         guard waiting.recorded, waiting.dueMs <= nowMs else {
-            throw JoinError.waits(until: waiting.recorded || waiting.dueMs > nowMs ? DeviceLibraryFlow.date(waiting.dueMs) : nil)
+            let until = waiting.recorded || waiting.dueMs > nowMs ? DeviceLibraryFlow.date(waiting.dueMs) : nil
+            throw JoinError.waits(until: until, again: again)
         }
         try await session.enactChange(waiting.id, asSigned: true)
     }

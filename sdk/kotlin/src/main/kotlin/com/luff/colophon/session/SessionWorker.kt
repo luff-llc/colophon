@@ -1125,10 +1125,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (custody.holds(key) && (!single || custody.provider(ownerId).form != SignForm.RAW)) return key
         return if (single) ownerId else null
     }
-    /** The waiting change [by] signed that lets [member] in and does nothing else, as this device holds it: also before it is let in. */
-    suspend fun waitingAdmission(member: String, by: String): WaitingChange? = gated {
+    /** The waiting change [by] signed that lets [member] in by [request] and does nothing else, as this device holds it: also before it is let in. */
+    suspend fun waitingAdmission(member: String, by: String, request: ByteArray): WaitingChange? = gated {
         reconcile()
-        engine?.run(::waitingChanges).orEmpty().filter { it.by == by && it.letsInOnly(member) }.minByOrNull { it.dueMs }
+        engine?.run(::waitingChanges).orEmpty().filter { it.by == by && it.letsIn(member, request) }.minByOrNull { it.dueMs }
+    }
+    /** Whether any change that waits, whoever signed it, lets [member] in. */
+    suspend fun isAdmissionWaiting(member: String): Boolean = gated {
+        reconcile()
+        engine?.run(::waitingChanges).orEmpty().any { change -> change.admits.any { it.id == member } }
     }
     /** Whether the library let this device in and nobody handed it its keys yet. */
     suspend fun isOwedKeys(): Boolean = gated {

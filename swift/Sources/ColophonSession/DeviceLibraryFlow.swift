@@ -3780,10 +3780,10 @@ import os
             return .passkeyCancelled
         case is PasskeyNotMade:
             return .passkeyNotMade
-        case JoinError.waits(let until):
-            return .waitsToBeLetIn(until: until)
-        case is KeysNotHandedOn:
-            return .opensWithAnotherDevice
+        case JoinError.waits(let until, let again):
+            return .waitsToBeLetIn(until: until, again: again)
+        case let error as KeysNotHandedOn:
+            return .opensWithAnotherDevice(exists: error.anotherCan)
         case KeyProviderError.credentialMissing, KeyProviderError.unsupportedHere:
             return .passkeyNotHere
         case PasskeySignInRefusal.notALibraryPasskey:
@@ -3953,7 +3953,8 @@ import os
     /// This device's key was let in to `library` before it left, and was removed there since.
     private struct KeyRemoved: Error { let library: String, member: String }
     /// The library let this device in after a wait, and no device with a key of its own handed it the library's keys yet.
-    private struct KeysNotHandedOn: Error {}
+    /// `anotherCan`: the library has such a device.
+    private struct KeysNotHandedOn: Error { let anotherCan: Bool }
 
     /// The passkey the person chose was not one that opens this library.
     private enum PasskeySignInRefusal: Error {
@@ -4255,9 +4256,18 @@ import os
             }
             // Nothing here has stepped aside yet, so the app stays as it was until the library can open.
             var owed = false
-            if !admissionSession.hasUsableContent { owed = try await admissionSession.worker.isOwedKeys() }
+            if !admissionSession.hasUsableContent {
+                do { owed = try await admissionSession.worker.isOwedKeys() } catch {
+                    await admissionSession.lock()
+                    throw error
+                }
+            }
+            // A device's or a computer's own key reads, so it can hand the library's keys on.
+            let anotherCan = admissionSession.libraryKeys.contains {
+                $0.form != .webauthn && $0.roles.contains(.control) && !$0.suspended && !$0.provisional
+            }
             await admissionSession.lock()
-            if owed { throw KeysNotHandedOn() }
+            if owed { throw KeysNotHandedOn(anotherCan: anotherCan) }
             admitted = (history, descriptor, owner, member, accepted, deviceOwns)
         }
         guard let (_, descriptor, owner, member, accepted, deviceOwns) = admitted else { throw SessionError.notReady }
