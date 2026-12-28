@@ -98,20 +98,21 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
                     registered++
                     return RegisteredPasskey(securityKey, OwnerPasskey.of(securityKey.keyDescriptor())!!.registrationDescriptor())
                 }
+                private fun closable(key: TestPasskey) = object : AsyncKeyProvider by key {
+                    override suspend fun assert(challenge: String, prfSalt: ByteArray?): KeyAssertion {
+                        if (closesPrompt) { closesPrompt = false; throw PromptClosed() }
+                        return key.assert(challenge, prfSalt)
+                    }
+                }
                 override fun restoreAny(descriptor: ByteArray): AsyncKeyProvider =
-                    if (String(descriptor).contains(securityKey.rp)) object : AsyncKeyProvider by securityKey {
-                        override suspend fun assert(challenge: String, prfSalt: ByteArray?): KeyAssertion {
-                            if (closesPrompt) { closesPrompt = false; throw PromptClosed() }
-                            return securityKey.assert(challenge, prfSalt)
-                        }
-                    } else passkey
+                    closable(if (String(descriptor).contains(securityKey.rp)) securityKey else passkey)
                 override fun authenticator(): PasskeyAuthenticator = object : PasskeyAuthenticator by passkey.authenticator() {
                     override suspend fun get(challenge: String, credential: ByteArray?): PasskeyGet {
                         if (closesPrompt) { closesPrompt = false; throw PromptClosed() }
                         return passkey.authenticator().get(challenge, credential)
                     }
                 }
-                override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+                override fun restore(descriptor: ByteArray): AsyncKeyProvider = closable(passkey)
                 override fun isCancellation(error: Throwable) = error is PromptClosed
             }
             flow = DeviceLibraryFlow(app, LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, securityKeyRelyingParty = securityKey.rp, homeFor = { "$base/" }, homeLabel = "Home",

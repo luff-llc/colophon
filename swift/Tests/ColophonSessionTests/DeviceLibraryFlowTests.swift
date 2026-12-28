@@ -2829,6 +2829,62 @@ import ColophonHosts
         await owner.lock()
     }
 
+    /// A phone that signed in with the passkey removes a lost one: a home takes the passkey's signature for the history
+    /// alone, so the phone's own key signs, and becomes a key of the library for it.
+    @Test func aPhoneLetInByThePasskeyRemovesAnother() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        // As the relay does.
+        let refused = OSAllocatedUnfairLock(initialState: 0)
+        home.answer = { request in
+            guard let header = request.headers.first(where: { $0.name.lowercased() == "authorization" })?.value, header.hasPrefix("Colophon "),
+                  let raw = SimHome.base64url(String(header.dropFirst("Colophon ".count))),
+                  let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+                  let body = (envelope["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let call = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  String(decoding: raw, as: UTF8.self).contains("\"clientData\""), call["purpose"] as? String != "colophon.history.read"
+            else { return nil }
+            refused.withLock { $0 += 1 }
+            return HttpAnswer(status: 403, headers: [], body: Data(#"{"result":"refused:origin"}"#.utf8))
+        }
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8), signsWithoutPRF: true)
+        func signedIn(_ name: String) async throws -> (DeviceApp, DeviceLibraryFlow, ColophonSession) {
+            let app = fixture.app(name, folder: true, items: MemoryKeychainItems(), transport: home)
+            let flow = fixture.flow(app, named: name, ceremonies: ceremonies)
+            await flow.signInWithPasskey()
+            let session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+            #expect(await session.syncNow())
+            return (app, flow, session)
+        }
+        let (_, _, lost) = try await signedIn("Lost"), (_, _, pad) = try await signedIn("Pad")
+        let first = try #require(lost.memberID), second = try #require(pad.memberID)
+        await lost.lock()
+        // The passkey alone can't.
+        await #expect(throws: (any Error).self) { try await pad.revoke(memberID: first, publish: true) }
+        #expect(refused.withLock { $0 } > 0)
+        refused.withLock { $0 = 0 }
+        await pad.lock()
+        let (app, flow, session) = try await signedIn("Phone")
+        let own = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+        #expect(!ColophonDevice.hasControl(own, in: session))
+        await flow.removeDevice(try #require(flow.devices.first { $0.id == first }))
+        #expect(session.members.contains { $0.id == first && $0.revokedAt != nil }, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(flow.notice?.kind == .becameKey, "\(String(describing: flow.notice))")
+        #expect(session.libraryKeys.contains { $0.id == own && $0.holder == session.memberID })
+        await session.lock()
+
+        // After a relaunch the passkey signs again, until the phone's own key has to.
+        let again = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await again.start()
+        let reopened = try #require(again.session, "\(again.state)")
+        await again.removeDevice(try #require(again.devices.first { $0.id == second }))
+        #expect(reopened.members.contains { $0.id == second && $0.revokedAt != nil }, "\(String(describing: again.notice)) \(String(describing: again.lastFailure))")
+        #expect(again.notice == nil, "\(String(describing: again.notice))")
+        #expect(refused.withLock { $0 } == 0)
+        await reopened.lock()
+    }
+
     /// A phone, let in by the passkey, that writes two things its home never gets, and another device that owns the library.
     private func phoneWithUnsentChanges() async throws -> (fixture: Fixture, app: DeviceApp, ceremonies: FlowPasskey, home: SimHome, owner: ColophonSession, member: String) {
         let fixture = try Fixture()

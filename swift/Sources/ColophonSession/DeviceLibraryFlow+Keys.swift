@@ -218,6 +218,37 @@ extension DeviceLibraryFlow {
         notice = LibraryNotice(kind: .becameKey)
     }
 
+    /// Whether this device can end someone's access now. That first takes in what every home holds, and a home takes a
+    /// passkey's signature only for reading the history. So where the passkey signs, this device's own key takes over, and
+    /// becomes a key of the library for it if it isn't one, with the passkey's yes. When that can't be done now, the notice
+    /// says why.
+    private func canEndAccess(_ session: ColophonSession) async throws -> Bool {
+        guard session.hasConfiguredHomes, let signer = await session.worker.signingKeyID(),
+              session.libraryKeys.contains(where: { $0.id == signer && $0.form == .webauthn }) else { return true }
+        let owner = app.keychain.ownerKeys
+        let own = try await KeyCustody.keyID(of: owner)
+        if !ColophonDevice.hasControl(own, in: session) {
+            // Where changes wait, a passkey can't finish one.
+            let delay = await session.changeDelay()
+            guard delay == 0 else {
+                notice = LibraryNotice(kind: .changeNeedsProposal(until: settings.now().addingTimeInterval(delay)))
+                return false
+            }
+            let label = session.members.first { $0.id == session.memberID }?.label ?? app.deviceLabel
+            deviceKeyID = own
+            guard try await session.appointHomes([], adding: (owner, label, Self.ownerRoles), heldBy: session.memberID) == .done,
+                  ColophonDevice.hasControl(own, in: session) else {
+                let due = session.notices.waiting.first { $0.addsKeys.contains { $0.id == own } }.map { Self.date($0.dueMs) }
+                notice = LibraryNotice(kind: .keyWaiting(name: label, until: due))
+                return false
+            }
+            notice = LibraryNotice(kind: .becameKey)
+        }
+        deviceOwnerID = own
+        await session.worker.useLibraryOwner(owner)
+        return true
+    }
+
     // MARK: The key this device is still adding
 
     public var pendingKey: LibraryPendingKey? {
@@ -581,6 +612,7 @@ extension DeviceLibraryFlow {
             guard let device = devices.first(where: { $0.id == shown.id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
             // The person said yes to what becomes of its key too.
             guard device.keyID == shown.keyID, device.mayHoldKey == shown.mayHoldKey else { throw SessionError.staleRevision }
+            guard try await canEndAccess(session) else { return }
             // Its key of the library goes with it, or a lost phone could still change the library's keys and homes.
             let keyID = device.keyID
             do {
@@ -711,6 +743,7 @@ extension DeviceLibraryFlow {
     public func removeAccess(_ id: String) async {
         await manage { [self] session in
             guard access.contains(where: { $0.id == id }) else { throw SessionError.invalidCommand }
+            guard try await canEndAccess(session) else { return }
             try await session.revoke(memberID: id, publish: true)
         }
     }

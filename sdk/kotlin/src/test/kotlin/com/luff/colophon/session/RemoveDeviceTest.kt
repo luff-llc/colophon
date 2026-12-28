@@ -22,6 +22,48 @@ class RemoveDeviceTest {
         sync(phone)
     }
 
+    /** A phone that signed in with the passkey removes a lost one: at a home its own key has to sign, so it becomes one first. */
+    @Test(timeout = 300_000)
+    fun aPhoneLetInByThePasskeyRemovesAnother() = runBlocking<Unit> {
+        val test = PhonesAtAHome("passkey-removes")
+        try {
+            val lost = test.Phone("Lost"); val phone = test.Phone("Phone"); val pad = test.Phone("Pad")
+            val address = test.library(lost)
+            test.sync(lost)
+            for (other in listOf(phone, pad)) {
+                other.flow.start(); other.flow.signInWithPasskey(address)
+                assertEquals<LibraryFlowNotice?>(null, other.flow.notice.value)
+                test.sync(other)
+            }
+            test.sync(phone)
+            fun page() = phone.flow.facts(phone.session.state.value)
+            fun out(id: String) = phone.session.state.value.members.first { it.id == id }.revokedAt != null
+            val first = page().devices.single { it.name.endsWith("Lost") }
+            assertEquals(BecomeKey.WithPasskey, page().becomeKey)
+
+            // The person closes the passkey's prompt: nothing changed, and they hear why.
+            test.closesPrompt = true
+            phone.flow.removeDevice(first.id)
+            test.closesPrompt = false
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.PasskeyCancelled, phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(!out(first.id) && page().becomeKey == BecomeKey.WithPasskey)
+
+            phone.flow.removeDevice(first.id)
+            assertTrue(out(first.id), "${phone.flow.notice.value} ${phone.session.lastError}")
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, phone.flow.notice.value)
+            assertNull(page().becomeKey)
+
+            // After a relaunch the passkey signs again, until its own key has to.
+            phone.session.shutdown()
+            phone.launch().start()
+            test.sync(phone)
+            val second = page().devices.single { it.name.endsWith("Pad") }
+            phone.flow.removeDevice(second.id)
+            assertTrue(out(second.id), "${phone.flow.notice.value} ${phone.session.lastError}")
+            assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value)
+        } finally { test.close() }
+    }
+
     @Test(timeout = 300_000)
     fun aRemovedDeviceTakesItsKeyWithIt() = runBlocking<Unit> {
         val test = PhonesAtAHome("remove-device")

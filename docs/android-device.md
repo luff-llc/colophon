@@ -218,6 +218,9 @@ passkey signs with the passkey again at the next open, until `checkKeys()`, as o
 its holder, so removing the app in Devices removes its key too. While its change waits, letting a device in says until when
 (`WaitsForKeyChange`).
 
+An app that signs with the passkey does the same by itself before `removeDevice` and `removeAccess`: ending access takes in what
+every home holds, which the passkey can't sign for. The passkey's prompt is the yes to it, and `BecameKey` says so.
+
 `removeDevice(id)` removes the key that device holds too (`LibraryDevice.keyId`), and `words.confirmRemoveDevice` says so. When
 the device is out and its key is not, as after a closed prompt or where changes wait, `RemovedDeviceKeyStays` or
 `RemovedDeviceKeyWaits` says so, and `facts(…).removedDeviceKeys` goes on listing it from the library's own state, after a

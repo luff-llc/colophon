@@ -1807,6 +1807,7 @@ class DeviceLibraryFlow(
                 val facts = facts(session.state.value)
                 val device = facts.devices.firstOrNull { it.id == id && !it.isThisDevice } ?: throw SessionError.InvalidCommand()
                 key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k } }
+                if (!canEndAccess(session)) return@act
                 val removed = try { revokeOrSayWhen(session, id) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     readAgain(session)
                     if (session.state.value.members.none { it.id == id && it.revokedAt != null }) throw e
@@ -1843,7 +1844,7 @@ class DeviceLibraryFlow(
     suspend fun removeAccess(id: String) = act {
         val session = openSession()
         if (access(session.state.value).none { it.id == id }) throw SessionError.InvalidCommand()
-        revokeOrSayWhen(session, id)
+        if (canEndAccess(session)) revokeOrSayWhen(session, id)
     }
 
     /** After a step that threw: what the library holds now, not what the step said, tells how far it got. */
