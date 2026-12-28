@@ -113,13 +113,14 @@ export const LAPSED = 'refused:subscriptionLapsed';
 
 // Forwarding (§13.1), per peer: each request's own time limit, a pass's wall-time budget, how many
 // newly listed objects and how many backlog objects one pass offers, and how soon the same
-// entries are offered again while the peer's head lags. PASS_MS bounds all network request
+// entries or a head refused with 422 are offered again. PASS_MS bounds all network request
 // wait times in a pass; local lock/state commits always finish atomically to avoid torn state.
 const PEER_TIMEOUT_MS = 5000;
 const PASS_MS = 15000;
 const NEW_PER_PASS = 64;
 const RETRY_PER_PASS = 16;
-const ENTRIES_RESEND_MS = 2000;
+const RESEND_MS = 2000;
+const waitingToResend = (at, now = Date.now()) => now >= at && now - at < RESEND_MS;
 
 /** The module memory (MiB) past which an instance is dropped after a call, by default. A
  * WebAssembly memory never shrinks: an instance that grew for one big request keeps that memory
@@ -1589,13 +1590,12 @@ export class HomeSlot {
         this.note('forward budget', `forwarding passes are at their bound (${this.passes.size} here, ${budget.running} in all); the rest wait for a later tick`);
         break;
       }
-      // The last pass to this peer found nothing to send (no new or backlogged object, no entry,
-      // its head already taken) and the state has not changed since, nor can anything come
-      // due before the quiet ends: another pass would send nothing and save the same rows.
+      // Nothing was due on the last pass. A refused head can come due before quiet ends.
       // The marker holds for the state and the very quiet it was set in: a clock that stepped
       // back makes a new quiet (settle asks again), and the peer gets a pass at that reading.
       const idle = this.forwardIdle?.get(peer.id);
-      if (idle && idle.state === this.state && idle.quiet === this.quiet && this.isQuiet()) continue;
+      if (idle && idle.state === this.state && idle.quiet === this.quiet && this.isQuiet()
+          && (idle.refusedAt == null || waitingToResend(idle.refusedAt))) continue;
       const base = (resolve?.[endpoint.replace(/\/$/, '')] ?? endpoint).replace(/\/$/, '');
       const row = (this.forward.peers[peer.id] ??= { after: 0, retry: [], head: '' });
       row.retry ??= [];
@@ -1782,7 +1782,7 @@ export class HomeSlot {
     await save();
     // Nothing was there to send, over a state nothing changed during the pass.
     if (!page.objects.length && !missed.length && !todo.length && !row.retry.length && sent === false && this.state === seen && this.quiet === quiet) {
-      this.forwardIdle.set(peerId, { state: seen, quiet });
+      this.forwardIdle.set(peerId, { state: seen, quiet, refusedAt: row.refusedHead?.at });
     }
   }
 
@@ -1808,11 +1808,14 @@ export class HomeSlot {
       const mark = `${fwd.from}:${fwd.entries.length}:${sha(fwd.entries[fwd.entries.length - 1])}`;
       const now = Date.now();
       const at = row.entriesAt ?? 0;
-      if (!force && mark === row.entries && now >= at && now - at < ENTRIES_RESEND_MS) return 0;
+      if (!force && mark === row.entries && waitingToResend(at, now)) return 0;
       if (now >= deadline) return 0;
       row.entries = mark; row.entriesAt = now;
       await this.saveForward();
-      return sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
+      const status = await sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
+      // The peer may now have the history it lacked at its last refusal.
+      if (status >= 200 && status < 300) delete row.refusedHead;
+      return status;
     };
     const receipts = (fwd.receipts ?? []).map((r) => JSON.parse(unb64(r)));
     const sendBatch = async (from, entries, attached = receipts) => {
@@ -1832,12 +1835,15 @@ export class HomeSlot {
       this.note(`entries ${peerId}`, r.status === 200 ? '' : `home ${peerId} did not take this home's entries from ${from}: ${r.status} ${said}`);
       return r.status;
     };
-    const putHead = async () => {
+    // A peer may have recorded this home's removal before this home learns of it.
+    // Pace a repeated 422 like an entry suffix, without acknowledging the head.
+    const text = head && JSON.stringify(head);
+    const mark = head && sha(text);
+    const waiting = () => row.refusedHead?.mark === mark && waitingToResend(row.refusedHead.at);
+    const putHead = async (force = false) => {
       if (Date.now() >= deadline) return;
       // §13.3: a head the home is due to replace never leaves it, to a peer either.
-      if (!head) return;
-      const text = JSON.stringify(head);
-      if (sha(text) === row.head) return;
+      if (!head || mark === row.head || (!force && waiting())) return;
       // A peer can take our head but miss its entry. Once both branches
       // converge, the normal suffix no longer contains that evidence.
       // Offer only the exact displaced body verified by the module.
@@ -1867,11 +1873,19 @@ export class HomeSlot {
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return;
       const r = await this.fetchPeer(`${base}/records/heads/${this.key.memberId}.json`, { signal: this.peerSignal(timeout), method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });
-      if (r.status === 200) { await r.body?.cancel().catch(() => {}); row.head = sha(text); await this.saveForward(); this.note(`head ${peerId}`, ''); }
-      else this.note(`head ${peerId}`, `home ${peerId} refused this home's head: ${r.status} ${await noteText(r)}`);
+      if (r.status === 200) {
+        await r.body?.cancel().catch(() => {});
+        row.head = mark;
+        delete row.refusedHead;
+        await this.saveForward();
+        this.note(`head ${peerId}`, '');
+      } else {
+        if (r.status === 422) row.refusedHead = { mark, at: Date.now() };
+        this.note(`head ${peerId}`, `home ${peerId} refused this home's head: ${r.status} ${await noteText(r)}`);
+      }
     };
-    // Nothing to send at all: no entry the peer lacks, and the peer took this very head.
-    if (!fwd.entries.length && head && sha(JSON.stringify(head)) === row.head) return false;
+    // No entry the peer lacks, and this head was taken or is waiting for its retry.
+    if (!fwd.entries.length && head && (mark === row.head || waiting())) return false;
     if (fwd.exchange) {
       await putHead();
       await sendEntries(false);
@@ -1881,7 +1895,7 @@ export class HomeSlot {
     // A rejected or throttled upload cannot be followed by a head covering missing entries.
     // 421 deliberately needs the covering head first; exchange mode already sent it above.
     if (!fwd.entries.length || (status >= 200 && status < 300) || status === 421) {
-      await putHead();
+      await putHead(status === 421);
       if (status === 421) await sendEntries(true);
     }
     return true;

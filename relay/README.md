@@ -611,7 +611,10 @@ home whose only head covers its own `final` would leave the other home waiting f
 any head is produced the home appends what is due at its clock. An object a
 peer did not take (a transient refusal such as `unavailable`, or any status or result the module
 does not read as delivered or permanently refused) is offered again every pass while this home
-still lists it.
+still lists it. When a peer refuses a head with 422, the relay waits two seconds before
+retrying that exact head. The refusal does not count as delivery. A different head, a
+successful entries upload, a 421 request for a covering head or a clock that moved back
+allows an immediate retry.
 
 **Idle passes are skipped.** A pass that records nothing, asks for no receipt and signs no head
 is also told by the module when the same state could next give something else (`wakeAt` from
@@ -620,7 +623,8 @@ held candidate is judged again, a head ahead of the clock that becomes usable fo
 half of `headMaxAge` after the latest head (or this home's own expiry). Until the earlier of the
 two, while the state is unchanged and the clock has not gone back, a pass makes no module call
 for the slot (the status it read is reused for forwarding), and a peer whose last pass found
-nothing to send (no new or backlogged object, no entry, its head already taken) gets no pass. The
+nothing due (no new or backlogged object, no entry, its head already taken or waiting for
+the 422 retry) gets no pass until the retry or the end of the quiet, whichever comes first. The
 first pass at or after that time runs as before, so time-driven work is done no later than it was
 every tick. Where the module gives no bound (a held veto, a transition due but not recorded, a
 fork, a stop, a refused recording) every pass asks again, as before. The serving
