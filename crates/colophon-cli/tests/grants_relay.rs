@@ -17,7 +17,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod relay_support;
-use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
+use relay_support::{env, start, start_at, strs, Relay, ORIGIN, TOKEN};
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -29,7 +29,9 @@ use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_core::keys::testing::SyntheticAuthenticator;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Once;
 
 const STAGING: &str = "https://deploy.example/staging";
@@ -747,6 +749,71 @@ fn a_computer_whose_change_came_second_goes_on() {
         run(owner, p, &["sync"]);
     }
     assert_eq!(run(&one, p, &["read", "notes"]).to_string().matches("still here").count(), 2);
+}
+
+/// A change made while the home can't be reached, and sent there over five minutes later, did not happen: the computer goes
+/// on, says which change it was and why, and makes it again.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_change_the_home_gets_too_late_is_told_and_made_again() {
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-too-late-{tag}"));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let now = Rc::new(Cell::new(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64));
+    let clock = tmp.join("clock");
+    let pass = |ms: i64| {
+        now.set(now.get() + ms);
+        // Replaced whole, because the home reads it while it changes.
+        std::fs::write(clock.with_extension("next"), now.get().to_string()).unwrap();
+        std::fs::rename(clock.with_extension("next"), &clock).unwrap();
+    };
+    pass(0);
+    let relay = start_at(&tmp.join("relay"), ORIGIN, Some(&clock));
+    let said = Rc::new(RefCell::new(String::new()));
+    let command = |root: &Path, argv: &[&str], cut: bool| -> CliResult<(Value, String)> {
+        for _ in 0..10 {
+            pass(1_000);
+            let mut env = env(root, relay.port);
+            let (time, heard) = (now.clone(), said.clone());
+            env.clock = Box::new(move || time.get());
+            env.diag = Box::new(move |line| heard.borrow_mut().push_str(line));
+            if cut {
+                env.transport = Box::new(CutAtChange(env.transport));
+            }
+            match colophon_cli::commands::run(&mut env, &args::parse(&strs(argv))?) {
+                Err(CliError::Transport { retry_after: Some(s), .. }) => pass(1_000 * i64::try_from(s).unwrap()),
+                r => return r.map(|r| (r.value, r.text.unwrap_or_default())),
+            }
+        }
+        panic!("{argv:?}: the home kept asking to wait");
+    };
+    let run = |root: &Path, argv: &[&str]| command(root, argv, false).unwrap_or_else(|e| panic!("{argv:?}: {e:?}"));
+    let (one, agent) = (tmp.join("owner"), tmp.join("agent"));
+    let account = run(&one, &["create", "--home", ORIGIN, "--namespaces", "notes"]).0["account"].as_str().unwrap().to_string();
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let asked = run(&agent, &["request", "--account", &account, "--home", &home, "--label", "Agent", "--read", "notes"]).0;
+    run(&one, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    run(&agent, &["read", "notes"]);
+
+    assert!(command(&one, &["revoke", "Agent"], true).is_err());
+    pass(6 * 60_000);
+    said.borrow_mut().clear();
+    // The sync on which the home refuses it says why it did not happen, and goes on to the end.
+    run(&one, &["sync"]);
+    let why = "it was made while the library's home could not be reached and came there more than five minutes later";
+    assert!(said.borrow().contains(why), "{said:?}");
+    let (value, text) = run(&one, &["changes"]);
+    let told = &value["cameSecond"];
+    assert!(told["changes"][0]["event"] == "revoked" && told["changes"][0]["tooLate"] == true, "{told}");
+    assert!(told["stillIn"].as_array().map(Vec::len) == Some(1) && text.contains(why), "{told} {text}");
+    run(&agent, &["read", "notes"]);
+
+    run(&one, &["revoke", "Agent"]);
+    assert!(command(&agent, &["read", "notes"], false).is_err());
+    assert_eq!(run(&one, &["changes"]).0["cameSecond"]["stillIn"].as_array().map_or(0, Vec::len), 0);
+    run(&one, &["say", "still here"]);
+    assert!(run(&one, &["read", "notes"]).0.to_string().contains("still here"));
 }
 
 /// A home that takes no change of the library, or takes another computer's first.

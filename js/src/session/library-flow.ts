@@ -17,7 +17,7 @@ import { LibraryPasskeys, registerWebPasskey } from './library-passkeys.js';
 import { SuggestionList } from './library-suggestions.js';
 import { LibraryFlowWords } from './library-words.js';
 import type { PasskeyRegistration } from './passkey.js';
-import type { KeyDescriptor } from './records.js';
+import type { CameSecond, KeyDescriptor } from './records.js';
 import type { ColophonSession } from './session.js';
 import { MeetingPlace } from './short-code.js';
 import { librarySyncStatus, type LibrarySyncStatus } from './sync-status.js';
@@ -95,6 +95,11 @@ export type LibraryFlowNotice =
   | { kind: 'keyRemovedWithMore'; key: LibraryKey }
   /** `dueMs`: absent while no home has recorded the change. */
   | { kind: 'changeWaiting'; dueMs?: number }
+  /**
+   * Changes made here did not happen, or things written here wait since (`notices.cameSecond`). Shown by itself, until the person
+   * dismisses it or has answered. `names`: what the person calls who is in still.
+   */
+  | { kind: 'changesLost'; second: CameSecond; names: Readonly<Record<string, string>> }
   | { kind: 'changeNoLongerWaits' | 'changeReadsDifferently' | 'waitingChanged' | 'changeNotFinishedHere' }
   /** Finished now, it would take back what someone wrote, or put out someone let in since. */
   | { kind: 'changeStaysWaiting' }
@@ -161,6 +166,8 @@ export class LibraryFlow {
   /** The change `state.leavingBehind` asks about, to run again when the person goes ahead. */
   private held: { readonly context: string; readonly change: () => Promise<unknown> } | undefined;
   private agreed: LeavingBehind = {};
+  /** What `changesLost` said when the person dismissed it. */
+  private lostSeen: string | undefined;
 
   /** `session` is the open library, and stays the app's: `close()` ends only what this object began. */
   constructor(readonly session: ColophonSession, private readonly options: LibraryFlowOptions) {
@@ -173,16 +180,29 @@ export class LibraryFlow {
     this.passkeys = new LibraryPasskeys(this);
     this.suggestions = new SuggestionList(this);
     // One subscription is enough for a screen: this object also says when the library changed.
-    this.unfollow = session.subscribe(() => { this.set({}); void this.keys.refreshDates(); void this.devices.refresh(); void this.passkeys.settle().catch(() => { /* tried again at the next change */ }); });
+    this.unfollow = session.subscribe(() => { this.tellOfLost(); this.set({}); void this.keys.refreshDates(); void this.devices.refresh(); void this.passkeys.settle().catch(() => { /* tried again at the next change */ }); });
     // The first step waits for this: until the own key is read, this device seems to hold none.
     this.tail = this.ownKey().then(() => this.passkeys.load()).catch(() => { /* tried again at the next change */ });
-    void this.tail.then(() => { this.set({}); return Promise.all([this.keys.refreshDates(), this.devices.refresh()]); });
+    void this.tail.then(() => { this.tellOfLost(); this.set({}); return Promise.all([this.keys.refreshDates(), this.devices.refresh()]); });
   }
 
   get state(): LibraryFlowState { return this.current; }
   /** Calls `listener` after every change of `state` or of the library (`session.state`). Returns the function that stops it. */
   subscribe(listener: (state: LibraryFlowState) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
-  dismissNotice(): void { this.set({ notice: undefined }); }
+  dismissNotice(): void {
+    if (this.current.notice?.kind === 'changesLost') this.lostSeen = lostOf(this.current.notice.second);
+    this.set({ notice: undefined });
+    this.tellOfLost();
+  }
+  /** Changes made here that did not happen are told without being asked for, once nothing else is being said. */
+  private tellOfLost(): void {
+    const { notice, working } = this.current, second = this.session.notices.cameSecond;
+    if (working || (notice !== undefined && notice.kind !== 'changesLost')) return;
+    if (!second || lostOf(second) === this.lostSeen) { if (notice) this.set({ notice: undefined }); return; }
+    if (notice && lostOf(notice.second) === lostOf(second)) return;
+    const members = this.session.members.filter(m => second.stillIn.includes(m.id));
+    this.set({ notice: { kind: 'changesLost', second, names: Object.fromEntries(members.map(m => [m.id, m.label])) } });
+  }
   /** The person was shown `state.leavingBehind` and goes ahead: the same change runs again. It asks again when someone else turned up. */
   async continueLeavingBehind(): Promise<void> {
     const { held, current: { leavingBehind: leaveBehind } } = this;
@@ -288,11 +308,14 @@ export class LibraryFlow {
         else this.set({ notice: noticeFor(error) });
         return undefined;
       }
-    }).finally(() => { this.steps--; if (this.steps === 0) this.set({ working: false }); });
+    }).finally(() => { this.steps--; if (this.steps === 0) { this.set({ working: false }); this.tellOfLost(); } });
     this.tail = run;
     return run;
   }
 }
+
+/** What makes one telling of what came second another than the last: which changes, who is in still, and whether something waits. */
+const lostOf = (second: CameSecond): string => JSON.stringify([second.changes.map(c => c.id), second.stillIn, second.waiting > 0n]);
 
 /** The notice for an error of a step. Its own text is never shown. */
 function noticeFor(error: unknown): LibraryFlowNotice {

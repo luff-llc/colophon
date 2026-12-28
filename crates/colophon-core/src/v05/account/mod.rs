@@ -178,6 +178,7 @@ pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 pub use create::{
     check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry,
 };
+pub(crate) use read::decides;
 pub use read::{Standing, UPKEEP_TURN_MS};
 pub use read::{
     ControllerInfo, HeldBack, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,

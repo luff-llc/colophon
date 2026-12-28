@@ -189,7 +189,7 @@ impl<S: RecordSource> Engine<S> {
         match tag {
             Tag::PutRecord { path, .. } => only.records.contains_key(path),
             Tag::PushAuthority { .. } | Tag::PushPending { .. } | Tag::PutBlob { .. } | Tag::PutLive { .. } => false,
-            Tag::Head | Tag::RefreshHead | Tag::PeerHead { .. } | Tag::PullAuthority | Tag::PullSplit | Tag::PullPending
+            Tag::Head | Tag::HeadAfterLate | Tag::RefreshHead | Tag::PeerHead { .. } | Tag::PullAuthority | Tag::PullSplit | Tag::PullPending
             | Tag::Changes | Tag::Readers | Tag::PullRecord { .. } | Tag::PullBatch { .. } | Tag::PullBlob { .. }
             | Tag::CheckBlob { .. } | Tag::PullLive { .. } | Tag::GenesisCheck { .. } => true,
         }

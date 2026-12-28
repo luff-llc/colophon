@@ -2602,6 +2602,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_request_info(RustBuffer raw, Rust
 RustBuffer uniffi_colophon_ffi_fn_func_account_vault_public(RustBuffer seed, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_DEVICE_HISTORY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_DEVICE_HISTORY
+RustBuffer uniffi_colophon_ffi_fn_func_account_verify_device_history(RustBuffer objects, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_HISTORY
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_VERIFY_HISTORY
 RustBuffer uniffi_colophon_ffi_fn_func_account_verify_history(RustBuffer objects, int64_t now_ms, RustCallStatus *_Nonnull out_status
@@ -3232,6 +3237,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_request_info(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VAULT_PUBLIC
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VAULT_PUBLIC
 uint16_t uniffi_colophon_ffi_checksum_func_account_vault_public(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_DEVICE_HISTORY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_VERIFY_DEVICE_HISTORY
+uint16_t uniffi_colophon_ffi_checksum_func_account_verify_device_history(void
     
 );
 #endif

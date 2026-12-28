@@ -167,3 +167,8 @@ pub fn head_by(envelope: &[u8]) -> Option<String> {
     let env = RawEnvelope::parse(envelope, bounds::HEAD_BODY, false).ok()?;
     env.value.get("by")?.as_str().map(str::to_string)
 }
+
+/// Whether these bytes say they are a head. Not verified.
+pub(crate) fn is_head(envelope: &[u8]) -> bool {
+    RawEnvelope::parse(envelope, bounds::HEAD_BODY, false).is_ok_and(|env| env.value["protocol"] == "colophon/head/5")
+}

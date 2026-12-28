@@ -7,6 +7,7 @@ import type { AskedOperations, DeviceAsking, LetInProblem } from './let-in.js';
 import { servicesLeftOut } from './let-in.js';
 import type { LeftBehind } from './errors.js';
 import type { ChangeEffects, ChangeParty, LibraryKey, LibraryWaitingChange } from './library-keys.js';
+import type { CameSecond } from './records.js';
 import type { AccessEnd, LibraryAppAccess } from './library-access.js';
 import type { LibraryDevice } from './library-devices.js';
 import type { LibraryFlowCause, LibraryFlowNotice } from './library-flow.js';
@@ -248,6 +249,10 @@ export class LibraryFlowWords {
       case 'changeWaiting':
         return notice.dueMs === undefined || notice.dueMs <= nowMs ? 'This change takes effect after your library’s waiting period.'
           : `This change can take effect ${when(notice.dueMs, nowMs)}, after your library’s waiting period.`;
+      case 'changesLost': {
+        const { title, lines } = this.changesLost(notice.second, id => notice.names[id] ?? 'A device');
+        return `${title}. ${lines.join(' ')}`;
+      }
       case 'changeStaysWaiting':
         return 'The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again.';
       case 'changeReadsDifferently': return 'Your library changed since you read this, so nothing was done. Read the change again, then finish it.';
@@ -489,6 +494,27 @@ export class LibraryFlowWords {
     if (asking.endsMs !== undefined) lines.push(`Its access ends ${day(asking.endsMs, nowMs)}.`);
     if (asking.needsNewVersion) lines.push(`Make sure ${kind === 'agent' ? 'the colophon command where it runs' : 'the app that asks'} is up to date. An older version can’t open your library.`);
     return { title: 'Let this device in?', lines };
+  }
+
+  /**
+   * Changes made here that did not happen (`notices.cameSecond`): which, who is in still, why, and what waits. `name`: what the person calls
+   * a device or key. `answer`: the button for `answerCameSecond`, when there is a change to answer; `again`: the one for `writeAgain`, when
+   * something is left to write again.
+   */
+  changesLost(second: CameSecond, name: (id: string) => string): { title: string; lines: string[]; answer?: string; again?: string } {
+    const { changes, stillIn, held, waiting } = second, late = changes.filter(c => c.tooLate).length;
+    const things = (n: bigint): string => n === 1n ? '1 thing' : `${n} things`;
+    const lines = changes.map(c => c.text);
+    if (stillIn.length > 0) {
+      lines.push(`${andList(stillIn.map(id => `“${name(id)}”`))} ${stillIn.length === 1 ? 'is' : 'are'} still in your library.`);
+      lines.push(`What you write in ${this.thisDevice} stays here until you remove them again or let them stay.${held === 0n ? '' : ` ${things(held)} ${held === 1n ? 'is' : 'are'} waiting.`}`);
+    }
+    if (changes.length > 0) lines.push(late === 0 ? 'Another of your devices changed the library first. Make your change again if you still want it.'
+      : late === changes.length ? `Your library’s home takes a change only within five minutes, and ${this.thisDevice} couldn’t reach it in time. If this keeps happening, check that its date and time are right. Make your change again if you still want it.`
+      : `Another of your devices changed the library first, or ${this.thisDevice} couldn’t reach your library’s home within five minutes. Make your changes again if you still want them.`);
+    if (waiting > 0n) lines.push(`${things(waiting)} you wrote in ${this.thisDevice} after a change that didn’t happen can’t reach your other devices yet. Nothing is deleted.`);
+    return { title: changes.length > 0 ? 'A change you made didn’t happen' : 'Some of what you wrote here is waiting', lines,
+      ...(changes.length > 0 ? { answer: stillIn.length > 0 ? 'Let Them Stay' : 'I’ve Seen This' } : {}), ...(second.again > 0n ? { again: 'Write It Again' } : {}) };
   }
 
   /** Said once it is let in. One that asked for no records can't open the library, only sign for services. */
