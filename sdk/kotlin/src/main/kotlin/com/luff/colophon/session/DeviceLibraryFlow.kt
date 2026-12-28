@@ -776,7 +776,6 @@ class DeviceLibraryFlow(
             }
             // Records of the library this app asks for are the ones it kept when it left: it goes on waiting.
             DeviceMachine.State.FoundRecords -> {
-                runCatching { ColophonDevice.noteUnknownKey(app) }
                 _state.value = app.notes.read()?.let { askedFor(it.account) }
                     ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull())
             }

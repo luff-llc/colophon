@@ -125,6 +125,27 @@ struct LibraryRecords: Sendable {
         return Data(base64Encoded: standard)
     }
 
+    /// Whether the history in `medium` names the key `member` anywhere, as it does once that key was let in. Read without
+    /// checking the history: an answer for this app's note of the device's keys alone.
+    static func names(_ member: String, in medium: any RecordMedium) throws -> Bool {
+        // What a request or a waiting change says stands in an entry as base64.
+        func inside(_ value: Any?, _ depth: Int) -> Bool {
+            switch value {
+            case let fields as [String: Any]: return fields[member] != nil || fields.values.contains { inside($0, depth) }
+            case let list as [Any]: return list.contains { inside($0, depth) }
+            case let text as String:
+                if text == member { return true }
+                guard depth < 6, text.count > member.count, let bytes = base64(text) else { return false }
+                return inside(try? JSONSerialization.jsonObject(with: bytes), depth + 1)
+            default: return false
+            }
+        }
+        for entry in try medium.listing(prefix: "authority/") {
+            if inside(try? JSONSerialization.jsonObject(with: try medium.read(entry.path)), 0) { return true }
+        }
+        return false
+    }
+
     static func itemCount(_ entries: [MediumEntry]) -> Int {
         entries.count { $0.path.hasPrefix("ops/") || $0.path.hasPrefix("state/") }
     }

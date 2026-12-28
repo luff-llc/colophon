@@ -44,29 +44,35 @@ public struct DeviceApp: Sendable {
         return try replaced + OwnKeys(in: privateContainer).earlier().filter { !replaced.contains($0) }
     }
 
-    /// Whether those are all of them, as far as this app knows.
+    /// Whether those are all of them, as far as this app knows. Not where it holds records and has noted no key.
     func knowsEarlierMembers() throws -> Bool { try OwnKeys(in: privateContainer).namesAll() && !hasUnnotedRecords() }
 
-    /// This app holds records, never noted a key, and an app of this device found records that it had no key for: these may be
-    /// of the key that is gone too, however many apps opened the library with the new one since.
     private func hasUnnotedRecords() throws -> Bool {
-        guard try OwnKeys(in: privateContainer).isEmpty(), try keychain.hasFoundWithoutKey() else { return false }
+        guard try OwnKeys(in: privateContainer).isEmpty() else { return false }
         return try !records.resolve().listing(prefix: "authority/").isEmpty
+    }
+    /// Whether the records here, which nobody noted the key of, may be of another key than `member`: an app of this device found
+    /// records that it had no key for, or the history here doesn't name `member`, as it does once that key was let in.
+    /// Every app that was there before the note asks this once.
+    private func mayBeOfAnotherKey(than member: String) throws -> Bool {
+        try keychain.hasFoundWithoutKey() || !LibraryRecords.names(member, in: records.resolve())
     }
 
     /// Found records are of a key nobody noted, unless this app's own note names one. Every app of this device hears it, as
     /// the first one to go on makes a new key for all of them.
     func noteUnknownKey() throws {
-        if try !keychain.hasMemberKey() { try keychain.noteFoundWithoutKey() }
+        guard try !keychain.hasMemberKey() else { return }
         try OwnKeys(in: privateContainer).noteUnknown()
+        try keychain.noteFoundWithoutKey()
     }
 
     /// Notes the key this device has now. An app that can't says no less than before, and does it at its next start.
     func noteOwnKey() async {
         do {
             guard try keychain.hasMemberKey() else { return }
-            if try hasUnnotedRecords() { try OwnKeys(in: privateContainer).noteUnknown() }
-            try OwnKeys(in: privateContainer).note(try await KeyCustody.keyID(of: keychain.keys))
+            let member = try await KeyCustody.keyID(of: keychain.keys)
+            if try hasUnnotedRecords(), try mayBeOfAnotherKey(than: member) { try OwnKeys(in: privateContainer).noteUnknown() }
+            try OwnKeys(in: privateContainer).note(member)
         } catch {
             Logger(subsystem: "works.luff.colophon", category: "device").error("this device's key could not be noted")
         }
@@ -353,7 +359,7 @@ public struct DeviceRequest: Sendable {
         }
 
         // A new key over records that are here already: whose they were isn't known.
-        if hasAuthority, try !app.keychain.hasMemberKey() { try app.noteUnknownKey() }
+        if hasAuthority { try app.noteUnknownKey() }
         let owner = app.keychain.ownerKeys
         let ownerID = try await KeyCustody.keyID(of: owner)
         let member = try await KeyCustody.keyID(of: app.keychain.keys)

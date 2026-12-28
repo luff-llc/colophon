@@ -847,6 +847,39 @@ class ComeBackTest {
         assertEquals(false to listOf<String>(before), made.knowsEarlierMembers to made.earlierMembers)
     }
 
+    /** The same while the app's note of its library is still there: it isn't back at the start, and says no more than it knows. */
+    @Test(timeout = 300_000)
+    fun anOlderNoteDoesNotNameTheKeyThatWasLostInALibraryStillOpen() = inWorld {
+        val before = "0".repeat(32)
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.open().shutdown()
+        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":["$before"]}""")
+        asker.keys.replace()
+        asker.restart()
+        asker.flow.signInWithPasskey(address)
+        val made = asker.open().worker.configuration
+        assertEquals(false to listOf<String>(before), made.knowsEarlierMembers to made.earlierMembers)
+    }
+
+    /** An app from before the note, or one that left with it, still has the key its records are of: nothing is unknown. */
+    @Test(timeout = 300_000)
+    fun anOlderNoteWithTheKeyStillThereNamesThemAll() = inWorld {
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.open().shutdown()
+        val file = File(asker.dir, "session/library-earlier-keys.json")
+        assertTrue(file.delete())
+        asker.restart()
+        assertTrue(asker.open().worker.configuration.knowsEarlierMembers)
+        asker.open().shutdown()
+        asker.restart(); asker.flow.leave()
+        assertTrue(file.delete())
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.askAnotherDevice(address); asker.flow.checkAgain()
+        assertTrue(asker.open().worker.configuration.knowsEarlierMembers)
+        assertEquals(asker.keys.id, Json.obj(file.readText())!!["current"])
+    }
+
     /** Another library's passkey doesn't let the app in: it goes on asking. */
     @Test(timeout = 300_000)
     fun aForeignPasskeyLeavesTheAppAsking() = inWorld {

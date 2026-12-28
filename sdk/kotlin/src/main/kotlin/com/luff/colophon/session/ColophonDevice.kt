@@ -509,21 +509,16 @@ object ColophonDevice {
     /** Whether that note names them all: not where records were found here that no note says the key of. */
     internal fun knowsEarlierMembers(app: DeviceApp): Boolean = !keyNote(app).unknown
     /**
-     * There are records here that this app can't open. Where no note says which key it had, what theirs left unsent stays here,
-     * whoever's it is. Where one does, that is the key they are of ([noteOwnKey]).
-     */
-    internal fun noteUnknownKey(app: DeviceApp) {
-        val note = keyNote(app)
-        if (note.current == null && !note.unknown) noteKeys(app, note.members.orEmpty(), unknown = true, current = null)
-    }
-    /**
      * Notes the key this app has now, before a session goes by the note. One noted before is an earlier one, however it went:
-     * a device can lose its key while its files stay.
+     * a device can lose its key while its files stay. Where no note says which key it had, records of a library that never let
+     * this one in are of a key nobody noted: what theirs left unsent stays here, whoever's it is.
      */
     private suspend fun noteOwnKey(app: DeviceApp) {
         val key = app.own.memberKeyId(); val note = keyNote(app)
         val members = note.members ?: return
-        if (note.current != key) noteKeys(app, (members - listOfNotNull(note.current).toSet() + listOfNotNull(note.current)) - key, note.unknown, key)
+        if (note.current == key) return
+        val unknown = note.unknown || note.current == null && hasAuthority(app.medium) && !DeviceAuthority.names(key, app.medium)
+        noteKeys(app, (members - listOfNotNull(note.current).toSet() + listOfNotNull(note.current)) - key, unknown, key)
     }
 
     /** The library [account] removed this app's key: the app owes itself a new one, and [asks] that library again when given. */
@@ -547,11 +542,14 @@ object ColophonDevice {
                 OwedKey(member, note?.account, null).takeIf { note == null || member in earlierMembers(app).orEmpty() }
             } ?: return owedFile(app).gone()
             if (member == owed.member) {
-                noteKeys(app, earlierMembers(app).orEmpty() - owed.member + owed.member, unknown = !knowsEarlierMembers(app), current = null)
+                noteKeys(app, earlierMembers(app).orEmpty() - owed.member + owed.member, unknown = !knowsEarlierMembers(app), current = owed.member)
                 // A home keeps no push address of a removed device.
                 if (app.notes.read()?.account == owed.account) leaveLibrary(app, endsPushes = false)
                 for (kept in listOf(PASSKEY_FILE, UNSURE_PASSKEY_FILE, WAITING_KEY_FILE, ENDING_ACCESS_FILE)) File(app.privateDirectory, kept).gone()
                 app.replaceMemberKey()
+            } else if (owed.member !in earlierMembers(app).orEmpty()) {
+                // It was lost before it could be replaced: this app's all the same.
+                noteKeys(app, earlierMembers(app).orEmpty() + owed.member, unknown = !knowsEarlierMembers(app), current = keyNote(app).current)
             }
             noteOwnKey(app)
             if (owed.account != null && owed.home != null) {
@@ -734,6 +732,24 @@ object DeviceAuthority {
         val genesis = "authority/00000001.json"
         return verify(mapOf(genesis to medium.read(genesis)), nowMs)
             ?: throw StorageException.Unavailable("This device could not verify the local library.")
+    }
+
+    /**
+     * Whether the library's history in [medium] names the key [member] anywhere, as it does once that key was let in. Read
+     * without checking the history: an answer for the note of this app's keys alone.
+     */
+    internal fun names(member: String, medium: RecordMedium): Boolean {
+        // What a request or a waiting change says stands in an entry as base64.
+        fun inside(value: Any?, depth: Int): Boolean = when (value) {
+            is Map<*, *> -> member in value.keys || value.values.any { inside(it, depth) }
+            is List<*> -> value.any { inside(it, depth) }
+            is String -> value == member || depth < 6 && value.length > member.length && runCatching {
+                inside(Json.parse(java.util.Base64.getDecoder().decode(value.replace('-', '+').replace('_', '/')).toString(Charsets.UTF_8)), depth + 1)
+            }.getOrDefault(false)
+            else -> false
+        }
+        return medium.listing().any { it.path.startsWith("authority/") &&
+            runCatching { inside(Json.parse(medium.read(it.path).toString(Charsets.UTF_8)), 0) }.getOrDefault(false) }
     }
 
     fun contains(path: String) = path.startsWith("authority/") || path.startsWith("transitions/") || path.startsWith("vetoes/") ||

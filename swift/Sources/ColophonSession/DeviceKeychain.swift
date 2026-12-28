@@ -515,6 +515,7 @@ public struct DeviceKeychain: Sendable {
         guard status == errSecSuccess else { throw StorageError.unavailable("Keychain: \(status)") }
     }
 
+    /// `foundWithoutKey` stays: another app may still hold such records, and the item names nobody.
     public func forget() throws {
         // The keys go even when the switch can't be removed; that is reported once they are gone.
         let switched = Result { try items.remove(followAlongItem) }
@@ -522,7 +523,6 @@ public struct DeviceKeychain: Sendable {
         try items.remove(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service, account: KeychainKeys.publicAccount("owner"), accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))
-        try items.remove(foundWithoutKey)
         try items.remove(KeychainItem(service: Self.earlierKeys, account: nil, accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.laterKeys, account: nil, accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.historyMarks, account: nil, accessGroup: accessGroup))
