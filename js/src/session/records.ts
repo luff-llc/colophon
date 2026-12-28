@@ -74,7 +74,18 @@ export interface CameSecond {
   again: bigint;
 }
 export interface Notices {
-  pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean; cameSecond?: CameSecond;
+  pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean; cameSecond?: CameSecond; heldBack: HeldBack[];
+}
+/**
+ * Changes this device made on top of records that no home has and that go nowhere unasked: the writer was removed, and the removal didn't keep
+ * them. They have no effect, here or elsewhere, until those are there or the others have written enough.
+ */
+export interface HeldBack {
+  namespace: string;
+  /** How many changes of this device wait. */
+  changes: bigint;
+  /** What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick it. For another's only an owner's device that has it can help. */
+  waitsFor: { author: string; operation: string }[];
 }
 export interface AccountDenial { reason: glue.AccountDenialReason; reasonRaw?: string; detail: string }
 export interface RemovalFollowUp { seq: bigint; anchorSeq: bigint; removed: string[]; members: string[]; controllers: string[] }

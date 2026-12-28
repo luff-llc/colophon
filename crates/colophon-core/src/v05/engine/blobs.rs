@@ -19,7 +19,7 @@ use super::paths::{self, Kind};
 use super::{Engine, RecordSource};
 use crate::blobs::{BlobManifest, BlobRead, BlobVerifier, BlobWriter};
 use crate::model::{Denial, Outcome};
-use crate::v05::account::{refusal, Unsent, UnsentChanges, UnsentStep};
+use crate::v05::account::{refusal, HeldBack, Unsent, UnsentChanges, UnsentStep};
 use crate::v05::{malformed, require, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,9 +145,8 @@ impl<S: RecordSource> Engine<S> {
     pub fn unsent_changes(&mut self, of: Unsent<'_>, apart_files: &BTreeSet<String>) -> Result<UnsentChanges> {
         self.check_ready()?;
         // Also where the app stopped after such a write and before it saved.
-        for id in self.account.written_again(of, &|path| self.exchange.at_a_home(path))? {
-            self.note_picked(&id);
-        }
+        let again = self.account.written_again(of, &|path| self.exchange.at_a_home(path))?;
+        self.note_picked(again);
         let mut found = self.account.unsent_changes(of, &|_, manifest| {
             for chunk in manifest.chunks.iter().filter(|chunk| !apart_files.contains(&chunk.path)) {
                 let read = self.source.read_blob(&chunk.path);
@@ -157,9 +156,10 @@ impl<S: RecordSource> Engine<S> {
             }
             Ok(None)
         }, &|path| self.exchange.at_a_home(path))?;
-        let holds: BTreeSet<String> = self.hold_back().iter().filter_map(|path| super::exchange::id_of(path)).collect();
+        let holds = self.held_back();
         for change in &mut found.changes {
-            change.holds_back = holds.contains(&change.id);
+            let one = |held: &HeldBack| held.namespace == change.namespace && held.waits_for.iter().any(|(_, id)| *id == change.id);
+            change.holds_back = holds.iter().any(one);
         }
         Ok(found)
     }

@@ -142,6 +142,8 @@ pub struct PendingAction {
     info: ActionInfo,
     /// A person chose to leave behind whoever can't read this change (`super::super::readers`).
     pub(crate) leaves_behind: bool,
+    /// Where the change of an earlier key stands that this one writes again.
+    pub(crate) picked: Option<String>,
     /// The members and homes this ends, and whether a change of law is one that only takes
     /// ([`State::only_takes`](crate::v05::history::State)).
     pub(crate) ends: BTreeSet<String>,
@@ -316,9 +318,10 @@ impl PendingAction {
     }
 
     /// Note which change this writes again.
-    pub(super) fn writes_again(&mut self, old: &str) -> Result<()> {
+    pub(super) fn writes_again(&mut self, old: &str, path: String) -> Result<()> {
         let new = self.record_id().ok_or_else(|| Failure::Unavailable("the write has no ID".into()))?;
         self.info.again = Some(Box::new((old.to_owned(), new)));
+        self.picked = Some(path);
         Ok(())
     }
 
@@ -485,6 +488,7 @@ impl Account {
         PendingAction {
             retained: Vec::new(),
             leaves_behind: false,
+            picked: None,
             ends: BTreeSet::new(),
             takes: false,
             unasked: false,
@@ -1212,6 +1216,7 @@ impl Account {
         let action = PendingAction {
             retained: Vec::new(),
             leaves_behind: false,
+            picked: None,
             ends: BTreeSet::new(),
             takes: false,
             unasked: false,
@@ -2219,7 +2224,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, asks_readers, read_by_all, stage, on } = action;
+        let PendingAction { retained, account, info, leaves_behind, picked, ends, takes, unasked, first_group_in, asks_readers, read_by_all, stage, on } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -2229,7 +2234,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, asks_readers, read_by_all, stage: Stage::Sign(stage), on })
+        Ok(PendingAction { retained, account, info, leaves_behind, picked, ends, takes, unasked, first_group_in, asks_readers, read_by_all, stage: Stage::Sign(stage), on })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,

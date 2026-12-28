@@ -126,7 +126,7 @@ class WaitingChangesToldTest {
 
             fun pending(due: Long?, adds: List<String>, vararg components: String) = Pending(digest = "p", by = "Laptop", signers = listOf(), issuedMs = 0, anchorSeq = 1u,
                 firstSeenSeq = 1u, dueMs = due, vetoDeadlineMs = null, fullSet = null, components = components.toList(), removes = listOf(), adds = adds, vetoes = listOf(), vetoable = false)
-            fun titles(p: Pending) = waitingNotices(SessionNotices(Notices(listOf(p), listOf(), listOf(), listOf(), false, false, null)), setOf("mine")) { "then" }.map { it.title }
+            fun titles(p: Pending) = waitingNotices(SessionNotices(Notices(listOf(p), listOf(), listOf(), listOf(), false, false, null, listOf())), setOf("mine")) { "then" }.map { it.title }
             assertEquals(listOf(), titles(pending(null, listOf("k"), "controllers")), "told of once it has a time")
             assertEquals(listOf("Your new key is waiting"), titles(pending(1, listOf("mine"), "controllers")))
             assertEquals(listOf("A change to your library’s homes is waiting"), titles(pending(1, listOf(), "homes")))

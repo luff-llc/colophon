@@ -237,6 +237,13 @@ pub(crate) fn report(s: &Session, keys: &[String]) -> (Report, u64) {
     if let Some(words) = notices.came_second.as_ref().and_then(|second| second_words(s, second)) {
         text.push_str(&format!("\n\n{words}"));
     }
+    for held in &notices.held_back {
+        text.push_str(&format!(
+            "\n\n{} of the changes made here in {} wait: they were made on top of what a removed key wrote and no home has. \
+             Nobody has them, this computer neither, until an owner's device sends that or the others have written enough.",
+            held.changes, held.namespace
+        ));
+    }
     if notices.no_home {
         text.push_str(
             "\n\nThis library has no home, so nothing witnesses when a change was made. Add one \
@@ -245,6 +252,7 @@ pub(crate) fn report(s: &Session, keys: &[String]) -> (Report, u64) {
     }
     let value = json!({"ok": true, "waiting": waiting, "rules": rules, "unseen": unseen,
                        "noHome": notices.no_home,
+                       "heldBack": notices.held_back,
                        "cameSecond": notices.came_second.as_ref().map(|c| json!({
                            "changes": c.changes.iter().map(|c| json!({"id": c.id, "event": c.event, "text": c.text, "tooLate": c.too_late})).collect::<Vec<_>>(),
                            "stillIn": c.still_in, "recordsHeld": c.held, "recordsWaiting": c.waiting,

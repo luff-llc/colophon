@@ -314,8 +314,25 @@ pub struct Notices {
     pub no_home: bool,
     /// Changes made here that lost to another device's, and what this member wrote since.
     pub came_second: Option<super::CameSecond>,
+    /// Sections where something this device wrote waits for older changes. The engine fills it (`Engine::notices`).
+    #[serde(default)]
+    pub held_back: Vec<HeldBack>,
     /// Semantic warning codes for the law in force.
     pub law_warnings: Vec<String>,
+}
+
+/// Changes this device made on top of records that no home has and that go nowhere unasked: the writer is out and the
+/// removal didn't keep them. They have no effect, here or elsewhere, until those are there or the others have written enough.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldBack {
+    /// The section.
+    pub namespace: String,
+    /// How many changes of this device wait.
+    pub changes: u64,
+    /// The operation IDs they wait for, by who wrote them. One of an earlier key of this device is in
+    /// [`super::UnsentChanges`], where the person can pick it. For another's only an owner's device that has it can help.
+    pub waits_for: Vec<(String, String)>,
 }
 
 /// A share a member is owed (§9.4): an epoch of a namespace in its scope that no epoch object
@@ -1464,6 +1481,7 @@ impl Account {
             vault_retiring: st.vault_retiring(),
             no_home: st.current_homes().is_empty(),
             came_second: self.came_second(),
+            held_back: Vec::new(),
             law_warnings: st
                 .law_warning_codes()
                 .into_iter()
