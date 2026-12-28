@@ -217,9 +217,30 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
                 Some(_) => crate::dir::select_member(&env.root, wanted)?,
             };
             let m = MemberFile::load(&d)?;
-            let address = crate::join::address(&m.account, &m.home);
+            // The request keeps the original address, even if that home has retired.
+            // Stay offline and use the main home in the last verified history.
+            let home = if m.joined {
+                let session = Session::open_snapshot(env, d)?;
+                let account = session.engine.account();
+                let main = account.main_home();
+                account
+                    .homes()
+                    .into_iter()
+                    .find(|h| Some(&h.id) == main.as_ref())
+                    .and_then(|h| h.endpoints.into_iter().next())
+                    .map(|url| url.trim_end_matches('/').to_owned())
+                    .ok_or_else(|| {
+                        CliError::refused(
+                            "unavailable",
+                            "No main home address is known here. Check `colophon homes`.",
+                        )
+                    })?
+            } else {
+                m.home
+            };
+            let address = crate::join::address(&m.account, &home);
             Ok(ok(
-                json!({"ok": true, "account": m.account, "home": m.home, "address": address}),
+                json!({"ok": true, "account": m.account, "home": home, "address": address}),
                 format!(
                     "{address}\nOn a phone or tablet: Settings > Library > Use a Library You Already \
                      Have, and paste this address."

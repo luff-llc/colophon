@@ -1399,18 +1399,20 @@ what it asked for and would not get, then asks. `--json` answers with `asked`, `
 | `conflicts` | Lists the versions and who wrote each. Copy the command beside the version you want, `conflicts keep <alternative or current> --review <review> [--yes]`. The review identifies one part of a book or note, its head and the listed alternatives for this library and key. If these change, list them again. Deleting a note and starting another reading are separate actions. Notes with app-specific fields stay open for review in the originating app. |
 | `purchases` | the purchases the library keeps: which app bought each, what it covers (that app's kind of data, or the whole library for a rented home), and whether it is live until a date, renewing, or ended; no receipt is printed |
 | `changes` | what is waiting to change (keys, homes, access) and when each takes effect, until when it can be refused, and what changed since the last look that no key here signed; `changes refuse <id>` says no |
-| `address` | the library's address, for Use a Library You Already Have on another device |
+| `address` | the main home in this key's last verified history, for Use a Library You Already Have on another device. Before approval it shows the address used to ask |
 | `leave` | deletes this computer's key; the keeper still ends its access with `revoke` |
 
 ### Commands that only read
 
 These catch up with the library's home and change nothing in the library: `status`, `tools`,
-`query`, `log`, `members`, `keys`, `namespaces`, `homes`, `requests`, `purchases`, `address`,
+`query`, `log`, `members`, `keys`, `namespaces`, `homes`, `requests`, `purchases`,
 `proposals`, `changes`, `conflicts`, `read`, `inbox`, `tier` without a new tier, `cosign` alone,
 `law show|graph|check|preview|acts|try`, `module read|list`, `lookup books`,
 `lookup covers --check`, `sign` and `check`. `requests decline`, `changes refuse` and `conflicts keep` are a person's own answer:
 declining is one signed call to the home, and the other two change the library. A catch-up still
-sends what an earlier command saved here and couldn't publish.
+sends what an earlier command saved here and couldn't publish. `address` reads the local copy
+without contacting a home. A joined key needs a readable local snapshot. If the
+key is busy, wait for the other command to finish. Run `sync` first to pick up a move.
 
 A library's own key also has work of its own: when someone's access ended, the parts they read
 need a new key, and a member may lack a key it should have. `sync` and the commands that change
@@ -1503,3 +1505,11 @@ is still joined there.
 The main home can't be removed (make another main first), nor the last one. Each waits the
 recovery delay like `home add` and says when it takes effect; `colophon changes` lists it, and
 another key can refuse it until then.
+
+Before shutting down the old home, sync each device and check that `colophon homes`
+shows the new main home. A key that missed the whole move can still catch up with
+`colophon --as <name> sync` if another joined key of the same library in the same
+`--dir` has the newer verified history. The original key keeps its membership.
+An isolated computer that knows only the offline address has no way to discover the
+move through `sync` alone. Sharing `colophon address` from a computer that caught up
+lets another device ask to join with a new key.
