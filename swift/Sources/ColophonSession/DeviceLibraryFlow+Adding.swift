@@ -49,7 +49,8 @@ extension DeviceLibraryFlow {
         adding = Task {
             let made = await work.value
             guard let side = made.side else { return }
-            // Not once the library was left or locked: what was made then goes out after a later sync.
+            // Not once the library was left or locked: what was made then goes out after a later sync. (A session starts to
+            // sync by itself as it opens, so closing one can break off a pass that has begun.)
             if let open = made.open, self.session === open, open.hasUsableContent {
                 _ = await self.send(from: side, in: command.namespace)
             } else {
@@ -92,6 +93,8 @@ extension DeviceLibraryFlow {
     private func unsentAdditions(to library: String) -> [String] {
         let folders = (try? FileManager.default.contentsOfDirectory(atPath: addingFolder(of: library).path)) ?? []
         return folders.filter {
+            // The app's own session sends what it opens. One the app names no more waits until it does again.
+            guard !app.namespaces.contains($0), Self.canAdd(to: $0, declared: ownApp.libraryNamespaces) else { return false }
             let mark = unsentMark($0, of: library)
             return FileManager.default.fileExists(atPath: mark.path) && (addedRefusals[mark].map { $0.again <= .now } ?? true)
         }.sorted()
@@ -201,7 +204,7 @@ extension DeviceLibraryFlow {
                 // Written behind it, it would leave the new collection out.
                 await keepEverydayUse(open)
                 // The library can have changed while the question was there.
-                guard session === open, !open.holdsWrites, side.libraryID == library,
+                guard session === open, open.hasUsableContent, !open.holdsWrites, side.libraryID == library,
                       (try? part.keychain.selected())?.account == library else { return (.unavailable, side) }
                 // So can what this device may give itself: another key may have limited it, or made changes wait. Or another
                 // app here was let in to the collection.
@@ -216,7 +219,7 @@ extension DeviceLibraryFlow {
             try AtomicFile.write(Data(), to: unsentMark(space, of: library))
             // Another app's change, or a sync, can land between the read and the write.
             for attempt in 1...3 {
-                guard session === open, !open.holdsWrites else { return (.unavailable, side) }
+                guard session === open, open.hasUsableContent, !open.holdsWrites else { return (.unavailable, side) }
                 do {
                     try await side.perform(command, observed: side.observedRevision)
                     return (.added, side)
