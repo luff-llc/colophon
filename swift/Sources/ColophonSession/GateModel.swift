@@ -123,7 +123,7 @@ public enum GateModel {
                 lines.append(LibraryFlowWords.andList(second.stillIn.map { name($0) }) + (second.stillIn.count == 1 ? " is" : " are") + " still in your library.")
                 lines.append(NoticeWords.held(second.held))
             }
-            if changed { lines.append(NoticeWords.cameSecondWhy) }
+            if changed { lines.append(NoticeWords.why(second.changes)) }
             if second.waiting > 0 { lines.append(NoticeWords.waits(second.waiting)) }
             let again = GateControl(.writeAgain, "Write It Again", "library.notice.cameSecond.writeAgain")
             let answer = GateControl(.answerCameSecond(second.changes.map(\.id)), stays ? "Let Them Stay" : "I’ve Seen This", "library.notice.cameSecond.answer")

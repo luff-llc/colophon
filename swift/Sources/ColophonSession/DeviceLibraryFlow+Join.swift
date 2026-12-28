@@ -258,7 +258,7 @@ extension DeviceLibraryFlow {
         guard allowsDeviceLibraryActions, !isWorking, let session else { return }
         isWorking = true
         notice = nil
-        keepEveryone()
+        dropQuestion()
         let previous: (library: String, records: String)
         do {
             // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
@@ -271,6 +271,7 @@ extension DeviceLibraryFlow {
             else { throw SessionError.destinationChanged }
             await dropApproval(in: session)
             await session.lock()
+            await addingSession?.lock()
             do { try app.keychain.deselect(selected) } catch { await session.unlock(); throw error }
             self.session = nil
             pendingApproval = nil

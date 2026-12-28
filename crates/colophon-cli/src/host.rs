@@ -13,7 +13,7 @@ use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     CallResult, Changes, EpochSecret, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
-use colophon_core::v05::engine::exchange::{BUSY_LONGEST_MS, verified_pending_path, Fault, Method, Step};
+use colophon_core::v05::engine::exchange::{writer_is_full, BUSY_LONGEST_MS, verified_pending_path, Fault, Method, Step};
 use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
 use colophon_core::v05::engine::offer::OfferEnd;
 use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
@@ -1290,8 +1290,15 @@ impl Session {
     }
 
     fn sync_all(&mut self, env: &mut Env) -> CliResult<Synced> {
-        let before = self.came_second();
-        let caught_up = self.exchange(env);
+        let (mut told, late) = (self.came_second(), self.engine.late_changes().len());
+        let mut caught_up = self.exchange(env);
+        // A change the home got too late is taken back here on the way, and the rest goes on without it.
+        if self.engine.late_changes().len() > late {
+            self.tell_what_came_second(env, &mut told);
+            if caught_up.as_ref().is_err_and(|e| e.reason() == "late") {
+                caught_up = self.exchange(env);
+            }
+        }
         self.refused_that_stand(env)?;
         let mut out = caught_up?;
         // Access given since this member joined: open those parts too, and read them.
@@ -1308,13 +1315,19 @@ impl Session {
             out.warnings.push(update.into());
         }
         // Said on the sync that took the other device's change. `colophon changes` tells it until it is seen.
+        self.tell_what_came_second(env, &mut told);
+        Ok(out)
+    }
+
+    /// Say which changes made here did not happen, unless `told` is what they were.
+    fn tell_what_came_second(&self, env: &mut Env, told: &mut colophon_core::v05::account::CameSecond) {
         let second = self.came_second();
-        if second != before {
+        if second != *told {
             if let Some(words) = crate::changes::second_words(self, &second) {
                 env.say(&words);
             }
+            *told = second;
         }
-        Ok(out)
     }
 
     /// What a preview shows: this computer's copy, as of its last sync.
@@ -1789,6 +1802,7 @@ impl Session {
                     let busy = matches!(answer.status, 429 | 503)
                         .then(|| retry_after(&answer).unwrap_or(5));
                     let refusal = home_result(&answer);
+                    let full = writer_is_full(&answer);
                     // The engine counts a busy home's time from its own clock, so that is set first.
                     let told = if busy.is_some() {
                         self.engine.advance(env.now()).map(drop).map_err(CliError::from)
@@ -1855,6 +1869,8 @@ impl Session {
                             out.failure = out_of_it.or_else(|| failure_of(f)).or(out.failure.take());
                         }
                     }
+                    // Full for one writer's records without effect is no busy home: the engine goes on with the rest.
+                    let busy = busy.filter(|_| !full || self.engine.exchange_retry_at(home).is_some());
                     if let Some(secs) = busy {
                         self.abort(home);
                         let now = env.now();

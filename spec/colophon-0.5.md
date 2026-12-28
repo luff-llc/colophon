@@ -2146,12 +2146,14 @@ history as empty and uploads (§13.1 "First upload").
 <base64url of a call envelope>`, verified under §12.3 and bound to that request:
 - `audience` is the home's base URL `{base}` (another home's: `refused:audience`);
 - `purpose` is `colophon.home.read` for `GET` and `HEAD`, also `colophon.history.read` on the
-  history paths only (§13.4), and `colophon.home.write` for every other method; any other
-  purpose is `refused:outOfScope`, checked before anything else beyond parsing;
+  history paths only (§13.4), and `colophon.home.write` for every other method, except where
+  `calls.home` in `conformance/1.0/format.json` names another for a path; any other
+  purpose is `refused:outOfScope`, after steps 1 to 3 of §12.3 and before any
+  history is read;
 - `args` is exactly `{"method","path","body"}`: the HTTP method; the path and query relative to
   `{base}`, exactly as sent; and the lowercase hex SHA-256 of the request body, of the empty
-  string when there is none. Anything else is `refused:outOfScope` (§12.3 step 7), and nothing
-  is reserved.
+  string when there is none. Anything else is `refused:outOfScope`, asked after step 8 of §12.3,
+  and nothing is reserved.
 
 `colophon.home.read` is allowed to controllers with `approve` or `control` that are not
 suspended, to `sign` controllers listing `{base}`, to any current member with its own key, and
@@ -2162,6 +2164,9 @@ that are not suspended, to `sign` controllers listing `{base}`, to members under
 member whose writes in that request are all under its own author ID in namespaces its terms
 grant: `propose` or more for a record under `ops/` or `history/`, `write` for a live value under
 `state/`; a blob chunk, which names no author, needs `propose` or more in some namespace.
+In a 1.0 library a record under `ops/` may also be someone else's, and one of its own that it may no
+longer write (`calls.store` in `conformance/1.0/format.json`), and a key that only recovers uses
+`colophon.home.write` for `POST /authority` and `POST /pending` alone (`calls.keys` there).
 Through links, every link's terms must also grant `colophon.home.write` at `{base}`. A bearer
 token authorizes nothing at a home.
 
@@ -2668,6 +2673,21 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   of this member the history that stands does not take. It MUST NOT write those again unasked. Asked, it
   writes each once, sealed anew, with the date it had and with the new IDs of what it names. A file is
   sealed under the key that lost too, so it and what names it are left out unless its chunks are sealed anew.
+- **A change that came too late.** An entry kept here while no home could be reached can come to the
+  home that decides after its time (§13.1 Clock). No home takes it then, nor what goes on from it.
+  The home's refusal alone moves nothing: it is not signed, and it names no entry, though the home may
+  have taken those before it. The device fetches the head again. Where a head (§13.3) of the home that
+  decided before the entry covers the entry before it and no more, and was issued more than 300 s after
+  the entry, the home did not have it in its time, so it did not happen: the host does as for a change that came
+  second and says that it came too late. The device goes on from the entry before it. Without such a
+  head it waits. It never does this for an entry that the home may have had, as far as it can tell: one
+  that this home served or covered with a head, or that was there when the device began without a saved
+  state. A home that lacks one of those went back. The device keeps the deciding home's furthest head at
+  `heads/{home}.json`, and in its place the head that proves an entry late, so that whoever opens the same files
+  knows what the home had, though another engine heard it, and goes on from the same entry. A head there that covers
+  the entry outweighs a later one that doesn't. Only a head of the home that decides which covers the entry
+  brings it back; another home's word, or the entry alone, does not. This is what one device does with
+  what it holds. It changes nothing in what a reader accepts.
 - **What is written after a removal that came second.** A record cites a seq, not an entry, so where
   the lost entry made no new epoch the history that stands admits what was written under it, and the
   one it removed holds the key. For each namespace someone reads on in, a session MUST NOT send a home

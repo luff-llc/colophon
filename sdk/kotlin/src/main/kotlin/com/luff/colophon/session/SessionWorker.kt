@@ -28,6 +28,7 @@ import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.ExchangeStep
 import com.luff.colophon.ExchangeStepKind
 import com.luff.colophon.Home
+import com.luff.colophon.HomeHolds
 import com.luff.colophon.HttpRequest
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.CallTarget
@@ -132,6 +133,13 @@ internal suspend fun memberReadiness(member: AccountMember?, nowMs: Long, namesp
     return (if (lost && readable.isEmpty()) SessionPhase.Denied else SessionPhase.Ready) to readable
 }
 
+/** The place in the library's history of the last change in what is sent to a home's `/authority`; null where it can't be read. */
+private fun lastSent(sent: ByteArray): ULong? = try {
+    val last = (Json.obj(sent.toString(Charsets.UTF_8))?.get("entries") as? List<*>)?.lastOrNull() as? Map<*, *>
+    val body = (last?.get("body") as? String)?.let { Base64.getDecoder().decode(it).toString(Charsets.UTF_8) }
+    (body?.let(Json::obj)?.get("seq") as? Number)?.toLong()?.toULong()
+} catch (_: IllegalArgumentException) { null }
+
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
 internal class SessionRefusal(val snapshot: SessionSnapshot, val error: SessionError) : Exception(error.message)
 
@@ -196,6 +204,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         result.issues.add(entry.issue)
         if (entry.denied) result.unauthorized = true
     }
+    /** Up to where each home, by library and home, took the changes offered to it ([keep]): the engine that syncs learns it only with a sync. */
+    private val tookOffer = HashMap<Pair<String, String>, ULong>()
     /** Homes [appointHomes] appointed while this session runs, beside the configuration's: the exchange reaches them at once. */
     private val appointedHomes = ArrayList<HomeConfiguration>()
     /** Every home this session may reach: the configuration's, then those appointed since it started. */
@@ -250,8 +260,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      */
     private suspend fun keep(stores: List<Store>, owner: ColophonEngine, automatic: Boolean = false) {
         try {
-            val known = engine?.run { it.homesHold() }.orEmpty()
             val homes = owner.run { it.homes() }
+            // The further of the two for each home: either one can be behind.
+            val synced = engine?.run { it.homesHold() }.orEmpty().associate { it.home to it.seq }
+            val known = homes.mapNotNull { home ->
+                listOfNotNull(synced[home.id], tookOffer[owner.account to home.id]).maxOrNull()?.let { HomeHolds(home.id, it) }
+            }
             val end = System.nanoTime() + HomeLimits.OFFER_TIME_MS * 1_000_000
             val waits = HashMap<String, Retry>()
             val result = owner.run { it.offerChange(stores, known) }.use { offer ->
@@ -267,6 +281,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                         val problem = refusal.code?.takeIf { it.startsWith("refused:") }?.let { HomeProblem.RemoteCallRefused(it, wait) } ?: HomeProblem.HomeUnavailable(wait)
                         waits[request.home] = Retry(nowMs + wait * 1000L, HomeIssue(request.home, problem))
                     }
+                    if (answer?.status?.toInt() == 200) lastSent(request.body)?.let { tookOffer[owner.account to request.home] = it }
                     offer.answered(answer)
                 }
                 offer.end()
@@ -597,7 +612,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val now = nowMs
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
         val activations = raw.activations.filter { it.seq !in journal.seenActivations }
-        return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges),
+        return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond, raw.heldBack), engine.run(::waitingChanges),
             engine.run { e -> journal.refused.mapNotNull(e::refusedStands) }, toldHeldOff(engine), changesMadeHere())
     }
 
@@ -1622,8 +1637,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         var custody = ownerCustody()
         val ownerKey = configuration.ownerController.keyDescriptor()
         val ownerId = accountKeyId(ownerKey.signing)
+        // This device's own key names it as its holder, so it goes with the device. A passkey is no one
+        // device's, and an app let in by itself is no device.
+        val isPasskey = ownerKey.form == SignForm.WEBAUTHN
         val controllers = mutableListOf(ControllerSpec(ownerKey, "Owner", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL, ControllerRole.RECOVER),
-            ownerKey.form == SignForm.WEBAUTHN, null, listOf()))
+            isPasskey, if (isPasskey || configuration.memberKind != AccountMemberKind.DEVICE) null else KeyCustody.keyId(memberKeys), listOf()))
         val slots = mutableListOf(SlotPlan(listOf(ownerId), "Owner"))
         configuration.recoveryKeys?.let { kit ->
             val d = kit.keyDescriptor(); val kitId = accountKeyId(d.signing)
@@ -2335,7 +2353,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 break@homeLoop
                             }
                             busyIssue?.let {
-                                // It can't sign its head now, which waiting may not fix (a fork): the pass went on without it.
+                                // It is full for one writer's records without effect, or can't sign its head now, which waiting may not fix (a fork): the pass went on without it.
                                 result.issues.add(it)
                                 result.unavailable = true
                             }

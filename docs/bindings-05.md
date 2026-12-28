@@ -125,7 +125,7 @@ code made from it. Exactly three pairings approve:
 3. **The request carried by someone else**: a home's meeting place, its list of requests, a message. That is
    never a scan. `AccountPairing.relayed_request(account, request, limiter, now_ms)` is at the code: `digits()`
    is the request's check, twelve characters such as `K7QF 9M2T XC4D` made from the exact bytes of the request, its
-   signature with them (`requestCheck` in `conformance/1.0/format.json`), and `confirm()` or `reject` ends it as
+   signature with them, in some tens of milliseconds (`requestCheck` in `conformance/1.0/format.json`), and `confirm()` or `reject` ends it as
    for the six digits. The joining device shows `account_request_check(request)` of the request it sent, and
    opens the library only once the person says the two are the same.
    A sentence that quotes the asker's name takes it from `account_shown_name(name)`, between “ and ”: the asker chose it. A name that shows nothing
@@ -229,7 +229,8 @@ at another home of the account, sent to that home, answered with this home) so a
 follows. A signer behind a home's fresh head is judged at what it holds; one that does not find itself there may
 still read with its own key at a home it is behind (an approval it has not fetched), and the home decides.
 
-Standalone: `account_verify_history`, `account_webauthn_check(KeyDescriptorView, body, der_signature,
+Standalone: `account_verify_history`, `account_verify_device_history` (the same for a device's own files, without a
+change the device took back because it came to its home too late), `account_webauthn_check(KeyDescriptorView, body, der_signature,
 authenticator_data, client_data, WebauthnMode)`, `account_key_id`,
 `account_webauthn_prf_input`, `account_vault_public`, `account_format_date`, `account_request_info`,
 `account_default_policy` and `account_agent_default_kinds(namespace, access)`. For write or proposal access
@@ -321,7 +322,7 @@ logs and never carries key material. `Refused` carries the §19 reason; `Denied`
 | `BadSignature` | `badSignature`; from `account_webauthn_check` `badSignature:<check>`, with `check: SignatureCheck` | A signature, assertion, possession proof or key binding failed. Checks: `point rawLength scalar der verify clientData clientDataBound unknownForm type challenge origin crossOrigin relyingParty userPresence userVerification form callOrigin`. |
 | `NewerFormat` | `newerFormat` | Authenticated content of a newer format. |
 | `Unavailable` | `unavailable` | Something needed could not be obtained. |
-| `Refused` | `refused:<reason>`, `reason` | `audience window replay conflict fork revoked expired ended notNarrower outOfScope origin rollback notGranted wrongEpoch clockJump budgetSpent wrongFormat invalidPayload caveatedLive vaultLocked outdated rule`; also `pairing:limit` (reason `pairingLimit`), `pairing:busy` (`pairingBusy`: another ceremony is live), `pairing:clock` (`pairingClock`: an implausible clock), `pairing:unsealed` (`pairingUnsealed`: the ledger was not sealed since the start). |
+| `Refused` | `refused:<reason>`, `reason` | `audience window replay conflict fork revoked expired ended notNarrower outOfScope origin rollback notGranted wrongEpoch clockJump budgetSpent wrongFormat invalidPayload caveatedLive vaultLocked outdated rule`; also `pairing:limit` (reason `pairingLimit`), `pairing:busy` (`pairingBusy`: another ceremony is live), `pairing:clock` (`pairingClock`: an implausible clock), `pairing:unsealed` (`pairingUnsealed`: the ledger was not sealed since the start). As a record's verdict `refused:clockJump` isn't final: a record before it may still be on its way, so don't drop it or tell the person it is lost. |
 | `Denied` | `denied:<reason>`, `reason` | `notGranted revoked expired budgetSpent notReadable unavailable`. |
 | `Host` | `host` | A host callback failed; `detail` is the host's own message (a foreign exception arrives here too). |
 | `Reentered` | `reentered` | A callback called back into the object that was calling it, on the same thread; or a call from another thread waited more than 30 s for an object whose holder was inside a host callback (see "Threads and callbacks"). |
@@ -598,7 +599,8 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `Receipted` | `home: String`, `received_ms: i64` | When a home receipted an object. |
 | `SeenActivation` | `seq: u64`, `transition: String`, `signers: list<String>`, `components: list<String>`, `receipted: list<Receipted>` | An activation the person has not seen. |
 | `Owed` | `member: String`, `namespace: String`, `epoch: u64`, `provisional: bool` | A share a member is owed (§9.4). |
-| `Notices` | `pending: list<Pending>`, `activations: list<SeenActivation>`, `owed: list<Owed>`, `controllers_without_slot: list<String>`, `vault_retiring: bool`, `no_home: bool` | What the person must be shown (§17.5). |
+| `Notices` | `pending: list<Pending>`, `activations: list<SeenActivation>`, `owed: list<Owed>`, `controllers_without_slot: list<String>`, `vault_retiring: bool`, `no_home: bool`, `came_second: CameSecond?`, `held_back: list<HeldBack>` | What the person must be shown (§17.5). |
+| `HeldBack` | `namespace: string`, `changes: u64`, `waits_for: list<{author, operation}>` | Changes of this device that wait for older ones no home has. |
 | `AccountDenial` | `reason: AccountDenialReason`, `reason_raw: optional<String>`, `detail: String` | A write refused for access reasons: `reason` is one of notGranted, revoked, expired, budgetSpent, notReadable, unavailable. |
 | `HeadRef` | `namespace: String`, `digest: String` | Facts about a prepared action a host may show or follow up on. |
 | `ActionInfo` | `name: String`, `rekey_owed: bool`, `owed_namespaces: list<String>`, `walk_incomplete: bool`, `kept: list<String>`, `heads: list<HeadRef>` | Facts about a prepared action. |

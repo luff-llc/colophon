@@ -59,7 +59,7 @@ Words are in `flow.words`, `LetInWords` and `webLibraryWords`. `flow = new Libra
 ## Devices (devices.remove-with-key)
 - Rows: `flow.devices.rows`, `row.name`, `flow.words.deviceLine(row)`. No Remove on `isThisDevice` or while `!flow.canChangeKeys`.
 - Remove: ask `flow.words.removeDevice(row)` (it says when a key goes too) -> `flow.devices.remove(row)` with the very row shown, then the notice. With a passkey as this browser's key there can be two prompts.
-- Notices `deviceKeyStays` and `deviceMayHoldKey`: show them until dismissed, with a way to Keys. `row.mayHoldKey` (an older key only shares its name): `deviceLine` and `removeDevice` say it; that key is never removed with the device.
+- Notices `deviceKeyStays` and `deviceMayHoldKey`: show them until dismissed, with a way to Keys. `row.mayHoldKey` (an older key only shares its name, or is the first key of a library made before that one named its device): `deviceLine` and `removeDevice` say it; that key is never removed with the device.
 
 ## Apps and agents, Edit Access, Give Access Again (access.edit, sharing.widen-access)
 - List: `flow.access.rows`, `flow.words.accessLines(row)`; empty: `AccessWords.none`. Remove (not on `isThisDevice`): ask `flow.words.removeAccess(row)` -> `flow.access.remove(row)`.
@@ -92,6 +92,14 @@ Words are in `flow.words`, `LetInWords` and `webLibraryWords`. `flow = new Libra
 - `notYet` (no exchange finished yet since the library was opened: the row and the line under the header say "Not synced yet"; nothing over the content) and `unfinished` (something was left or went wrong; it goes on by itself) are new too. A stopped library is `updateNeeded`. `synced` always has `lastMs`.
 - `homeUnavailable` is new beside Swift's cases: the home answers but can't serve. Don't tell the person to check the connection there.
 - Don't use `state.syncState` for this (it flips to `syncing`); `lastSyncedMs` now stays when a home refused a write. A removed device has no status yet.
+
+## A change that didn't happen (keys.change-lost)
+> Holds from the commit that adds this section.
+
+- `mountWebLibrary`: nothing to add. It says it in `status`, with the actions `library.changesLost.answer` and `library.changesLost.again`: leave room for several sentences there.
+- With a `LibraryFlow` the notice `changesLost` comes by itself and again at the next launch until the person answers, so an app that shows `flow.state.notice` tells it already. A `switch` over the kinds needs the new case. The two buttons are only on the app's own screen:
+- While `notices.cameSecond` is set show `flow.words.changesLost(second, id => …)` (the name of a device or key) near the top of Library. It says which change, and why: another device was first, or the home got it over five minutes late (`LostChange.tooLate`).
+- Buttons: `answer` -> `answerCameSecond(second.changes.map(c => c.id))`; `again` -> `writeAgain()`. Each is there only while it does something. Never answer or write again unasked.
 
 ## Leaving in a browser
 - `mountWebLibrary`: nothing to add. `library.leave` asks with a new text (`view.confirm`): give it room for four sentences. Every tab of the site goes back to the first screen; its `notice` may say to close the other tabs, and empties when they are closed.

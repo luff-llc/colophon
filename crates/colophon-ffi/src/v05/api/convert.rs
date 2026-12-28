@@ -395,7 +395,7 @@ pub(crate) fn controller_value(c: &ControllerSpec) -> Result<Value, AccountError
     Ok(Value::Object(o))
 }
 pub(crate) fn lost_change(l: &acc::LostChange) -> LostChange {
-    LostChange { id: l.id.clone(), event: l.event.clone(), text: l.text.clone() }
+    LostChange { id: l.id.clone(), event: l.event.clone(), text: l.text.clone(), too_late: l.too_late }
 }
 pub(crate) fn status(s: &acc::Status) -> Status {
     let (kind, reason) = status_parts(&s.code);
@@ -686,6 +686,19 @@ pub(crate) fn notices(n: &acc::Notices) -> Notices {
             waiting: c.waiting,
             again: c.again,
         }),
+        held_back: n
+            .held_back
+            .iter()
+            .map(|held| HeldBack {
+                namespace: held.namespace.clone(),
+                changes: held.changes,
+                waits_for: held
+                    .waits_for
+                    .iter()
+                    .map(|(author, operation)| HeldBackBy { author: author.clone(), operation: operation.clone() })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 pub(crate) fn denial(d: &colophon_core::model::Denial) -> AccountDenial {

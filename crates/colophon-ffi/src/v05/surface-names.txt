@@ -86,9 +86,12 @@ AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call
 AccountEngine.exchange_check_unused
+AccountEngine.exchange_everything
 AccountEngine.exchange_history_read
 AccountEngine.exchange_homes
 AccountEngine.exchange_next
+AccountEngine.exchange_only
+AccountEngine.exchange_only_sent_json
 AccountEngine.exchange_provide_call
 AccountEngine.exchange_retry_at
 AccountEngine.exchange_want_blob
@@ -610,9 +613,9 @@ fn:account_key_id
 fn:account_labels_read_alike
 fn:account_member_link_claim
 fn:account_new_key_statement
+fn:account_new_library_reads
 fn:account_passkey_points
 fn:account_proven_key_json
-fn:account_new_library_reads
 fn:account_reads_header
 fn:account_reads_of
 fn:account_request_check
@@ -623,6 +626,7 @@ fn:account_typed_address
 fn:account_typed_library
 fn:account_vault_public
 fn:account_verify_at_head
+fn:account_verify_device_history
 fn:account_verify_history
 fn:account_verify_member_link
 fn:account_verify_with_passkey
@@ -881,6 +885,11 @@ record:GatewayToolCall.propose
 record:GatewayToolCall.save
 record:HeadRef
 record:Header
+record:HeldBack
+record:HeldBack.changes
+record:HeldBack.namespace
+record:HeldBack.waits_for
+record:HeldBackBy
 record:HistoryPage
 record:HistoryPage.entries
 record:HistoryPage.more
@@ -960,11 +969,13 @@ record:LostChange
 record:LostChange.event
 record:LostChange.id
 record:LostChange.text
+record:LostChange.too_late
 record:NamespaceRevision
 record:Notices
 record:Notices.activations
 record:Notices.came_second
 record:Notices.controllers_without_slot
+record:Notices.held_back
 record:Notices.no_home
 record:Notices.owed
 record:Notices.pending

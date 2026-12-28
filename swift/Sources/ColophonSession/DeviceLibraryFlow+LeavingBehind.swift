@@ -12,15 +12,53 @@ extension DeviceLibraryFlow {
         return true
     }
 
+    /// Runs the `rest` of a change whose first part is made. When the rest waits for the person's word, only the rest runs
+    /// again: the first part would find its work done and fail. It runs only in the library it was asked about. It returns
+    /// also when it only asked, so nothing may come after it.
+    ///
+    /// `undone` says what the library still holds that the rest was to change, nil once nothing. The person hears it when the
+    /// rest fails, and when they answer no or go on to something else.
+    func finish(in session: ColophonSession, undone: @escaping @MainActor (ColophonSession) -> LibraryNotice? = { _ in nil },
+                _ rest: @escaping @MainActor (ColophonSession) async throws -> Void) async throws {
+        let library = session.libraryID
+        do { try await rest(session) } catch {
+            if asks(error, toRun: { [weak self] in
+                await self?.manage { [weak self] session in
+                    guard session.libraryID == library else { throw SessionError.destinationChanged }
+                    try await self?.finish(in: session, undone: undone, rest)
+                }
+            }) {
+                undoneLeavingBehind = { [weak self] in
+                    guard let session = self?.session, session.libraryID == library else { return nil }
+                    return undone(session)
+                }
+                return
+            }
+            guard undone(session) != nil else { throw error }
+            // What the library holds now says how far it got, not the step that failed.
+            await session.refresh()
+            _ = failed(error)
+            if let left = undone(session) { notice = left }
+        }
+    }
+
+    /// Takes the open question away, and gives what says what stays undone without its answer.
+    @discardableResult func dropQuestion() -> (@MainActor () -> LibraryNotice?)? {
+        let undone = undoneLeavingBehind
+        leavingBehind = nil
+        changeLeavingBehind = nil
+        undoneLeavingBehind = nil
+        return undone
+    }
+
     public func continueLeavingBehind() async {
         guard !isWorking, let asked = leavingBehind, let change = changeLeavingBehind else { return }
-        keepEveryone()
+        dropQuestion()
         // Only for the devices shown: if another one turned up meanwhile, the change asks again.
         await LeavingBehindWord.$agreed.withValue(Set(asked.who.map(\.id))) { await change() }
     }
 
     public func keepEveryone() {
-        leavingBehind = nil
-        changeLeavingBehind = nil
+        if let left = dropQuestion()?() { notice = left }
     }
 }

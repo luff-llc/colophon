@@ -825,7 +825,7 @@ impl Account {
         if acts.iter().any(|(act, _)| {
             matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
         }) {
-            st.check_key_removal(&built.law, self.now_ms)?;
+            st.check_key_removal(&built.law, self.now_ms, self.vaults_together)?;
         }
         built.keys.splice(0..0, keys);
         let change = if recovery {

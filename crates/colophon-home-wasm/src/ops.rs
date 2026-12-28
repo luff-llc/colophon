@@ -2473,7 +2473,33 @@ fn check_record(req: &Value) -> R<Value> {
                 return refuse("badSignature");
             }
             // The law at the record's own date, as whoever reads the record will judge it.
-            match ra.law_on_record(&header) {
+            let lawful = ra.law_on_record(&header);
+            // In a 1.0 library later clocks are measured from this record whatever the law says of it
+            // (`recordClocks` in `format.json`), so whoever may write there now hands it in, its writer
+            // too (`access` judged who carries another's). `charged`: it counts toward the limits of what a home
+            // takes in a day. `result`: what the law says of it all the same.
+            if ra.state().is_v1() {
+                let by = req.get("by").and_then(Value::as_str).unwrap_or_default();
+                let (limited, id) = match by.split_once(':') {
+                    Some(("member", id)) => (true, id),
+                    Some(("controller", id)) => (!ra.keeps_the_library(id), id),
+                    _ => return refuse("malformed"),
+                };
+                if matches!(kind, Kind::Op { .. }) {
+                    let stores = id != header.author || ra.member_may_store(id, &header.namespace, now_ms);
+                    if stores || matches!(lawful, Ok(true)) {
+                        let mut answer = json!({"allowed": true, "author": header.author,
+                            "charged": limited && !(ra.writer_may_now(&header, now_ms) && matches!(lawful, Ok(true)))});
+                        match lawful {
+                            Ok(true) => {}
+                            Ok(false) => answer["result"] = json!("refused:notGranted"),
+                            Err(f) => (answer["result"], answer["why"]) = (json!(f.code()), json!(f.detail())),
+                        }
+                        return Ok(answer);
+                    }
+                }
+            }
+            match lawful {
                 Ok(true) => Ok(json!({"allowed": true})),
                 Ok(false) => refuse("notGranted"),
                 Err(f) => Ok(json!({"allowed": false, "code": f.code(), "why": f.detail()})),

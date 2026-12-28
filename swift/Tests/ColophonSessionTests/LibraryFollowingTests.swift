@@ -148,6 +148,91 @@ struct LibraryFollowingTests {
         #expect(flow.notice?.kind == .couldNotFinish)
     }
 
+    @MainActor private final class Parts { var first = 0, rest: [Set<String>] = [], left: LibraryNotice? }
+
+    /// Removing a device and then its key are two changes: the word for the second doesn't make the first again.
+    @Test @MainActor func theWordForTheRestOfAChangeRunsOnlyTheRest() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let flow = fixture.flow(fixture.app("Maker"), named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let home = LibraryLeftBehind(id: "home", name: "Study")
+        let parts = Parts()
+        await flow.manage { session in
+            parts.first += 1
+            try await flow.finish(in: session) { _ in
+                parts.rest.append(LeavingBehindWord.agreed)
+                guard LeavingBehindWord.agreed == [home.id] else { throw SessionError.leavesBehind([home]) }
+            }
+        }
+        #expect(flow.leavingBehind?.who == [home] && flow.notice == nil && !flow.isWorking)
+        await flow.continueLeavingBehind()
+        #expect(parts.first == 1 && parts.rest == [[], [home.id]])
+        #expect(flow.leavingBehind == nil && flow.notice == nil)
+
+        // Another library is open by the time the person answers: nothing runs there, and they are told.
+        func ask() async {
+            await flow.manage { session in
+                try await flow.finish(in: session) { _ in
+                    parts.rest.append(LeavingBehindWord.agreed)
+                    throw SessionError.leavesBehind([home])
+                }
+            }
+        }
+        let other = fixture.flow(fixture.app("Other", items: MemoryKeychainItems()), named: "Other")
+        await other.start()
+        let elsewhere = try #require(other.session)
+        defer { elsewhere.stopSync() }
+        try #require(elsewhere.libraryID != session.libraryID)
+        await ask()
+        flow.session = elsewhere
+        await flow.continueLeavingBehind()
+        #expect(parts.rest.count == 3 && flow.notice != nil && flow.leavingBehind == nil)
+        // No library is open: nothing runs.
+        flow.session = session
+        await ask()
+        flow.session = nil
+        await flow.continueLeavingBehind()
+        #expect(parts.rest.count == 4 && flow.leavingBehind == nil)
+        flow.session = session
+
+        // What stays undone is said once the person keeps everyone, or does something else that says nothing itself; not
+        // once it is seen to, nor in another library.
+        let left = LibraryNotice(kind: .removedDeviceKeyStays(device: "iPad", key: "iPad", isLastOwner: false))
+        parts.left = left
+        func askLeaving() async {
+            await flow.manage { session in
+                try await flow.finish(in: session, undone: { _ in parts.left }) { _ in throw SessionError.leavesBehind([home]) }
+            }
+        }
+        await askLeaving()
+        #expect(flow.leavingBehind != nil && flow.notice == nil)
+        flow.keepEveryone()
+        #expect(flow.leavingBehind == nil && flow.notice == left)
+        await askLeaving()
+        await flow.manage { _ in }
+        #expect(flow.leavingBehind == nil && flow.notice == left)
+        await askLeaving()
+        await flow.manage { _ in parts.left = nil }
+        #expect(flow.leavingBehind == nil && flow.notice == nil)
+        parts.left = left
+        await askLeaving()
+        flow.session = elsewhere
+        flow.keepEveryone()
+        #expect(flow.notice == nil)
+        flow.session = session
+        // A failure says it too, instead of only that something failed.
+        await flow.manage { session in
+            try await flow.finish(in: session, undone: { _ in parts.left }) { _ in throw SessionError.notReady }
+        }
+        #expect(flow.leavingBehind == nil && flow.notice == left && flow.lastFailure != nil)
+
+        // Any other failure is told as before.
+        await flow.manage { session in try await flow.finish(in: session) { _ in throw SessionError.notReady } }
+        #expect(flow.leavingBehind == nil && flow.notice != nil)
+    }
+
     // MARK: Words
 
     @Test func theQuestionNamesWhoAndWhatToDo() {

@@ -66,8 +66,9 @@ pub struct EngineOptions {
     /// source whose genesis is another's is refused.
     pub account: String,
     /// The host's device-held 32-byte key for sealed state. It never leaves the engine:
-    /// `Debug` redacts it and no accessor returns it.
-    checkpoint_key: [u8; 32],
+    /// `Debug` redacts it and no accessor returns it. Boxed, so that moving the options or the
+    /// engine leaves no copy of it behind.
+    checkpoint_key: Box<[u8; 32]>,
     /// Namespaces this replica reads. Empty means every namespace.
     pub namespaces: Vec<String>,
     /// Records read and merged per batch (1..=65,536): one judgement per batch.
@@ -79,10 +80,19 @@ pub struct EngineOptions {
 }
 impl EngineOptions {
     /// Options for `account` with the device-held `checkpoint_key` and an empty module registry.
-    pub fn new(account: &str, checkpoint_key: [u8; 32]) -> Self {
+    pub fn new(account: &str, mut checkpoint_key: [u8; 32]) -> Self {
+        let options = Self::holding(account, &checkpoint_key);
+        checkpoint_key.zeroize();
+        options
+    }
+
+    /// The same for a key the caller holds in a buffer of its own, which it wipes: no other copy is made on the way.
+    pub fn holding(account: &str, checkpoint_key: &[u8; 32]) -> Self {
+        let mut held = Box::new([0; 32]);
+        held.copy_from_slice(checkpoint_key);
         Self {
             account: account.to_string(),
-            checkpoint_key,
+            checkpoint_key: held,
             namespaces: Vec::new(),
             batch: 16_384,
             waiting: Default::default(),
@@ -798,7 +808,7 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut ix = Index::default();
         let mut stats = EngineStats::default();
-        let key = KeyCopy(options.checkpoint_key);
+        let key = KeyCopy(*options.checkpoint_key);
         let mut scope = options.namespaces.clone();
         scope.sort();
         scope.dedup();
@@ -823,6 +833,7 @@ impl<S: RecordSource> Engine<S> {
                     let version = if is_replaceable(p) { source.content_version(p).unwrap_or(None) } else { None };
                     hold_object(&mut ix, &mut objects, k, p, bytes, version);
                 }
+                let heads = objects.heads.clone();
                 let mut account = Account::open_configured(
                     objects,
                     Vec::new(),
@@ -832,6 +843,14 @@ impl<S: RecordSource> Engine<S> {
                     options.waiting,
                     &options.modules,
                 )?;
+                // What another engine on these files took back, or heard that the home has after all.
+                for had in account.had_after_all(&heads) {
+                    account.note_late(&had, false)?;
+                }
+                for late in account.proven_late(&heads, true) {
+                    account.note_late(&late, true)?;
+                }
+                account.begin_recorded(&heads);
                 let held_receipts: BTreeSet<_> = account
                     .objects()
                     .pending
@@ -863,6 +882,7 @@ impl<S: RecordSource> Engine<S> {
         let mut restored_revisions = None;
         let mut live_witness = witnessed;
         let mut saved_exchange = BTreeMap::new();
+        let mut picked = BTreeSet::new();
         let mut intake_dependencies_changed = None;
         let chunks: BTreeMap<String, Vec<SavedChunk>> = BTreeMap::new();
         let mut early: BTreeSet<String> = BTreeSet::new();
@@ -876,6 +896,7 @@ impl<S: RecordSource> Engine<S> {
             let at = usize::try_from(b.head.0).ok().and_then(|seq| seq.checked_sub(1));
             let stands = at.and_then(|at| account.branch_digests().get(at)) == Some(&b.head.1);
             if stands {
+                account.leave_uncounted(b.uncounted)?;
                 // Its part is not the one to keep: the next save seals what is folded now in its place.
                 for refused in account.import_folds(folds) {
                     fold_parts.remove(&refused);
@@ -898,6 +919,7 @@ impl<S: RecordSource> Engine<S> {
             restored_revisions = Some(b.revisions);
             live_witness = b.live_witness;
             saved_exchange = b.exchange;
+            picked = b.picked;
         }
         stats.refused_parts = bad_parts.len() as u64;
         if !bad_parts.is_empty() {
@@ -945,6 +967,7 @@ impl<S: RecordSource> Engine<S> {
         };
         let verified = e.account.head().0;
         e.exchange.import(saved_exchange, verified);
+        e.exchange.picked = picked;
         if let Some(changed) = intake_dependencies_changed {
             e.resume_intake(changed);
         }
@@ -1046,13 +1069,14 @@ impl<S: RecordSource> Engine<S> {
         require(!self.locked, "the engine is locked: open a new one")?;
         self.absorb_memo();
         let paths: Vec<String> = self.ix.unread.iter().cloned().collect();
-        let c = {
+        let mut c = {
             self.loading = true;
             let c = self.ingest(paths);
             self.loading = false;
             c?
         };
         self.ready = true;
+        self.settle_uncounted(&mut c)?;
         self.account.drop_fold_seed();
         if let Some(was) = self.restored_revisions.take() {
             // A resume must agree with a cold open: when the records read are exactly the
@@ -1079,11 +1103,11 @@ impl<S: RecordSource> Engine<S> {
         // A checkpoint covers a path only for the exact bytes it saw. Where the bytes now at a
         // covered path are other bytes, the memo did not apply (it is keyed by the exact
         // bytes), the path was judged again, and the open says so instead of claiming a clean
-        // resume (0.3 §7.1).
+        // resume (0.3 §7.1). A home's head is written anew whenever the home has more, and judged by its signature.
         let mut changed: Vec<String> = self
             .restored
             .iter()
-            .filter(|(p, e)| self.ix.have.get(*p).is_some_and(|h| h.sha != sha_of(e)))
+            .filter(|(p, e)| !p.starts_with("heads/") && self.ix.have.get(*p).is_some_and(|h| h.sha != sha_of(e)))
             .map(|(p, _)| p.clone())
             .collect();
         changed.sort();
@@ -1151,7 +1175,12 @@ impl<S: RecordSource> Engine<S> {
                         let n = now();
                         n.is_some() && n != h.version
                     });
-                    if new || changed || self.ix.unread.contains(p) {
+                    // With no version to go by, its bytes say it: another engine on these files writes it too.
+                    let other = || {
+                        now().is_none()
+                            && self.source.read(p).is_ok_and(|bytes| self.ix.have.get(p).is_none_or(|h| h.sha != sha(&bytes)))
+                    };
+                    if new || changed || self.ix.unread.contains(p) || other() {
                         todo.push(p.clone());
                     }
                 }
@@ -1169,7 +1198,9 @@ impl<S: RecordSource> Engine<S> {
             .filter(|p| !self.ix.listing.contains(*p))
             .cloned()
             .collect();
-        self.ingest(todo)
+        let mut changes = self.ingest(todo)?;
+        self.settle_uncounted(&mut changes)?;
+        Ok(changes)
     }
 
     /// The paths whose provider versions a [`Engine::refresh_batched`] wants: every path held or
@@ -1287,6 +1318,7 @@ impl<S: RecordSource> Engine<S> {
         records.sort();
         let now = self.account.now_ms();
         let mut total = Changes::default();
+        let mut heads = objects.heads.clone();
         let mut first = Some(objects);
         // A resumed open merges what its saved state covers at once: in batches, each batch would fold its namespace
         // again from nothing until the saved fold is a prefix of what is held (a whole fold per batch).
@@ -1360,6 +1392,7 @@ impl<S: RecordSource> Engine<S> {
                 self.note_local_intake(intake, &c);
                 absorb(&mut total, c);
             }
+            self.heed_heads(&std::mem::take(&mut heads), &mut total)?;
             if chunk.is_none() {
                 break;
             }
@@ -1586,7 +1619,7 @@ impl<S: RecordSource> Engine<S> {
     pub fn account(&self) -> &Account {
         &self.account
     }
-    /// [`Account::notices`], with only the held records no home is known to have.
+    /// [`Account::notices`], with only the held records no home is known to have, and with what waits for older changes.
     pub fn notices(&self, shown_seq: u64, shown_transitions: &BTreeSet<String>, local_keys: &[String]) -> crate::v05::account::Notices {
         let mut out = self.account.notices(shown_seq, shown_transitions, local_keys);
         if let Some(second) = &mut out.came_second {
@@ -1596,12 +1629,18 @@ impl<S: RecordSource> Engine<S> {
             };
             second.held = self.account.held_paths().into_iter().filter(here).count() as u64;
         }
+        out.held_back = self.held_back();
         out
     }
 
     /// See [`Account::answer_came_second`].
     pub fn answer_came_second(&mut self, changes: impl IntoIterator<Item = String>) {
         self.account.answer_came_second(changes);
+    }
+
+    /// The changes held here that came to the home that decides too late for it to take, by ID.
+    pub fn late_changes(&self) -> Vec<String> {
+        self.account.late_entries()
     }
     /// The account ID.
     pub fn id(&self) -> &crate::v05::ids::AccountId {
@@ -1988,7 +2027,9 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut retained = std::mem::take(&mut action.retained);
         action.read_by_all = self.why_unread(&action).map_or(Ok(()), Err);
+        let picked = action.picked.take();
         let mut f = self.account.finish(action, signatures)?;
+        self.note_picked(picked);
         if f.unrecorded {
             // The live heads it keeps are held already, and become durable whatever the home says.
             retained.extend(f.records.drain(..).map(|r| (r.path, r.bytes)));
@@ -2467,7 +2508,7 @@ impl<S: RecordSource> Engine<S> {
                     .into(),
             ));
         }
-        let key = KeyCopy(self.options.checkpoint_key);
+        let key = KeyCopy(*self.options.checkpoint_key);
         let verifier = self.account.export_persisted(&key.0, nonce_seed)?;
         // The header's index names the authority side only; the records are named by the memo chunks.
         let mut index: Vec<checkpoint::IndexEntry> = self
@@ -2518,6 +2559,8 @@ impl<S: RecordSource> Engine<S> {
                     })
                     .collect()
             },
+            uncounted: self.account.uncounted().clone(),
+            picked: self.exchange.picked.clone(),
             parts: BTreeMap::new(),
         };
         let mut h = Sha256::new();

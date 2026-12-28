@@ -71,7 +71,7 @@ Null: `words.letInProblem(flow.letInProblem.value)`. The watch interval must be 
 ## Removing a device removes its key (devices.remove-with-key)
 - Before Remove Device show `words.confirmRemoveDevice(device)`: it says when a key goes with it. Then `flow.removeDevice(id)`.
 - On the Library page, over the lists: for each of `facts.removedDeviceKeys` show `words.removedDeviceKey(key)` with a button that opens Keys, until the list is empty. It comes from the library's state, so it is there after a relaunch too.
-- A device whose key is known only by its name has `mayHoldKey`, no `keyId`: `words.device` and `words.confirmRemoveDevice` say so. After its removal the notice `RemovedDeviceMayHoldKey` (a new branch) and the page line send the person to Keys; the key stays.
+- A device whose key is known only by its name, or as the first key of a library made before that one named its device, has `mayHoldKey` (`mayHoldKeyName` is its name in Keys): `words.device` and `words.confirmRemoveDevice` say so. After its removal the notice `RemovedDeviceMayHoldKey` (a new branch) and the page line send the person to Keys; the key stays.
 - Where the removed device's key is the last one that changes keys, `words.removedDeviceKey`, `words.notice` and `confirmRemoveDevice` say to add another key first: keep Add Passkey and Add Security Key reachable from there. Nothing else to add.
 - New `LibraryFlowNotice` branches `RemovedDeviceKeyStays` and `RemovedDeviceKeyWaits` (the key's removal waits): the message right after the act; the page line above is what stays.
 
@@ -100,6 +100,13 @@ Null: `words.letInProblem(flow.letInProblem.value)`. The watch interval must be 
 - Permission: declare `android.permission.POST_NOTIFICATIONS` in the app's manifest and ask for it when it makes sense (after the library got a home or a second device), never at the first open. Without it nothing is shown.
 - Tapping opens the launcher activity: show Waiting Changes (`facts.waitingChanges`) near the top of Library when there are any.
 - Words come from the SDK (title and body); the channel is called "Library changes" (`channelName`).
+
+## A change that didn't happen (keys.change-lost)
+> Holds from the commit that adds this section.
+
+- The notice `ChangesLost` comes by itself in `flow.notice`, and again at the next launch until the person answers, so an app that shows `words.notice(it)` tells it already. A `when` over the notices needs the new case. The two buttons are only on the app's own screen:
+- While `notices.cameSecond` is not null show it near the top of Library: `words.changesLost(second) { id -> … }` (the name of a device or key). It says which change, and why: another device was first, or the home got it over five minutes late (`LostChange.tooLate`).
+- Buttons: while `changes` isn't empty `words.answerLost(second)` -> `answerCameSecond(second.changes.map { it.id })`; while `again` is over 0 Write It Again -> `writeAgain()`. Never answer or write again unasked.
 
 ## Keys in secure hardware
 > Holds from the commit that adds this file. The other sections hold from 8546264a.

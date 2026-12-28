@@ -927,6 +927,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_vault_public(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_verify_device_history(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_verify_history(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_webauthn_check(
@@ -1081,9 +1083,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_everything(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_next(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_only(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_only_sent_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call(
     ): Int
@@ -1838,9 +1846,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_check_unused(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_everything(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_homes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_next(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_only(`ptr`: Long,`home`: RustBuffer.ByValue,`records`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_only_sent_json(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_provide_call(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`call`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -2556,6 +2570,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_vault_public(`seed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_verify_device_history(`objects`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_verify_history(`objects`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_check(`descriptor`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`derSignature`: RustBuffer.ByValue,`authenticatorData`: RustBuffer.ByValue,`clientData`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2723,7 +2739,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_device_step() and 0xFFFF) != 26101) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() and 0xFFFF) != 989) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() and 0xFFFF) != 34067) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_history_page() and 0xFFFF) != 58681) {
@@ -2856,6 +2872,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_vault_public() and 0xFFFF) != 49234) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_device_history() and 0xFFFF) != 50727) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_history() and 0xFFFF) != 15209) {
@@ -3089,10 +3108,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() and 0xFFFF) != 32684) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_everything() and 0xFFFF) != 64833) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() and 0xFFFF) != 19345) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_next() and 0xFFFF) != 23008) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_only() and 0xFFFF) != 4977) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_only_sent_json() and 0xFFFF) != 41421) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() and 0xFFFF) != 55178) {
@@ -3341,7 +3369,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() and 0xFFFF) != 45322) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() and 0xFFFF) != 46436) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json() and 0xFFFF) != 46348) {
@@ -5860,6 +5888,11 @@ public interface AccountEngineInterface {
     fun `exchangeCheckUnused`(`home`: kotlin.String)
     
     /**
+     * The passes with `home` send everything again.
+     */
+    fun `exchangeEverything`(`home`: kotlin.String)
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     fun `exchangeHomes`(): List<Home>
@@ -5869,6 +5902,17 @@ public interface AccountEngineInterface {
      * call, a request to wait for, or done.
      */
     fun `exchangeNext`(`home`: kotlin.String): ExchangeStep
+    
+    /**
+     * Send `home` only these records of this device's, by operation ID, until `exchange_everything`. Refused while a
+     * pass with it is under way.
+     */
+    fun `exchangeOnly`(`home`: kotlin.String, `records`: List<kotlin.String>)
+    
+    /**
+     * What became of each listed record: `[{"id", "state", "code"?, "why"?, "needs", "names", "retryAfterSeconds"?}]`.
+     */
+    fun `exchangeOnlySentJson`(`home`: kotlin.String): kotlin.String
     
     /**
      * Give the call the host built for a `NeedCall` step. It is bound to that ticket.
@@ -6346,8 +6390,9 @@ public interface AccountEngineInterface {
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
-     * only didn't arrive yet looks the same.
+     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
+     * holds: a change that only didn't arrive yet looks the same.
      */
     fun `unsentJson`(`of`: Unsent): kotlin.String
     
@@ -7801,6 +7846,23 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The passes with `home` send everything again.
+     */
+    @Throws(AccountException::class)override fun `exchangeEverything`(`home`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_everything(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     @Throws(AccountException::class)override fun `exchangeHomes`(): List<Home> {
@@ -7826,6 +7888,43 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_next(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Send `home` only these records of this device's, by operation ID, until `exchange_everything`. Refused while a
+     * pass with it is under way.
+     */
+    @Throws(AccountException::class)override fun `exchangeOnly`(`home`: kotlin.String, `records`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_only(
+        it,
+        
+        FfiConverterString.lower(`home`),
+        FfiConverterSequenceString.lower(`records`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * What became of each listed record: `[{"id", "state", "code"?, "why"?, "needs", "names", "retryAfterSeconds"?}]`.
+     */
+    @Throws(AccountException::class)override fun `exchangeOnlySentJson`(`home`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_only_sent_json(
         it,
         
         FfiConverterString.lower(`home`),_status)
@@ -9373,8 +9472,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
-     * only didn't arrive yet looks the same.
+     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
+     * holds: a change that only didn't arrive yet looks the same.
      */
     @Throws(AccountException::class)override fun `unsentJson`(`of`: Unsent): kotlin.String {
             return FfiConverterString.lift(
@@ -18163,8 +18263,8 @@ public object FfiConverterTypeCallTarget: FfiConverterRustBuffer<CallTarget> {
 
 
 /**
- * What came of changes made here that lost to another device's. The person makes a change again if they still
- * want it.
+ * What came of changes made here that lost to another device's, or that came to the library's home too late. The
+ * person makes a change again if they still want it.
  */
 data class CameSecond (
     /**
@@ -19474,6 +19574,102 @@ public object FfiConverterTypeHeader: FfiConverterRustBuffer<Header> {
 
 
 /**
+ * Changes this device made on top of records that no home has and that go nowhere unasked: the writer was removed,
+ * and the removal didn't keep them. They have no effect, here or elsewhere, until those are there or the others have
+ * written enough.
+ */
+data class HeldBack (
+    val `namespace`: kotlin.String
+    , 
+    /**
+     * How many changes of this device wait.
+     */
+    val `changes`: kotlin.ULong
+    , 
+    /**
+     * What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick
+     * it. For another's only an owner's device that has it can help.
+     */
+    val `waitsFor`: List<HeldBackBy>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHeldBack: FfiConverterRustBuffer<HeldBack> {
+    override fun read(buf: ByteBuffer): HeldBack {
+        return HeldBack(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeHeldBackBy.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: HeldBack) = (
+            FfiConverterString.allocationSize(value.`namespace`) +
+            FfiConverterULong.allocationSize(value.`changes`) +
+            FfiConverterSequenceTypeHeldBackBy.allocationSize(value.`waitsFor`)
+    )
+
+    override fun write(value: HeldBack, buf: ByteBuffer) {
+            FfiConverterString.write(value.`namespace`, buf)
+            FfiConverterULong.write(value.`changes`, buf)
+            FfiConverterSequenceTypeHeldBackBy.write(value.`waitsFor`, buf)
+    }
+}
+
+
+
+/**
+ * A change others wait for: who wrote it, and its operation ID.
+ */
+data class HeldBackBy (
+    val `author`: kotlin.String
+    , 
+    val `operation`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHeldBackBy: FfiConverterRustBuffer<HeldBackBy> {
+    override fun read(buf: ByteBuffer): HeldBackBy {
+        return HeldBackBy(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: HeldBackBy) = (
+            FfiConverterString.allocationSize(value.`author`) +
+            FfiConverterString.allocationSize(value.`operation`)
+    )
+
+    override fun write(value: HeldBackBy, buf: ByteBuffer) {
+            FfiConverterString.write(value.`author`, buf)
+            FfiConverterString.write(value.`operation`, buf)
+    }
+}
+
+
+
+/**
  * Advance by entries only. Include both arrays in the bounded history for verification.
  */
 data class HistoryPage (
@@ -20337,6 +20533,12 @@ data class LostChange (
      * The same in words, with names.
      */
     val `text`: kotlin.String
+    , 
+    /**
+     * It did not happen because it was made while the library's home could not be reached and came there too late,
+     * or goes on from one that did. Else another device changed the library first.
+     */
+    val `tooLate`: kotlin.Boolean
     
 ){
     
@@ -20356,19 +20558,22 @@ public object FfiConverterTypeLostChange: FfiConverterRustBuffer<LostChange> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: LostChange) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`event`) +
-            FfiConverterString.allocationSize(value.`text`)
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterBoolean.allocationSize(value.`tooLate`)
     )
 
     override fun write(value: LostChange, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`event`, buf)
             FfiConverterString.write(value.`text`, buf)
+            FfiConverterBoolean.write(value.`tooLate`, buf)
     }
 }
 
@@ -20432,6 +20637,11 @@ data class Notices (
     val `noHome`: kotlin.Boolean
     , 
     val `cameSecond`: CameSecond?
+    , 
+    /**
+     * Sections where something this device wrote waits for older changes.
+     */
+    val `heldBack`: List<HeldBack>
     
 ){
     
@@ -20455,6 +20665,7 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalTypeCameSecond.read(buf),
+            FfiConverterSequenceTypeHeldBack.read(buf),
         )
     }
 
@@ -20465,7 +20676,8 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterSequenceString.allocationSize(value.`controllersWithoutSlot`) +
             FfiConverterBoolean.allocationSize(value.`vaultRetiring`) +
             FfiConverterBoolean.allocationSize(value.`noHome`) +
-            FfiConverterOptionalTypeCameSecond.allocationSize(value.`cameSecond`)
+            FfiConverterOptionalTypeCameSecond.allocationSize(value.`cameSecond`) +
+            FfiConverterSequenceTypeHeldBack.allocationSize(value.`heldBack`)
     )
 
     override fun write(value: Notices, buf: ByteBuffer) {
@@ -20476,6 +20688,7 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterBoolean.write(value.`vaultRetiring`, buf)
             FfiConverterBoolean.write(value.`noHome`, buf)
             FfiConverterOptionalTypeCameSecond.write(value.`cameSecond`, buf)
+            FfiConverterSequenceTypeHeldBack.write(value.`heldBack`, buf)
     }
 }
 
@@ -27999,6 +28212,62 @@ public object FfiConverterSequenceTypeHeader: FfiConverterRustBuffer<List<Header
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeHeldBack: FfiConverterRustBuffer<List<HeldBack>> {
+    override fun read(buf: ByteBuffer): List<HeldBack> {
+        val len = buf.getInt()
+        return List<HeldBack>(len) {
+            FfiConverterTypeHeldBack.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<HeldBack>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeHeldBack.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<HeldBack>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeHeldBack.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeHeldBackBy: FfiConverterRustBuffer<List<HeldBackBy>> {
+    override fun read(buf: ByteBuffer): List<HeldBackBy> {
+        val len = buf.getInt()
+        return List<HeldBackBy>(len) {
+            FfiConverterTypeHeldBackBy.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<HeldBackBy>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeHeldBackBy.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<HeldBackBy>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeHeldBackBy.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeHome: FfiConverterRustBuffer<List<Home>> {
     override fun read(buf: ByteBuffer): List<Home> {
         val len = buf.getInt()
@@ -29252,7 +29521,8 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         /**
          * The descriptor (`rp`, credential, origins) of controller `id` in a verified history, when
          * it is a current WebAuthn controller; none for a removed, provisional, suspended or raw
-         * controller or an unknown ID. The history must verify (`ok`), else its failure.
+         * controller or an unknown ID. The history must verify (`ok`), else its failure. `entries` may hold the receipts
+         * and heads of a device's files too: a change those heads prove came too late doesn't count.
          */
     @Throws(AccountException::class) fun `accountCurrentWebauthnController`(`entries`: List<ByteString>, `id`: kotlin.String, `nowMs`: kotlin.Long): KeyDescriptorView? {
             return FfiConverterOptionalTypeKeyDescriptorView.lift(
@@ -30042,6 +30312,23 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterByteArray.lower(`seed`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * [`account_verify_history`] for the files a device keeps, read without its engine: a change that the device took back,
+         * because it came to the library's home too late, does not stand. The head kept in `heads/` proves which one that is.
+         */
+    @Throws(AccountException::class) fun `accountVerifyDeviceHistory`(`objects`: AuthorityObjects, `nowMs`: kotlin.Long): HistoryReport {
+            return FfiConverterTypeHistoryReport.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_verify_device_history(
+    
+        
+        FfiConverterTypeAuthorityObjects.lower(`objects`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     )
     }

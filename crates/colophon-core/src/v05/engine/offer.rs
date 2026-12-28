@@ -123,6 +123,7 @@ impl<S: RecordSource> Engine<S> {
                 id: change.digest.clone(),
                 event: "entry".into(),
                 text: "This device doesn't hold what it was.".into(),
+                too_late: false,
             })
         })
     }

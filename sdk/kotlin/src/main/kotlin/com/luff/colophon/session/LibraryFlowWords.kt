@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.CameSecond
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -350,13 +351,14 @@ class LibraryFlowWords(
         LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first, or stop its change in ${Page.waitingChanges}."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
         is LibraryFlowNotice.RemovedDeviceKeyStays -> "“${kind.name}” was removed, but its key can still change your library. " + removeKey(kind.key, kind.isLastOwner)
-        is LibraryFlowNotice.RemovedDeviceMayHoldKey -> mayHoldKey(kind.name)
+        is LibraryFlowNotice.RemovedDeviceMayHoldKey -> mayHoldKey(kind.name, kind.key)
         is LibraryFlowNotice.RemovedDeviceKeyWaits -> "“${kind.name}” was removed, but its key can still change your library. It stops being a key ${at(kind.untilMs)}."
         is LibraryFlowNotice.KeyRemovalEnded -> "“${kind.name}” is still a key of your library. Another change took effect before its removal, or someone stopped it. To remove it, choose ${Page.removeKey} again."
         is LibraryFlowNotice.ChangeNeedsProposal -> "Your library’s own rules make this change wait. Propose it with colophon on a computer that has your library’s key; it takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }
             ?: "This change takes effect after your library’s waiting time."
         is LibraryFlowNotice.KeyRemovedWithMore -> "“${kind.name}” is being removed with other changes. Read them all in ${Page.waitingChanges}, then finish them there."
+        is LibraryFlowNotice.ChangesLost -> changesLost(kind.second) { kind.names[it] ?: "A device" }.let { "${it.title}. ${it.lines.joinToString(" ")}" }
         LibraryFlowNotice.ChangeStaysWaiting -> "The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again."
         LibraryFlowNotice.ChangeReadsDifferently -> "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
         LibraryFlowNotice.ChangeNoLongerWaits -> "That change isn’t waiting any more: it took effect, or someone stopped it."
@@ -526,15 +528,15 @@ class LibraryFlowWords(
     }.joinToString(" · ")
 
     /** Over the Library page for each of `facts.removedDeviceKeys`: a removed device's key is still a key. */
-    fun removedDeviceKey(key: LibraryKey, nowMs: Long = System.currentTimeMillis()): String = if (key.removedDeviceIsByName) mayHoldKey(key.removedDevice ?: key.name) else "“${key.removedDevice}” was removed, but its key can still change your library. " + when {
+    fun removedDeviceKey(key: LibraryKey, nowMs: Long = System.currentTimeMillis()): String = if (key.removedDeviceIsByName) mayHoldKey(key.removedDevice ?: key.name, key.name) else "“${key.removedDevice}” was removed, but its key can still change your library. " + when {
         !key.isBeingRemoved -> removeKey(key.name, key.isLastOwner)
         key.removingAtMs?.let { it <= nowMs } != true -> "It stops being a key ${at(key.removingAtMs)}."
         key.isRemovedWithMore -> "Finish its removal in ${Page.waitingChanges}."
         else -> "Remove “${key.name}” again in Library > Keys to finish."
     }
 
-    private fun mayHoldKey(name: String) =
-        "“$name” was removed, but it may still hold a key of your library: a key called “$name” stays. Check Library > Keys, and remove that key if it was this device’s."
+    private fun mayHoldKey(name: String, key: String) =
+        "“$name” was removed, but it may still hold a key of your library: a key called “$key” stays. Check Library > Keys, and remove that key if it was this device’s."
 
     /** Remove Key isn't offered for the last key that changes keys. */
     private fun removeKey(name: String, isLastOwner: Boolean) =
@@ -732,7 +734,7 @@ class LibraryFlowWords(
     fun confirmRemoveDevice(d: LibraryDevice): Screen = Screen("Remove “${d.name}”?", listOfNotNull(
         "It can’t open your library after this. What it already added stays in your library.",
         d.keyId?.let { if (d.keyIsLastOwner) "Its key stays, because no other key can change your library’s keys: add another key first." else "Its key goes with it, so it can’t change your library’s keys or homes either." },
-        "It may also hold a key of your library, which stays: check Library > Keys afterwards.".takeIf { d.mayHoldKey }))
+        "It may also hold ${d.mayHoldKeyName?.let { "the key “$it”" } ?: "a key"} of your library, which stays: check Library > Keys afterwards.".takeIf { d.mayHoldKey }))
 
     fun confirmRemoveKey(k: LibraryKey): Screen = Screen("Remove “${k.name}”?", listOf(
         "It won’t open your library or change its keys after this. Your other keys keep working."))
@@ -757,6 +759,31 @@ class LibraryFlowWords(
         "$appName stops opening your library here. Your other devices and apps keep it.",
         "Leaving doesn’t end this app’s access: to do that, remove it on another of your devices.",
         unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. They stay on $thisDevice, but your other devices don’t get them." }))
+
+    /**
+     * Changes made here that did not happen (`notices.cameSecond`): which, who is in still, why, and what waits. [name]: what the
+     * person calls a device or key. The buttons are [answerLost], for `answerCameSecond`, while there is a change to answer, and
+     * "Write It Again", for `writeAgain`, while `again` is over 0.
+     */
+    fun changesLost(second: CameSecond, name: (String) -> String): Screen {
+        val changes = second.changes
+        val late = changes.count { it.tooLate }
+        fun things(n: ULong) = if (n == 1uL) "1 thing" else "$n things"
+        val one = second.stillIn.size == 1
+        val still = second.stillIn.map { "“${name(it)}”" }
+        return Screen(if (changes.isEmpty()) "Some of what you wrote here is waiting" else "A change you made didn’t happen", changes.map { it.text } + listOfNotNull(
+            if (still.isEmpty()) null else "${names(still, "and")} ${if (one) "is" else "are"} still in your library.",
+            if (still.isEmpty()) null else "What you write on $thisDevice stays here until you remove them again or let them stay." +
+                (if (second.held == 0uL) "" else " ${things(second.held)} ${if (second.held == 1uL) "is" else "are"} waiting."),
+            when {
+                changes.isEmpty() -> null
+                late == 0 -> "Another of your devices changed the library first. Make your change again if you still want it."
+                late == changes.size -> "Your library’s home takes a change only within five minutes, and $thisDevice couldn’t reach it in time. If this keeps happening, check that its date and time are right. Make your change again if you still want it."
+                else -> "Another of your devices changed the library first, or $thisDevice couldn’t reach your library’s home within five minutes. Make your changes again if you still want them."
+            },
+            if (second.waiting == 0uL) null else "${things(second.waiting)} you wrote on $thisDevice after a change that didn’t happen can’t reach your other devices yet. Nothing is deleted."))
+    }
+    fun answerLost(second: CameSecond): String = if (second.stillIn.isEmpty()) "I’ve Seen This" else "Let Them Stay"
 
     companion object {
         /** What a part of the library is called, mid-sentence. One not known here: its last word, never the dotted name. */

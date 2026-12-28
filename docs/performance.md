@@ -294,6 +294,9 @@ own writes) and again by the refresh after the pass.
   read or the engine holds something not yet shown. A hint during a pass that finds only the pass's
   own writes is left to the refresh after the pass. Any other phase than `ready`, a refresh that
   would supersede one in flight, and any failure take the full refresh as before.
+- A refresh over a store that gives no versions reads each `heads/` file again (one per home) and compares
+  its digest, because another program on the same files may have written it. A sync reads the deciding
+  home's file once more, and writes it when the home has more of the history than it says.
 - Each request no longer recomputes the home's base or searches every configured home for a head
   URL, and the engine's next step is fetched in the same gate as the answer before it, so a request
   enters the session gate once instead of twice.

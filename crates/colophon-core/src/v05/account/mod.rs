@@ -161,6 +161,7 @@ mod suggest_list;
 pub(crate) use tool_call::operation_of;
 pub use suggest_list::{list_id, ListGroup, SuggestList, MAX_CALLS, MAX_GROUPS};
 mod tool_call;
+mod uncounted;
 mod unlock;
 mod unsent;
 
@@ -177,9 +178,10 @@ pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 pub use create::{
     check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry,
 };
+pub(crate) use read::decides;
 pub use read::{Standing, UPKEEP_TURN_MS};
 pub use read::{
-    ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
+    ControllerInfo, HeldBack, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
     ProposalInfo, RemovalFollowUp, SeenActivation, WaitingLaw,
 };
 pub use tool_call::{
@@ -197,6 +199,7 @@ use crate::v05::{require, Result};
 use derived::{Derived, Inputs};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use unlock::SeedRing;
 
 /// Most authority entries, pending objects, heads and records an account holds. Bounds are
@@ -518,9 +521,36 @@ pub struct Account {
     answered: BTreeSet<String>,
     /// Keys of changes that came second, to open what this member wrote with them (`lost.rs`), each with the share it came in.
     lost_keys: Vec<(unlock::EpochAgreement, crate::v05::records::EpochKeys)>,
+    /// Whether the host can have several keys sign a new vault ([`Account::makes_vaults_together`]).
+    vaults_together: bool,
+    /// The records that the change refused last would leave without effect ([`Account::would_lose`]).
+    would_lose: Vec<String>,
+    /// Those the person said may lose it ([`Account::lets_lose`]).
+    may_lose: BTreeSet<String>,
+    /// The records whose clocks don't count here ([`Account::uncounted_now`]).
+    uncounted: Arc<BTreeSet<String>>,
 }
 
 impl Account {
+    /// Says that this host can have several keys sign a new vault ([`Account::begin_rotate_vault_with_signers`]).
+    /// Unless it does, a key that opens the vault is removed only while another stays that can make a new one alone:
+    /// the library would be left with a vault that this host can't replace.
+    pub fn makes_vaults_together(&mut self) {
+        self.vaults_together = true;
+    }
+
+    /// The paths of records others wrote that the change refused last would leave without effect. Only a library
+    /// from before 1.0 has any: there a record counts by those before it that have an effect.
+    pub fn would_lose(&self) -> &[String] {
+        &self.would_lose
+    }
+
+    /// Lets the next change leave these records ([`Account::would_lose`]) without effect: a person saw them and wants
+    /// the change all the same, as to put out a member whose key somebody else has. It holds until one is made.
+    pub fn lets_lose(&mut self, records: impl IntoIterator<Item = String>) {
+        self.may_lose = records.into_iter().collect();
+    }
+
     /// The home that records an entry made now, which some entries need to count.
     pub(crate) fn recording_home(&self) -> Option<String> {
         self.d.auth.state().recording_home(self.now_ms)
@@ -921,6 +951,7 @@ impl Account {
                 me,
                 scope: &scope,
                 fold_seed: &BTreeMap::new(),
+                uncounted: &Arc::default(),
             },
             None,
             None,
@@ -951,6 +982,7 @@ impl Account {
                     me,
                     scope: &scope,
                     fold_seed: &BTreeMap::new(),
+                    uncounted: &Arc::default(),
                 },
                 None,
                 None,
@@ -970,6 +1002,7 @@ impl Account {
                     me,
                     scope: &scope,
                     fold_seed: &BTreeMap::new(),
+                    uncounted: &Arc::default(),
                 },
                 None,
                 None,
@@ -994,6 +1027,10 @@ impl Account {
             bad_shares: BTreeSet::new(),
             lost: lost::LostCache::default(),
             lost_keys: Vec::new(),
+            vaults_together: false,
+            would_lose: Vec::new(),
+            may_lose: BTreeSet::new(),
+            uncounted: Arc::default(),
             answered: BTreeSet::new(),
         };
         a.note_pending();
@@ -1082,6 +1119,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &self.fold_seed,
+                uncounted: &self.uncounted,
             },
             &placed,
             total,
@@ -1181,6 +1219,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &self.fold_seed,
+                uncounted: &self.uncounted,
             },
             Some(&self.d),
             extra,
@@ -1204,10 +1243,15 @@ impl Account {
         d: Derived,
         objects: Objects,
         records: Vec<HeldRecord>,
-        persisted: Persisted,
+        mut persisted: Persisted,
         now_ms: i64,
     ) -> Changes {
         let mut changes = self.diff(&d, &objects);
+        // What the home was supposed to have had was supposed of the entries there. It holds up to the first that gave way.
+        if persisted.supposed() > 0 {
+            let stays = self.d.verdict.branch.iter().zip(&d.verdict.branch).take_while(|(was, is)| was == is).count() as u64;
+            persisted.suppose(persisted.supposed().min(stays));
+        }
         self.d = d;
         self.objects = objects;
         self.records = records;
@@ -1482,6 +1526,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &BTreeMap::new(),
+                uncounted: &self.uncounted,
             },
             None,
             Some(&self.d.keys),
@@ -1642,6 +1687,10 @@ impl Account {
     /// The current live heads (0.3 §5.1): verified, current, folded.
     pub fn live_heads(&self) -> &[crate::v05::live::LiveHead] {
         &self.d.live.heads
+    }
+    /// Which records by others that a home lacks `me` hands in, for its own in `ns` are measured from them.
+    pub(crate) fn built_on(&self, ns: &str, me: &str, home: &crate::v05::live::AtHome) -> BTreeSet<crate::v05::live::ClockKey> {
+        self.d.durable.built_on(ns, me, home)
     }
     /// The verdict on each live-state candidate held: `(path, verdict)`.
     pub fn live_verdicts(&self) -> &[(String, crate::v05::live::LiveVerdict)] {
@@ -1914,6 +1963,7 @@ impl Account {
                     me: &this.me,
                     scope: &this.scope,
                     fold_seed: &this.fold_seed,
+                    uncounted: &this.uncounted,
                 },
                 Some(&this.d),
                 None,
@@ -2340,6 +2390,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &self.fold_seed,
+                uncounted: &self.uncounted,
             },
             &self.d,
         ) else {

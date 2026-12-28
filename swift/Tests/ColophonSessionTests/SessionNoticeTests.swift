@@ -63,7 +63,7 @@ private func activation() -> SeenActivation {
                               vetoDeadlineMs: nil, fullSet: false, components: ["keyring"], removes: ["old"], adds: ["new"],
                               vetoes: [], vetoable: false)
         let notices = SessionNotices(notices: Notices(pending: [earlier], activations: [], owed: [], controllersWithoutSlot: [],
-                                                      vaultRetiring: false, noHome: false, cameSecond: nil), waiting: [change()])
+                                                      vaultRetiring: false, noHome: false, cameSecond: nil, heldBack: []), waiting: [change()])
         #expect(notices.addsKeyDue(["new", "other"]) == 500)
         #expect(notices.dropsKeyDue("old") == 500)
         #expect(notices.addsKeyDue(["55555555555555555555555555555555"]) == 260_000_000)
@@ -88,7 +88,7 @@ private func activation() -> SeenActivation {
         #expect(!earlier(due: nil).stillWaits(at: week + 1))
         #expect(earlier(due: nil, issued: .max).stillWaits(at: week))
         let vetoed = SessionNotices(notices: Notices(pending: [earlier(vetoes: ["v"])], activations: [], owed: [], controllersWithoutSlot: [],
-                                                     vaultRetiring: false, noHome: false, cameSecond: nil))
+                                                     vaultRetiring: false, noHome: false, cameSecond: nil, heldBack: []))
         // The veto may have come too late: until the library records it, or the change's time passes, nothing is signed again.
         #expect(earlier(vetoes: ["v"]).stillWaits(at: 499) && !earlier(vetoes: ["v"]).stillWaits(at: 500))
         #expect(vetoed.addsKeyDue(["new"]) == 500)
@@ -121,7 +121,7 @@ private func activation() -> SeenActivation {
         let session = FakeSession(.ready)
         let model = LibraryActionModel()
         let cards = GateModel.notices(SessionNotices(notices: Notices(pending: [pending()], activations: [activation()], owed: [], controllersWithoutSlot: [],
-                                                                    vaultRetiring: false, noHome: false, cameSecond: nil)), offersStopAll: false)
+                                                                    vaultRetiring: false, noHome: false, cameSecond: nil, heldBack: [])), offersStopAll: false)
         let veto = try #require(cards.flatMap(\.controls).first { if case .veto = $0.action { true } else { false } })
         #expect(veto.title == "Stop This Change" && veto.weight == .destructive && veto.identifier == "library.notice.veto.abababab")
         await GateModel.perform(veto.action, session: session, model: model)
@@ -183,18 +183,24 @@ private func activation() -> SeenActivation {
     @Test func aChangeThatCameSecondIsTold() async throws {
         func cards(_ second: CameSecond) -> [NoticeCard] {
             GateModel.notices(SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false,
-                                                              noHome: false, cameSecond: second)), names: ["2222": "Laptop"], offersStopAll: false)
+                                                              noHome: false, cameSecond: second, heldBack: [])), names: ["2222": "Laptop"], offersStopAll: false)
         }
-        let removal = LostChange(id: "ab", event: "revoked", text: "Phone ended Laptop's access.")
+        let removal = LostChange(id: "ab", event: "revoked", text: "Phone ended Laptop's access.", tooLate: false)
         let card = try #require(cards(CameSecond(changes: [removal], stillIn: ["2222"], held: 2, waiting: 0, again: 0)).first)
         #expect(card.title == NoticeWords.cameSecond && card.controls.map(\.title) == ["Let Them Stay"])
         #expect(card.lines == [removal.text, "“Laptop” is still in your library.", NoticeWords.held(2), NoticeWords.cameSecondWhy])
         let session = FakeSession(.ready)
         await GateModel.perform(try #require(card.controls.first).action, session: session, model: LibraryActionModel())
         #expect(session.acknowledged == 1)
-        let rules = LostChange(id: "cd", event: "law", text: "Phone changed the library's rules.")
+        let rules = LostChange(id: "cd", event: "law", text: "Phone changed the library's rules.", tooLate: false)
         let told = try #require(cards(CameSecond(changes: [rules], stillIn: [], held: 0, waiting: 1, again: 0)).first)
         #expect(told.controls.map(\.title) == ["I’ve Seen This"] && told.lines == [rules.text, NoticeWords.cameSecondWhy, NoticeWords.waits(1)])
+        // One the home got too late says so, and both do where there is one of each.
+        let late = LostChange(id: "ef", event: "revoked", text: "Phone ended Tablet's access.", tooLate: true)
+        let tooLate = try #require(cards(CameSecond(changes: [late], stillIn: [], held: 0, waiting: 0, again: 0)).first)
+        #expect(tooLate.title == NoticeWords.cameSecond && tooLate.lines == [late.text, NoticeWords.cameTooLateWhy])
+        let both = try #require(cards(CameSecond(changes: [rules, late], stillIn: [], held: 0, waiting: 0, again: 0)).first)
+        #expect(both.lines == [rules.text, late.text, NoticeWords.cameSecondOrTooLateWhy])
         let seen = try #require(cards(CameSecond(changes: [], stillIn: [], held: 0, waiting: 1, again: 0)).first)
         #expect(seen.title == NoticeWords.writingWaits && seen.lines == [NoticeWords.waits(1)] && seen.controls.isEmpty)
         let ready = try #require(cards(CameSecond(changes: [], stillIn: [], held: 0, waiting: 2, again: 1)).first)
@@ -205,7 +211,7 @@ private func activation() -> SeenActivation {
 
     /// A change the homes refused that the library has after all: that it happened, and that it was seen.
     @Test func aRefusedChangeThatWasMadeIsTold() async throws {
-        let made = LostChange(id: "ab", event: "granted", text: "“Phone” let “Notes agent” in.")
+        let made = LostChange(id: "ab", event: "granted", text: "“Phone” let “Notes agent” in.", tooLate: false)
         let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, madeAfterAll: [made]), offersStopAll: false).first)
         #expect(card.title == NoticeWords.madeAfterAll && card.lines == [made.text, NoticeWords.madeAfterAllWhy] && card.controls.map(\.title) == ["I’ve Seen This"])
         let session = FakeSession(.ready)
@@ -223,7 +229,7 @@ private func activation() -> SeenActivation {
     @Test func noticesSayWhatThePersonMustSeeAndOfferWhatTheyCanDo() {
         let veto = String(repeating: "cd", count: 32)
         let notices = SessionNotices(notices: Notices(pending: [pending(vetoes: [veto]), pending(vetoable: false, digest: "ef")], activations: [activation()], owed: [],
-                                                      controllersWithoutSlot: [], vaultRetiring: false, noHome: true, cameSecond: nil))
+                                                      controllersWithoutSlot: [], vaultRetiring: false, noHome: true, cameSecond: nil, heldBack: []))
         var duties = HostDuties()
         duties.soleDevice = true
         duties.homeLabels = ["44444444444444444444444444444444": "My Home"]

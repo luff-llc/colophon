@@ -15,7 +15,10 @@ In the same change that adds the entry:
 
 An address with a port is such a field. Builds before level 7 refuse it, stop at the entry that names it and mostly show no
 stop, so nobody would hear of it. It can stand in many places, some signed inside the entry, so `needs` looks at every text and
-opens what is signed (`names_a_port`). It is part of what 1.0 freezes, so `V1_ASKS` is 7 too.
+opens what is signed (`names_a_port`). It is part of what 1.0 freezes, so `V1_ASKS` is at least 7.
+
+Level 9 has no entry to know it by: it judges entries and records of 1.0 libraries by rules that changed under entries that look
+the same. So `needs` never answers it, and every newcomer to a 1.0 library is asked for it (`V1_ASKS`).
 
 A number protects from the build that has it on: this one asks before it writes such an entry or lets an older app in. An
 earlier build that is handed such a history still stops without a word. The few builds that take a port and still say 6 are

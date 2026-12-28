@@ -624,7 +624,10 @@ public struct SessionNotices: Equatable, Sendable {
     public var owed: [Owed] { notices.owed }
     /// Changes made on this device that lost to another device's, and what it wrote under them.
     public var cameSecond: CameSecond? { notices.cameSecond }
-    public static let empty = SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false, noHome: false, cameSecond: nil))
+    /// Changes made on this device that wait for older ones no home has. Say so: until then nobody has them, this device
+    /// neither.
+    public var heldBack: [HeldBack] { notices.heldBack }
+    public static let empty = SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false, noHome: false, cameSecond: nil, heldBack: []))
 }
 
 extension SessionError: LocalizedError {

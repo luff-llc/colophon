@@ -5,7 +5,7 @@
 use super::envelope::embedded_bytes;
 use super::state::{self, HeadSet, Outcome, Pending, RECEIPT_WINDOW};
 use super::{keyring::Keyring, Entry, MemberRecord, Objects, Persisted, State};
-use crate::v05::calls::{HISTORY_READ, HOME_PURPOSES, HOME_WRITE};
+use crate::v05::calls::{HISTORY_READ, HOME_PURPOSES, HOME_READ, HOME_WRITE};
 use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
 use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
@@ -949,6 +949,17 @@ impl State {
                     && model::speaks(&self.world(), &keys, &self.law_in_force().amend)))
     }
 
+    /// Whether this is a key that `recovery` names and that may not read records at a home: it takes the
+    /// history from there, hands in its change of law, and asks for nothing else.
+    pub(crate) fn only_recovers(&self, id: &str, at_ms: i64) -> bool {
+        self.is_v1()
+            && self.recovery_key(id)
+            && self
+                .signer_directory()
+                .get(id)
+                .is_some_and(|c| self.controller_answers_call(c, "", HOME_READ, at_ms) != Answer::Yes)
+    }
+
     /// The controller's call permission after standing, expiry and suspension are checked.
     pub fn controller_allows_call(
         &self,
@@ -1024,6 +1035,7 @@ impl State {
 
     pub(super) fn call_signer_in_law(&self, id: &String, at_ms: i64) -> bool {
         !self.adopted()
+            || (self.is_v1() && self.recovery_key(id))
             || !self
                 .law_call_signers(Some(at_ms), std::iter::once(id))
                 .is_empty()
@@ -1063,6 +1075,7 @@ impl State {
     /// Principals sharing a home's replay table, including provisional appointments.
     pub fn replay_principal_count(&self, at_ms: i64) -> usize {
         let mut ids = self.call_signer_ids(Some(at_ms));
+        ids.extend(self.law_in_force().recovery.keys());
         for m in &self.members {
             if m.revoked_seq.is_none() && m.expires_ms.is_none_or(|expires| at_ms <= expires) {
                 let id = m.request.member_id();
@@ -1399,7 +1412,7 @@ impl State {
     }
 
     /// Whether member `id` could write there at some hour, whatever a rule says now.
-    fn could_write(&self, id: &str, namespace: &str, need: Access, at_ms: i64) -> bool {
+    pub(crate) fn could_write(&self, id: &str, namespace: &str, need: Access, at_ms: i64) -> bool {
         let some_hour = |keys: &[String], act: &str| match self.permits_at_some_hour(keys, act, at_ms) {
             true => Answer::Yes,
             false => Answer::No,
@@ -1581,7 +1594,8 @@ impl State {
 
     /// A named removal that retires the vault must leave a usable way to rotate it.
     /// Drafting a custom law (including a deliberate freeze) remains a separate choice.
-    pub(crate) fn check_key_removal(&self, law: &Law, at_ms: i64) -> Result<()> {
+    /// `together`: whoever asks can have several keys sign the new vault.
+    pub(crate) fn check_key_removal(&self, law: &Law, at_ms: i64, together: bool) -> Result<()> {
         let removed = self.removed_controllers(law);
         let slots: Vec<_> = self.keyring.slots.iter().map(Keyring::slot_ids).collect();
         if !slots.iter().flatten().any(|id| removed.contains(id)) {
@@ -1590,18 +1604,36 @@ impl State {
         let mut next = self.clone();
         next.constitution.law = LawFile(self.law_in_force().install(law));
         next.constitution.directory = Some(self.signer_directory().clone());
+        let stays = |id: &String| {
+            !removed.contains(id) && !next.suspended(id, at_ms) && next.controller_provisional(id).is_none()
+        };
+        let safe = "add another owner with a vault slot who can rotate the vault before removing this key";
+        if together && next.is_v1() {
+            // All that stay may make it together, as long as one of them has a way in of its own
+            // and one, who opens what is sealed to it, may read alone.
+            let signers: Vec<String> = next
+                .signer_directory()
+                .keys()
+                .filter(|id| stays(id) && next.controller_in_law(id))
+                .cloned()
+                .collect();
+            return require(
+                next.permits_by_keys(&signers, "vault", at_ms)
+                    && signers.iter().any(|id| next.controller_may_read(id, at_ms))
+                    && slots.iter().any(|ids| ids.iter().all(stays) && ids.iter().any(|id| signers.contains(id))),
+                safe,
+            );
+        }
         require(
             slots.iter().any(|ids| {
-                ids.iter().all(|id| {
-                    !removed.contains(id)
-                        && !next.suspended(id, at_ms)
-                        && next.controller_provisional(id).is_none()
-                }) && ids.iter().any(|id| {
-                    next.controller_in_law(id)
-                        && next.permits_by_keys(std::slice::from_ref(id), "vault", at_ms)
-                })
+                ids.iter().all(stays)
+                    && ids.iter().any(|id| {
+                        next.controller_in_law(id)
+                            && next.permits_by_keys(std::slice::from_ref(id), "vault", at_ms)
+                            && (!next.is_v1() || next.controller_may_read(id, at_ms))
+                    })
             }),
-            "add another owner with a vault slot who can rotate the vault before removing this key",
+            safe,
         )
     }
 
@@ -2341,7 +2373,9 @@ impl State {
             retained.is_none() || law.is_some(),
             "only a change of law retains writing",
         )?;
-        let access = access_changes(given, law.is_some() || admits)?;
+        let mut unknown = crate::v05::Unknown::default();
+        let access = access_changes(given, law.is_some() || admits, &mut unknown)?;
+        let unread = unread.or(unknown.check().err());
         let rules = if law.is_some() { fields.opt_value("rules")? } else { None };
         let links = match fields.opt_value("links")? {
             None => Vec::new(),
@@ -2850,7 +2884,7 @@ fn later_ends(access: &[AccessChange]) -> Vec<(String, i64)> {
 }
 
 /// What an entry gives members already in (`access`).
-fn access_changes(value: Option<Value>, allowed: bool) -> Result<Vec<AccessChange>> {
+fn access_changes(value: Option<Value>, allowed: bool, unknown: &mut crate::v05::Unknown) -> Result<Vec<AccessChange>> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -2861,7 +2895,7 @@ fn access_changes(value: Option<Value>, allowed: bool) -> Result<Vec<AccessChang
     require(!items.is_empty(), "an empty access list is left out")?;
     items
         .into_iter()
-        .map(|item| AccessChange::parse(Obj::new(item, "access[]")?))
+        .map(|item| AccessChange::parse(Obj::new(item, "access[]")?, unknown))
         .collect()
 }
 
@@ -2960,7 +2994,8 @@ impl State {
                 let request = self.recorded_request(&item)?;
                 points.extend([request.signing, request.agreement]);
             }
-            for change in access_changes(value.get("access").cloned(), true)? {
+            // Nothing waits that this version could not read whole.
+            for change in access_changes(value.get("access").cloned(), true, &mut Default::default())? {
                 given.insert(change.member);
             }
         }

@@ -10,6 +10,7 @@ import com.luff.colophon.Controller
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.Home
 import com.luff.colophon.LostChange
+import com.luff.colophon.HeldBack
 import com.luff.colophon.Notices
 import com.luff.colophon.Owed
 import com.luff.colophon.Pending
@@ -477,8 +478,10 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
     val owed: List<Owed> get() = notices.owed
     /** Changes made on this device that lost to another device's, and what it wrote under them. */
     val cameSecond: CameSecond? get() = notices.cameSecond
+    /** Changes made on this device that wait for older ones no home has. Say so: until then nobody has them, this device neither. */
+    val heldBack: List<HeldBack> get() = notices.heldBack
     companion object {
-        val empty = SessionNotices(Notices(listOf(), listOf(), listOf(), listOf(), false, false, null))
+        val empty = SessionNotices(Notices(listOf(), listOf(), listOf(), listOf(), false, false, null, listOf()))
     }
 }
 

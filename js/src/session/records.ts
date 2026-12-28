@@ -55,9 +55,12 @@ export interface Pending {
 export interface Receipted { home: string; receivedMs: bigint }
 export interface SeenActivation { seq: bigint; transition: string; signers: string[]; components: string[]; receipted: Receipted[] }
 export interface Owed { member: string; namespace: string; epoch: bigint; provisional: boolean; /** This device holds the epoch's key, and so can pass it on. */ held: boolean }
-/** One change of the library made here that did not happen: what it was (`revoked`, `granted`, `law`), and in words. */
-export interface LostChange { id: string; event: string; text: string }
-/** Changes made on this device that lost to another device's. The person makes one again if they still want it. */
+/**
+ * One change of the library made here that did not happen: what it was (`revoked`, `granted`, `law`), and in words. `tooLate`: it was
+ * made while the library's home couldn't be reached and came there too late. Else another device changed the library first.
+ */
+export interface LostChange { id: string; event: string; text: string; tooLate: boolean }
+/** Changes made on this device that lost to another device's, or that came to the home too late. The person makes one again if they still want it. */
 export interface CameSecond {
   /** The changes that did not happen and the person has not answered, oldest first. */
   changes: LostChange[];
@@ -71,7 +74,18 @@ export interface CameSecond {
   again: bigint;
 }
 export interface Notices {
-  pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean; cameSecond?: CameSecond;
+  pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean; cameSecond?: CameSecond; heldBack: HeldBack[];
+}
+/**
+ * Changes this device made on top of records that no home has and that go nowhere unasked: the writer was removed, and the removal didn't keep
+ * them. They have no effect, here or elsewhere, until those are there or the others have written enough.
+ */
+export interface HeldBack {
+  namespace: string;
+  /** How many changes of this device wait. */
+  changes: bigint;
+  /** What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick it. For another's only an owner's device that has it can help. */
+  waitsFor: { author: string; operation: string }[];
 }
 export interface AccountDenial { reason: glue.AccountDenialReason; reasonRaw?: string; detail: string }
 export interface RemovalFollowUp { seq: bigint; anchorSeq: bigint; removed: string[]; members: string[]; controllers: string[] }

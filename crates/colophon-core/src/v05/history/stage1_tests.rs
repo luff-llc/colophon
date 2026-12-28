@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 #[path = "../../../tests/v05_engine_support/mod.rs"]
-mod support;
+pub(crate) mod support;
 
 use super::{
     parse_entry, state, verify_history, Activation, CombinedLibrary, Entry, Objects, Persisted,

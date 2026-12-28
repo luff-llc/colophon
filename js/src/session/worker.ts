@@ -16,7 +16,7 @@ import { closeAll, withEntropy } from './secrets.js';
 import { FetchHomeTransport, homeRefusal, HomeLimits, type HomeAnswer, type HomeIssue, type HomeProblem, type HomeRequest, type HomeTransport } from './transport.js';
 import {
   ConfiguredHome, emptyNotices, noDuties, noticesFrom, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type AddedRecord, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type LibraryRenewal, type RemovalCard, type RouteState, type Suggestion,
+  type AccessRequest, type AddedRecord, type ApprovalStart, type DomainCommand, type HomeFault, type HomeSend, type HostDuties, type LibraryRenewal, type RecordSend, type RemovalCard, type RouteState, type Suggestion,
   type LinkedPerson, type SessionConfiguration, type SessionNotices, type RelayedRequest, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
   type ServiceGrant, type ServiceTerms, waitingChange, type WaitingChange, type WaitingRow, type ChangeOptions, type LibraryReader,
 } from './types.js';
@@ -92,6 +92,8 @@ class HomeProblemError extends Error {
 
 /** The library before someone's writing ends: the engine, its head and the homes that keep it. */
 interface FinalReview { device: ColophonEngine; head: string; homes: Set<string> }
+/** An exchange that sends only these records (operation IDs), and what it says of them, also when it throws. */
+export interface OnlyThese { records: readonly string[]; homes: HomeSend[]; begun: boolean }
 interface OwnerSweep { engine: ColophonEngine; custody: KeyCustody; id: string; settled: Set<string> }
 
 /** The home's history has more, and the engine could take none of it. It sends that home nothing until it can. */
@@ -141,6 +143,13 @@ const ownerSlots = (engine: ColophonEngine): string[][] => {
   return plain<SlotInfo[]>(engine.run(e => e.slots())).map(s => s.controllers.map(c => c.id))
     .filter(ids => ids.every(id => active.some(c => c.id === id)) && ids.some(id => owners.some(c => c.id === id)));
 };
+/** The place in the library's history of the last change in what is sent to a home's `/authority`; undefined where it can't be read. */
+function lastSent(sent: Uint8Array): bigint | undefined {
+  try {
+    const { entries } = JSON.parse(new TextDecoder().decode(sent)) as { entries: { body: string }[] };
+    return BigInt((JSON.parse(atob(entries.at(-1)!.body)) as { seq: number }).seq);
+  } catch { return undefined; }
+}
 /** A change that adds the key `id` and does nothing else that can be told from here. */
 const addsOnly = (c: WaitingChange, id: string): boolean => c.addsKeys.length === 1 && c.addsKeys[0]!.id === id && !c.recovery && !c.endsWriting && !c.homes
   && [c.admits, c.removes, c.widens, c.dropsKeys, c.homeEndpoints].every(list => list.length === 0);
@@ -171,6 +180,8 @@ export class SessionWorker {
   private journal = new SessionJournal();
   private journalLoaded = false;
   private lockedFlag = false;
+  /** Up to where each home took the changes offered to it since it last synced: `homes_hold` learns that only with a sync. */
+  private readonly took = new Map<string, bigint>();
   private revision = 0;
   private lastRevisions: Record<string, bigint> = {};
   private lastPhase: SessionPhase = { kind: 'opening' };
@@ -232,8 +243,14 @@ export class SessionWorker {
    */
   private async keep(stores: readonly Store[], owner: ColophonEngine, automatic = false): Promise<void> {
     try {
-      const known = this.engine?.run(e => e.homes_hold()) ?? [];
       const homes = plain<Home[]>(owner.run(e => e.homes()));
+      // The further of the two for each home: either one can be behind.
+      const synced = new Map((this.engine?.run(e => e.homes_hold()) ?? []).map(h => [h.home, h.seq]));
+      const known = homes.flatMap(({ id }) => {
+        const [a, b] = [synced.get(id) ?? 0n, this.took.get(`${owner.account} ${id}`) ?? 0n];
+        const seq = a > b ? a : b;
+        return seq > 0n ? [new glue.HomeHolds(id, seq)] : [];
+      });
       const ends = AbortSignal.timeout(HomeLimits.offerTimeMs);
       const offer = owner.run(e => e.offer_change(stores.map(s => new glue.Store(s.path, s.bytes)), known));
       const waits = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
@@ -253,6 +270,8 @@ export class SessionWorker {
             waits.set(home, { until: this.nowMs + retryAfterSeconds * 1000, denied: false,
               problem: code?.startsWith('refused:') ? { kind: 'remoteCallRefused', code, retryAfterSeconds } : { kind: 'homeUnavailable', retryAfterSeconds } });
           }
+          const last = answer?.status === 200 ? lastSent(body) : undefined;
+          if (last !== undefined) this.took.set(`${owner.account} ${home}`, last);
           offer.answered(answer && new glue.HttpAnswer(answer.status, answer.headers.map(h => new glue.Header(h.name, h.value)), answer.body));
         }
         result = plain(offer.end());
@@ -1604,8 +1623,11 @@ export class SessionWorker {
       let custody = await this.ownerCustody(controller);
       const ownerKey = await keyDescriptorOf(controller);
       const ownerId = glue.account_key_id(ownerKey.signing);
-      const controllers: { key: KeyDescriptor; label: string; roles: glue.ControllerRole[] }[] =
-        [{ key: ownerKey, label: 'Owner', roles: [glue.ControllerRole.Approve, glue.ControllerRole.Control, glue.ControllerRole.Recover] }];
+      // This device's own key names it as its holder, so it goes with the device. A passkey is no one device's,
+      // and an app let in by itself is no device.
+      const holder = ownerKey.form === glue.SignForm.Webauthn || this.configuration.memberKind !== glue.AccountMemberKind.Device ? undefined : await keyIdOf(this.memberKeys);
+      const controllers: { key: KeyDescriptor; label: string; roles: glue.ControllerRole[]; holder?: string }[] =
+        [{ key: ownerKey, label: 'Owner', ...(holder === undefined ? {} : { holder }), roles: [glue.ControllerRole.Approve, glue.ControllerRole.Control, glue.ControllerRole.Recover] }];
       const slots: { id: string; label: string }[] = [{ id: ownerId, label: 'Owner' }];
       if (this.configuration.recoveryKeys) {
         const d = await keyDescriptorOf(this.configuration.recoveryKeys);
@@ -1624,7 +1646,7 @@ export class SessionWorker {
       if (this.configuration.headQuorum !== undefined) policy.headQuorum = this.configuration.headQuorum;
       // The shared catalog is never declared bare at genesis: `ensureCatalog` declares it with its kind documents.
       const params = new glue.CreateParams(this.configuration.memberLabel, withoutCatalog(this.libraryNamespaces).sort(),
-        controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, undefined, [])),
+        controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, c.holder, [])),
         slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, JSON.stringify(policy), [ownerId], [ownerId],
         expiresMs === undefined ? undefined : this.testLibrarySpec(this.homes[0]!, expiresMs));
       const identity: Identity = { kind: 'controller', id: ownerId };
@@ -2133,7 +2155,7 @@ export class SessionWorker {
     try { return plain<Status>(engine.run(e => e.status())).stopped !== undefined; } catch { return false; }
   }
 
-  async exchange(caller?: AbortSignal, maxPasses?: number, reportMore?: () => void, owner?: OwnerSweep): Promise<ExchangeResult> {
+  async exchange(caller?: AbortSignal, maxPasses?: number, reportMore?: () => void, owner?: OwnerSweep, only?: OnlyThese): Promise<ExchangeResult> {
     // Locking the session ends the pass in flight, as a cancelled caller does.
     const signal = this.waiting(caller);
     await this.gated(async () => { if (!this.engine) await this.reconcile(signal); });
@@ -2174,6 +2196,7 @@ export class SessionWorker {
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
     try { awaitingApproval = plain<Standing>(engine.run(e => e.me())).kind === glue.StandingKind.Unknown; } catch { /* not known */ }
+    only?.homes.push(...homes.map(h => ({ home: h.id, records: only.records.map(id => ({ id, state: 'waiting' as const, needs: [], names: [] })), problems: [], faults: [] })));
     for (const home of homes) {
       throwIfAborted(signal);
       const configured = this.transportFor(home);
@@ -2201,6 +2224,12 @@ export class SessionWorker {
         note(home.id, problem);
         continue;
       }
+      // A list that an earlier exchange should have taken off holds back nothing of this one.
+      await this.gated(async () => {
+        plain(engine.run(e => e.exchange_everything(home.id)));
+        if (only) plain(engine.run(e => e.exchange_only(home.id, [...only.records])));
+      });
+      if (only) only.begun = true;
       const started = performance.now();
       const elapsed = (): number => performance.now() - started;
       const tooSlow = (): HomeProblem => ({ kind: 'tooSlow', seconds: Math.round(this.exchangeTimeMs / 1000) });
@@ -2267,7 +2296,11 @@ export class SessionWorker {
             let answer: HomeAnswer;
             try {
               if (delayed) { note(destination, delayed); answer = noPeerHead; }
-              else answer = await raceAbort(target.transport.send(outgoing, sending), sending);
+              else {
+                // Until the engine says more. A lock takes the engine, and what it knew, before it can.
+                if (request.method === glue.HttpMethod.Put) for (const r of only?.homes.find(h => h.home === home.id)?.records ?? []) if (request.url.endsWith(`-${r.id}.json`)) r.state = 'noAnswer';
+                answer = await raceAbort(target.transport.send(outgoing, sending), sending);
+              }
             } catch (error) {
               throwIfAborted(signal);
               if (deadline.signal.aborted) { stopped = tooSlow(); break homeLoop; }
@@ -2313,8 +2346,12 @@ export class SessionWorker {
                 // The core decides which authority uploads need an upgrade and which signed refusals deny this device.
                 if (authorityReply || (answer.status === 403 && request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon ')))) {
                   pendingRefusal = problem;
-                } else if (busy && (answer.status === 429 || wait !== undefined)) {
+                } else if (busy && (answer.status === 429 || wait !== undefined) && !(only && code === 'refused:overQuota')) {
                   busyProblem = problem;
+                } else if (only && request.method === glue.HttpMethod.Put && (wait !== undefined || problem.kind === 'homeUnavailable')) {
+                  // The engine hears it first: it says of each listed record what the home answered. A list ends at a home that
+                  // is full for its writer; an ordinary pass goes on with the rest.
+                  pendingRefusal = problem;
                 } else {
                   if (wait !== undefined) pause(destination, wait, problem);
                   if (!optionalPeer && (wait !== undefined || problem.kind === 'homeUnavailable')) { stopped = problem; break homeLoop; }
@@ -2364,12 +2401,12 @@ export class SessionWorker {
               this.retry.set(home.id, { until: Math.min(busyUntil, this.nowMs + HomeLimits.longestWaitMs(wait)), problem, denied: false });
               stopped = problem; break homeLoop;
             }
-            // It can't sign its head now, which waiting may not fix (a fork): the pass went on without it.
+            // It is full for one writer's records without effect, or can't sign its head now, which waiting may not fix (a fork): the pass went on without it.
             if (busyProblem) { record(home.id, busyProblem); result.homeUnavailable = true; }
             if (pendingRefusal) {
               const denied = report.faults.some(f => f.kind === glue.ExchangeFaultKind.Unauthorized);
               if (wait !== undefined) pause(destination, wait, pendingRefusal, denied);
-              if (denied || wait !== undefined) { stopped = pendingRefusal; break homeLoop; }
+              if (denied || wait !== undefined || pendingRefusal.kind === 'homeUnavailable') { stopped = pendingRefusal; break homeLoop; }
               record(destination, pendingRefusal);
             }
           }
@@ -2387,6 +2424,7 @@ export class SessionWorker {
       } finally {
         // Every exit that is not a completed pass abandons the request in flight, a cancelled caller included.
         if (!finished) await this.abortPass(engine, home.id);
+        if (only) await this.endOnly(engine, home.id, only);
       }
       if (result.stopped) break;
       if (stopped) record(destination, stopped);
@@ -2399,6 +2437,18 @@ export class SessionWorker {
     if (waitedFor) result.homeUnavailable = true;
     if (waitedDenied) result.unauthorized = true;
     return result;
+  }
+
+  /** Takes what the engine says of the listed records and lets it send `home` everything again. Never throws: a locked engine lost its list with it. */
+  private async endOnly(engine: ColophonEngine, home: string, only: OnlyThese): Promise<void> {
+    await this.gated(async () => {
+      if (engine.isLocked) return;
+      try {
+        const records = JSON.parse(engine.run(e => e.exchange_only_sent_json(home))) as RecordSend[];
+        const sent = only.homes.find(h => h.home === home);
+        if (sent) sent.records = only.records.flatMap(id => records.filter(r => r.id === id));
+      } finally { plain(engine.run(e => e.exchange_everything(home))); }
+    }).catch(() => { /* the engine is gone, and its list with it; every exchange starts by taking a list off */ });
   }
 
   /** Abandons the pass in flight with `home`. Never throws: a locked or discarded engine has nothing to abandon. */

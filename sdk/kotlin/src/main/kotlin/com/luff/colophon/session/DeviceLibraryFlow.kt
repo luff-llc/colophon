@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.CameSecond
 import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountMemberKind
@@ -307,7 +308,24 @@ class DeviceLibraryFlow(
         }
     }
 
-    fun dismissNotice() { _notice.value = null }
+    fun dismissNotice() {
+        (_notice.value as? LibraryFlowNotice.ChangesLost)?.let { lostSeen = lostOf(it.second) }
+        _notice.value = null
+        session?.let { tellOfLost(it.state.value) }
+    }
+    /** What [LibraryFlowNotice.ChangesLost] said when the person dismissed it. */
+    @Volatile private var lostSeen: Any? = null
+    /** What makes one telling another than the last: which changes, who is in still, and whether something waits. */
+    private fun lostOf(second: CameSecond) = Triple(second.changes.map { it.id }, second.stillIn, second.waiting > 0uL)
+    /** Changes made here that did not happen are told without being asked for, once nothing else is being said. */
+    private fun tellOfLost(st: SessionState) {
+        val shown = _notice.value
+        if (shown != null && shown !is LibraryFlowNotice.ChangesLost) return
+        val second = st.notices.notices.cameSecond?.takeIf { lostOf(it) != lostSeen }
+        val next = second?.let { LibraryFlowNotice.ChangesLost(it, st.members.filter { m -> m.id in it.stillIn }.associate { m -> m.id to m.label }) }
+        // Unless something else was said meanwhile.
+        _notice.compareAndSet(shown, next)
+    }
 
     // A library the person already has, beside the one here (catalog entry `library.journey`)
 
@@ -1304,7 +1322,7 @@ class DeviceLibraryFlow(
         _state.value = if (session.readItsRemoval) removed(session)
             else LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
         keyWatch?.cancel()
-        keyWatch = background.launch { session.state.collect { watchKeys(session, it) } }
+        keyWatch = background.launch { session.state.collect { if (!lock.isLocked) tellOfLost(it); watchKeys(session, it) } }
     }
 
     /**
@@ -1367,13 +1385,13 @@ class DeviceLibraryFlow(
         val waitingChanges = st.notices.waiting
         val removed = st.members.filter { it.kind == AccountMemberKind.DEVICE && it.revokedAt != null }
         val here = st.members.filter { it.kind == AccountMemberKind.DEVICE && it.revokedAt == null }.map { it.label }.toSet()
+        fun removedByName(c: Controller): String? = if (c.label in here) null else removed.lastOrNull { it.label == c.label }?.label
         /** The device that held key [c] and was removed, or, for a key that names no holder, may have. */
         fun removedHolder(c: Controller): String? = when {
             c.form == SignForm.WEBAUTHN || c.id == deviceOwnerId -> null
             // One that was let in again under the same ID holds it, removed or not before.
             c.holder != null -> if (st.members.any { it.id == c.holder && it.revokedAt == null }) null else removed.lastOrNull { it.id == c.holder }?.label
-            c.label in here -> null
-            else -> removed.lastOrNull { it.label == c.label }?.label
+            else -> makerOf(c, st.members)?.takeIf { it.revokedAt != null }?.label ?: removedByName(c)
         }
         val askedRemovals = askedRemovals(st.libraryId)
         val dates = _entryDates.value
@@ -1428,12 +1446,13 @@ class DeviceLibraryFlow(
             val keyId = if (m.id == st.memberId) deviceKeys.firstOrNull { it.id == deviceOwnerId }?.id
                 else deviceKeys.firstOrNull { it.holder == m.id }?.id
             // A name proves nothing: another device can have had it.
-            val mayHold = keyId == null && m.id != st.memberId && deviceKeys.any { it.label == m.label && it.holder == null && it.id != deviceOwnerId }
+            val mayHold = if (m.id == st.memberId) null else deviceKeys.firstOrNull { it.id != deviceOwnerId && it.id != keyId &&
+                (makerOf(it, st.members)?.id == m.id || (keyId == null && it.label == m.label && it.holder == null)) }
             val row = LibraryFollowing.worst(st.readers, m.id)
             LibraryDevice(m.id, m.label, m.id == st.memberId, _entryDates.value[m.since.toLong()], keyId,
                 m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs),
                 row?.let(LibraryFollowing::of), row?.app?.ifEmpty { null }, LibraryFollowing.lastSeen(st.readers, m.id),
-                keyIsLastOwner = keyId != null && st.isLastOwner(keyId), mayHoldKey = mayHold)
+                keyIsLastOwner = keyId != null && st.isLastOwner(keyId), mayHoldKey = mayHold != null, mayHoldKeyName = mayHold?.label)
         }
     }
 
@@ -1819,8 +1838,8 @@ class DeviceLibraryFlow(
             val device = out ?: return@act
             val held = key
             if (held?.isLastOwner == true) _notice.value = LibraryFlowNotice.RemovedDeviceKeyStays(device.name, held.name, isLastOwner = true)
-            else if (device.mayHoldKey) _notice.value = LibraryFlowNotice.RemovedDeviceMayHoldKey(device.name)
             else if (held != null) removeKeyOf(session, device, held)
+            if (device.mayHoldKey && notice.value == null) _notice.value = LibraryFlowNotice.RemovedDeviceMayHoldKey(device.name, device.mayHoldKeyName ?: device.name)
             refreshDates(session)
         }
     }
@@ -2290,6 +2309,7 @@ class DeviceLibraryFlow(
             body()
             // This step, or what it read from the homes, ended a removal that waited: that is never left unsaid.
             if (_notice.value == null) removalsEnded().firstOrNull { it.id !in ended }?.let { _notice.value = LibraryFlowNotice.KeyRemovalEnded(it.name) }
+            session?.let { tellOfLost(it.state.value) }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             asksIn(e)?.let {
                 _state.value = before

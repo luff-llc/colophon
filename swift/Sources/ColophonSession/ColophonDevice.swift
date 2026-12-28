@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct DeviceApp: Sendable {
     public var deviceLabel: String
@@ -32,8 +33,49 @@ public struct DeviceApp: Sendable {
             deviceSecrets: keychain.secrets, now: now)
         configuration.scheduler = scheduler
         configuration.appName = appName
-        configuration.earlierMembers = try? keychain.earlierMembers()
+        configuration.earlierMembers = try? earlierMembers()
         return configuration
+    }
+
+    /// The keys this device had before the one it has now, by its Keychain and by this app's own note.
+    func earlierMembers() throws -> [String] {
+        let replaced = try keychain.earlierMembers()
+        return try replaced + OwnKeys(in: privateContainer).earlier().filter { !replaced.contains($0) }
+    }
+
+    /// Notes the key this device has now. An app that can't says no less than before, and does it at its next start.
+    func noteOwnKey() async {
+        do {
+            guard try keychain.hasMemberKey() else { return }
+            try OwnKeys(in: privateContainer).note(try await KeyCustody.keyID(of: keychain.keys))
+        } catch {
+            Logger(subsystem: "works.luff.colophon", category: "device").error("this device's key could not be noted")
+        }
+    }
+}
+
+/// The IDs of the keys this device has had, a line for each, the one it has now last. The file is in the app's private
+/// container, which a backup of the app includes, while the keys themselves never leave the device: after a restore it
+/// names the key that is gone. It holds nothing secret.
+///
+/// It is a note, not proof. All that follows from a key it names is that what this device holds of that key, and the
+/// library removed without having it, is shown to the person, who picks what to write again (`unsentChanges`).
+struct OwnKeys {
+    private let file: URL
+    init(in privateContainer: URL) { file = privateContainer.appendingPathComponent("own-keys") }
+
+    private func read() throws -> [String] {
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        return String(decoding: try AtomicFile.read(file, maximumBytes: 1 << 20), as: UTF8.self).split(separator: "\n").map(String.init)
+            .filter { $0.count == 32 && $0.allSatisfy { "0123456789abcdef".contains($0) } }
+    }
+
+    func earlier() throws -> [String] { try read().dropLast() }
+
+    func note(_ id: String) throws {
+        let noted = try read()
+        guard noted.last != id else { return }
+        try AtomicFile.write(Data((noted.filter { $0 != id } + [id]).joined(separator: "\n").utf8), to: file)
     }
 }
 
@@ -66,6 +108,7 @@ public struct DeviceRequest: Sendable {
     static func open(_ app: DeviceApp, owner: any AsyncKeyProvider, listing: [MediumEntry]?) async throws -> DeviceOpening {
         try await app.keychain.finishReplacingKey()
         guard let note = try app.keychain.selected() else { return .noAccount }
+        await app.noteOwnKey()
         let configuration = app.configuration(home: note.home.map { HomeConfiguration(endpoint: $0, label: note.homeLabel, transport: app.homeTransport) },
                                               owner: owner, keys: try app.keychain.keys(for: note))
         let medium = try app.records.resolve()
@@ -218,6 +261,7 @@ public struct DeviceRequest: Sendable {
                 note.history = try await session.worker.saveDeviceAuthority(to: app.keychain)
             }
             try app.keychain.setAccountForOpening(note)
+            await app.noteOwnKey()
             return session
         } catch {
             session.stopSync()
@@ -263,7 +307,6 @@ public struct DeviceRequest: Sendable {
         guard try app.keychain.selected() == nil else { throw SessionError.destinationChanged }
         let destination = home.map { HomeConfiguration(endpoint: $0, label: homeLabel, transport: app.homeTransport) }
         guard destination?.isAllowed != false else { throw SessionError.insecureHome }
-        let configuration = app.configuration(home: destination, owner: app.keychain.ownerKeys)
         let medium = try app.records.resolve()
         let hasAuthority = try !medium.listing(prefix: "authority/").isEmpty
         if home == nil || hasAuthority {
@@ -273,7 +316,10 @@ public struct DeviceRequest: Sendable {
 
         let owner = app.keychain.ownerKeys
         let ownerID = try await KeyCustody.keyID(of: owner)
-        let member = try await KeyCustody.keyID(of: configuration.keys)
+        let member = try await KeyCustody.keyID(of: app.keychain.keys)
+        // Before the session is made, which goes by the note.
+        await app.noteOwnKey()
+        let configuration = app.configuration(home: destination, owner: owner)
         if let home {
             let join = ColophonJoin.recovery(configuration: configuration, account: account, home: home)
             let request = try await join.request()

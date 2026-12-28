@@ -18,7 +18,7 @@ pub(super) fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
 pub(super) fn check(c: &Case, epoch: u64) -> String {
     check_in(c, NS, epoch)
 }
-fn check_in(c: &Case, ns: &str, epoch: u64) -> String {
+pub(super) fn check_in(c: &Case, ns: &str, epoch: u64) -> String {
     let mut over = format!("colophon/epoch-check/1\n{}\n{ns}\n{epoch}\n", c.id()).into_bytes();
     over.extend(epoch_key(epoch, false));
     sha(&over)
@@ -30,7 +30,7 @@ pub(super) fn sealed(c: &Case, ns: &str, epoch: u64, to: &str, agreement: &[u8],
     json!({"enc": b64(&s.enc), "ciphertext": b64(&s.ciphertext)})
 }
 /// A share for the agent, of the epoch's own key or of another.
-fn share(c: &Case, epoch: u64, other: bool) -> Value {
+pub(super) fn share(c: &Case, epoch: u64, other: bool) -> Value {
     let seal = sealed(c, NS, epoch, &AGENT_K.id, &AGENT_A.point, epoch_key(epoch, other));
     json!({"namespace": NS, "epoch": epoch, "seals": {AGENT_K.id.clone(): seal}})
 }
@@ -39,7 +39,10 @@ pub(super) fn epoch(c: &Case, number: u64) -> Value {
     epoch_in(c, NS, number)
 }
 pub(super) fn epoch_in(c: &Case, ns: &str, number: u64) -> Value {
-    let vault = &KEY_MATERIAL["vault"];
+    epoch_to(c, ns, number, &KEY_MATERIAL["vault"])
+}
+/// The same, sealed to this vault.
+pub(super) fn epoch_to(c: &Case, ns: &str, number: u64, vault: &Value) -> Value {
     let id = key_id(&unb64(vault["signing"].as_str().unwrap()));
     let seal = sealed(c, ns, number, &id, &unb64(vault["agreement"].as_str().unwrap()), epoch_key(number, false));
     json!({"namespace": ns, "epoch": number, "seals": {id: seal}, "check": check_in(c, ns, number)})
@@ -88,10 +91,13 @@ pub(super) fn made(c: &mut Case, kind: &str, signers: &[&dyn Signer], at: i64) {
 }
 /// The agent comes in with these shares.
 pub(super) fn lets_in(c: &Case, shares: Value, at: i64) -> Value {
+    lets_in_by(c, shares, sg![A], at)
+}
+pub(super) fn lets_in_by(c: &Case, shares: Value, signers: &[&dyn Signer], at: i64) -> Value {
     let terms = json!({"records": [{"namespace": NS, "access": "read"}]});
     let item = json!({"request": request(&c.id(), &AGENT_K, &AGENT_A, "agent", terms.clone(), "Agent", None),
                       "terms": terms, "shares": shares});
-    let mut e = c.act("admit", "member.add", sg![A], at);
+    let mut e = c.act("admit", "member.add", signers, at);
     e.fields["members"] = json!([item]);
     c.sign(&e)
 }

@@ -311,6 +311,34 @@ export class RateLimit {
   }
 }
 
+const DAY_MS = 86_400_000;
+/** What a home took within a day of the records that the law refuses, or whose writer may not write there
+ * now (`check_record`'s `charged`): from each writer, from each member that handed them in (4 times as much)
+ * and in all (16 times). Not kept: a restart starts the day again. */
+export class DayLimits {
+  constructor(bytes, records) { this.max = { bytes, records }; this.rows = new Map(); }
+  parts(author, by) { return [[`author ${author}`, 1], [`by ${by}`, 4], ['all', 16]]; }
+  row(key, now) {
+    const row = this.rows.get(key);
+    return row && now - row.start < DAY_MS ? row : { start: now, bytes: 0, records: 0 };
+  }
+  /** Milliseconds until one more of `bytes` fits, 0 when it does now. The first of a day always does. */
+  wait(author, by, bytes, now) {
+    const over = (max, times, used) => max > 0 && used > max * times;
+    return Math.max(...this.parts(author, by).map(([key, times]) => {
+      const row = this.row(key, now);
+      const full = row.records > 0 && (over(this.max.bytes, times, row.bytes + bytes) || over(this.max.records, times, row.records + 1));
+      return full ? row.start + DAY_MS - now : 0;
+    }));
+  }
+  add(author, by, bytes, now) {
+    for (const [key] of this.parts(author, by)) {
+      const row = this.row(key, now);
+      this.rows.set(key, { start: row.start, bytes: row.bytes + bytes, records: row.records + 1 });
+    }
+  }
+}
+
 /** A promise-chain lock. */
 function chain() {
   let tail = Promise.resolve();
@@ -342,6 +370,7 @@ export class HomeSlot {
     this.logLines = 0;
     this.forward = { peers: {} };
     this.rate = new RateLimit(o.limits.requestsPerMinute);
+    this.day = new DayLimits(o.limits.refusedBytesPerDay, o.limits.refusedRecordsPerDay);
     this.said = new Map();
     this.routes = new Map();
     this.noticeSeq = 0;
@@ -1383,7 +1412,7 @@ export class HomeSlot {
       let ended = false;
       try {
         if (url.search) throw new HttpError(400, 'Record URLs take no query');
-        await this.putRecord(req, res, rest, body, digest);
+        await this.putRecord(req, res, rest, body, digest, allowed.signer);
         ended = true;
       } finally {
         // A write that ended with an error may still have stored its file (its index line could
@@ -1509,16 +1538,25 @@ export class HomeSlot {
     });
   }
 
-  /** Store a record write the module allowed. Under the lock (see lockedWrite). */
-  async putRecord(req, res, recordPath, body, digest = sha(body)) {
+  /** Store a record write the module allowed. Under the lock (see lockedWrite). `by`: who signed the call. */
+  async putRecord(req, res, recordPath, body, digest, by) {
     const { HttpError, send } = this.deps;
-    const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body) });
+    const conditional = req.headers['if-none-match'];
+    // A file whose name is taken is compared, not judged again: it stays or it conflicts.
+    if (conditional === '*' && this.slot.current.has(recordPath)) {
+      const status = await this.slot.putImmutable(recordPath, body, digest);
+      res.writeHead(status, { etag: `"${digest}"`, 'content-length': 0 });
+      res.end();
+      return;
+    }
+    const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body), by });
     if (!check.allowed) {
       // A stopped home says nothing about the record, and has no time to name: it works again once it is updated.
       if (check.code === 'unavailable') throw new HttpError(503, 'The library is unavailable', {}, { result: 'unavailable' });
       send(res, 422, { result: check.code, ...(check.why ? { why: check.why } : {}) }); return;
     }
-    const conditional = req.headers['if-none-match'];
+    const wait = check.charged ? this.day.wait(check.author, by, body.length, this.clock()) : 0;
+    if (wait) throw new HttpError(429, 'Too many records without effect today', { 'retry-after': String(Math.ceil(wait / 1000)) }, { result: 'refused:overQuota' });
     let status;
     if (conditional === '*') status = await this.slot.putImmutable(recordPath, body, digest);
     else if (conditional !== undefined) throw new HttpError(400, 'Only If-None-Match: * is supported');
@@ -1527,6 +1565,11 @@ export class HomeSlot {
       if (!expected || !/^"[0-9a-f]{64}"$/.test(expected)) throw new HttpError(428, 'Live replacement requires If-Match');
       status = await this.slot.replaceRequest(recordPath, body, expected, digest);
     } else throw new HttpError(428, 'Immutable records require If-None-Match: *');
+    if (check.charged) this.day.add(check.author, by, body.length, this.clock());
+    if (check.result) { // stored, for the clocks of later ones; the law gives it no effect
+      send(res, status, { result: check.result, ...(check.why ? { why: check.why } : {}) }, { etag: `"${digest}"` });
+      return;
+    }
     res.writeHead(status, { etag: `"${digest}"`, 'content-length': 0 });
     res.end();
   }

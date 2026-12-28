@@ -149,7 +149,7 @@ struct StatusView: View {
             row("Held / refused notes", "\(model.heldAndRefused.held) / \(model.heldAndRefused.refused)")
             if session.notices.noHome { Text("This account has no home.").foregroundStyle(.red) }
             if let second = session.notices.cameSecond {
-                Text("Changes made here that came second: \(second.changes.count). Records waiting: \(second.held + second.waiting).").foregroundStyle(.red)
+                Text("Changes made here that came second: \(second.changes.count(where: { !$0.tooLate })). Too late for the home: \(second.changes.count(where: \.tooLate)). Records waiting: \(second.held + second.waiting).").foregroundStyle(.red)
             }
             if session.duties.soleDevice { Text("This account has one control key: no other key could cancel a stolen device’s change.").font(.caption) }
         }

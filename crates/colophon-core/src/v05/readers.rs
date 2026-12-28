@@ -28,12 +28,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// with the rules `basis`, `basisFree`, `once` and `maker` or in a later language, laws that ask a
 /// rule, and links that name no home. 5 shows suggestions of several records ([`GROUPS`]). 6 reads the
 /// settlement of a fork: test builds that said 5 were made before that operation. 7 reads an address with a
-/// port ([`PORTS`]). 8 shows the listening queue of saved articles ([`QUEUES`]).
-pub const READS: u32 = 8;
+/// port ([`PORTS`]). 8 shows the listening queue of saved articles ([`QUEUES`]). 9 judges
+/// entries and records of a 1.0 library by rules that changed under entries that look the same: a new vault takes as many
+/// signers as the law asks, a keyring has up to 256 ways into the vault, and how far ahead a record's clock may be is measured
+/// from the signed records before it.
+pub const READS: u32 = 9;
 /// What the 1.0 format asks of every reader of a 1.0 library, whatever is in it (`reads` in
 /// `conformance/1.0/format.json`). Until that format is frozen it is raised with [`READS`] when a
 /// rule changes under entries that look the same. Once it is frozen it stays, while [`READS`] goes on.
-pub const V1_ASKS: u32 = 7;
+pub const V1_ASKS: u32 = 9;
 const _: () = assert!(READS >= V1_ASKS, "a build reads the format it writes");
 /// What a reader has to say to read an entry that names an https address with a port. An earlier build refuses such an
 /// address, stops at the entry, and mostly doesn't say so.
