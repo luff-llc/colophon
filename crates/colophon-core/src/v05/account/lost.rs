@@ -236,21 +236,33 @@ impl Account {
         self.persisted.note_recorded(seq);
     }
 
-    /// These files were opened without a saved state: anyone may have taken what they hold to the home before. Every
-    /// engine keeps the furthest `heads` of the home that decides beside them, so they say how far that home had it.
-    /// Where none does, nothing here says whether it was.
+    /// These files were opened without a saved state: the home that decides may have had more of them than it says now.
+    /// It had what its furthest head among `heads` covers, which every engine keeps beside the files. What another key made
+    /// came here from that home, or from a device that takes it back itself. So only this identity's own changes since
+    /// then may never have been there. (What the home gave a receipt for is never proven late.)
     pub(crate) fn begin_recorded(&mut self, heads: &[Vec<u8>]) {
         if self.persisted.recorded().is_some() {
             return;
         }
+        let me = match &self.me {
+            Identity::Controller(id) | Identity::Member(id) => id,
+        };
         let homes = self.authority_exchange_homes();
-        let said = heads.iter().filter_map(|head| {
+        let covered = heads.iter().filter_map(|head| {
             crate::v05::heads::head_by(head).filter(|by| super::decides(&homes, by) && self.signed_by(by, head))?;
-            let (covers, _) = crate::v05::history::late::claims(head)?;
-            Some(self.d.verdict.branch.iter().position(|d| *d == covers)? as u64 + 1)
+            Some(crate::v05::history::late::claims(head)?.0)
         });
-        let seq = said.max().unwrap_or(self.head().0);
-        self.persisted.note_recorded(seq);
+        let mut had: BTreeSet<String> = covered.collect();
+        let entries = self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok());
+        had.extend(entries.filter(|e| !e.env.signer_ids().contains(me)).map(|e| e.env.digest));
+        let last = self.d.verdict.branch.iter().rposition(|digest| had.contains(digest));
+        self.persisted.note_recorded(last.map_or(0, |at| at as u64 + 1));
+    }
+
+    /// Whether `home` may have had more of the history held here than up to `seq`, by what this device knows.
+    pub(crate) fn had_beyond(&self, home: &str, seq: u64) -> bool {
+        let marked = self.persisted.head_mark(home).map_or(0, |(seq, _)| seq);
+        seq < self.head().0.min(marked.max(self.persisted.recorded().unwrap_or(0)))
     }
 
     /// Whether an entry at `seq` is held that is not the one that stands.

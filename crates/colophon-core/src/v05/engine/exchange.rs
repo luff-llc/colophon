@@ -3467,11 +3467,11 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// The head file at `path` as it is now, whichever engine wrote it last, also one that came since the files were
-    /// listed. `None` where there is none.
-    fn head_beside(&self, path: &str) -> Option<crate::Result<Vec<u8>>> {
+    /// listed. `None` where there is none, and an error where it is there and can't be read now.
+    fn head_beside(&self, path: &str) -> crate::Result<Option<Vec<u8>>> {
         match self.ix.listing.contains(path) {
-            true => Some(self.source.read(path)),
-            false => self.source.read_unlisted(path).ok().map(Ok),
+            true => self.source.read(path).map(Some),
+            false => self.source.read_unlisted(path),
         }
     }
 
@@ -3480,6 +3480,11 @@ impl<S: RecordSource> Engine<S> {
     /// what the home had, though it was told to this one, and a write that was lost is made up for.
     fn keep_furthest(&mut self, home: &str, head: Vec<u8>, report: &mut Report) {
         let Some((seq, digest)) = claimed_head(&head) else { return };
+        // It had more, for all this device knows, so this is no word on how far it came: whoever opens the files next would
+        // take it for that.
+        if self.account.had_beyond(home, seq) {
+            return;
+        }
         if self.home_mut(home).kept_seq >= seq && !self.account.has_late() {
             return;
         }
@@ -3488,10 +3493,9 @@ impl<S: RecordSource> Engine<S> {
         let kept = match stored {
             Some(stored) => Some(stored),
             None => match self.head_beside(&path) {
-                Some(Ok(kept)) => Some(kept),
+                Ok(kept) => kept,
                 // It is there and can't be read now: the next pass looks again.
-                Some(Err(_)) => return,
-                None => None,
+                Err(_) => return,
             },
         };
         // What this home didn't sign says nothing, whatever it claims.
@@ -3943,9 +3947,10 @@ impl<S: RecordSource> Engine<S> {
         if crate::v05::heads::head_by(&head).as_deref() != Some(home) {
             return Ok(());
         }
-        // Another engine on these files may have heard since that the home has it.
+        // Another engine on these files may have heard since that the home has it. While that can't be read, this waits.
+        let Ok(beside) = self.head_beside(&format!("{}/{home}.json", paths::HEADS)) else { return Ok(()) };
         let mut heads = vec![head.clone()];
-        heads.extend(self.head_beside(&format!("{}/{home}.json", paths::HEADS)).and_then(crate::Result::ok));
+        heads.extend(beside);
         let late = self.account.proven_late(&heads);
         for digest in &late {
             self.take_back(digest, &mut report.changes)?;

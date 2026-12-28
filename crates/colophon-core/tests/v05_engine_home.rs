@@ -1024,6 +1024,89 @@ fn what_the_home_did_not_sign_is_no_word_of_it() {
     assert_eq!(anew.account().head(), owner.account().head());
 }
 
+/// A home that went back answers engines without a saved state, one after another, over files whose word of the home may
+/// be older than what the home had. They take back only what the word doesn't cover and their own key made. What another
+/// key made reached the files some other way than from here, and the first engine leaves the second no false word.
+#[test]
+fn a_home_that_went_back_takes_only_its_makers_changes_from_who_opens_the_files_anew() {
+    // The seqs that the word beside the files and the home that went back stop at, who opens them, and what then stands.
+    let cases = [
+        (Some(8), 6, false, 8),
+        (Some(7), 5, false, 8),
+        (Some(7), 7, false, 7),
+        (Some(5), 6, false, 6),
+        (None, 6, false, 6),
+        (Some(5), 6, true, 8),
+        (Some(5), 5, true, 8),
+        (None, 6, true, 8),
+    ];
+    for (word, back, member, stands) in cases {
+        let mut w = world();
+        let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+        let src = w.laptop_src.clone();
+        let path = format!("heads/{home}.json");
+        let mut then = std::collections::BTreeMap::new();
+        for at in 0..4 {
+            if at > 0 {
+                w.authority_grows();
+            }
+            assert_eq!(w.pass('l', Mode::Honest, NOW + 1_000 * at).0, []);
+            then.insert(w.s.sim.head_seq(), (src.get(&path).unwrap(), w.s.sim.clone()));
+        }
+        assert_eq!(then.keys().copied().collect::<Vec<_>>(), [5, 6, 7, 8]);
+        match word {
+            Some(seq) => src.put(&path, then[&seq].0.clone()),
+            None => src.remove(&path),
+        }
+        let case = format!("{word:?} {back} {member}");
+        for at in [NOW + 600_000, NOW + 610_000] {
+            let mut anew = match member {
+                true => member_engine(&w.s.f, &w.host, &src, &w.laptop_id, at),
+                false => controller_engine(&w.s.f, &w.host, &src, &d, at),
+            };
+            for at in [at, at + 1_000] {
+                let mut stale = Wrapped { inner: &mut w.s.sim, mode: Mode::Stale(Box::new(then[&back].1.clone())), seen: vec![] };
+                sync_pass(&mut anew, &src, &home, &mut stale, &w.host, at);
+                assert_eq!((anew.account().head().0, anew.late_changes().is_empty()), (stands, stands == 8), "{case}");
+            }
+        }
+        let mut anew = controller_engine(&w.s.f, &w.host, &src, &d, NOW + 620_000);
+        assert_eq!(sync_pass(&mut anew, &src, &home, &mut w.s.sim, &w.host, NOW + 620_000), [], "{case}");
+        assert_eq!((anew.account().head().0, anew.late_changes()), (8, vec![]), "{case}: the home itself");
+    }
+}
+
+/// While the home's word beside the files can't be read, nothing is taken back and nothing is written over it.
+#[test]
+fn a_word_of_the_home_that_cannot_be_read_now_is_waited_for() {
+    for listed in [true, false] {
+        let mut w = world();
+        let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+        let src = device_source(&w.s);
+        let path = format!("heads/{home}.json");
+        let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+        let (before, word) = (owner.account().head(), src.get(&path).unwrap());
+        let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+        engine_finish(&mut owner, &w.host, &src, action);
+        let made = owner.account().head();
+        src.readable(&path, false);
+        let now = NOW + 600_000;
+        if listed {
+            sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, now);
+        } else {
+            // It comes after this engine listed the files.
+            src.remove(&path);
+            let mut meanwhile = Meanwhile { inner: &mut w.s.sim, src: &src, file: (&path, &word), again: false };
+            sync_pass(&mut owner, &src, &home, &mut meanwhile, &w.host, now);
+        }
+        assert_eq!((owner.account().head(), src.get(&path)), (made, Some(word)), "{listed}");
+        src.readable(&path, true);
+        sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, now + 1_000);
+        assert_eq!((owner.account().head(), owner.late_changes().len()), (before, 1), "{listed}");
+    }
+}
+
 /// The receipt that a home gave for a change stays with the files, and says that it had the change: a copy of that home
 /// from before takes nothing back from whoever opens them.
 #[test]
