@@ -406,6 +406,29 @@ import Testing
         await world.lock()
     }
 
+    /// The note holds IDs and nothing else, and what is no ID counts for nothing.
+    @Test func theNoteOfOwnKeysHoldsOnlyIDs() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let note = OwnKeys(in: folder), file = folder.appendingPathComponent("own-keys")
+        let (first, second) = (String(repeating: "a", count: 64), String(repeating: "b", count: 64))
+        #expect(try note.earlier().isEmpty)
+        try note.note(first)
+        try note.note(first)
+        #expect(try note.earlier().isEmpty)
+        #expect(try String(contentsOf: file, encoding: .utf8) == first)
+        try note.note(second)
+        #expect(try note.earlier() == [first])
+        #expect(try String(contentsOf: file, encoding: .utf8) == first + "\n" + second)
+        try note.note(first)
+        #expect(try note.earlier() == [second], "a key that came back is the one it has now")
+        try Data("{\"member\": 1}\n\(first.uppercased())\n\(second)\n".utf8).write(to: file)
+        #expect(try note.earlier().isEmpty)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        #expect(throws: StorageError.self, "what can't be read is never taken for none") { try note.earlier() }
+    }
+
     /// What the core says of each change reaches the app whole: what it would go over, what is still open, and why one was
     /// left. A reason of just now is told where the list gives none.
     @Test func whatWasNeverSentIsToldWhole() throws {
