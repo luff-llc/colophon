@@ -58,6 +58,9 @@ public enum JoinError: Error, Equatable, Sendable {
     /// (`refused:revoked`) or expired (`refused:expired`), a grant of another request (`refused:conflict`), a history that
     /// does not reach the invite's head or a head that stayed behind (`unavailable`), or a page that is not one.
     case rejected(code: String, detail: String)
+    /// The passkey let this device in, and the library's own rules make that wait: until `until`, when known. The same
+    /// sign-in after that finishes it.
+    case waits(until: Date?)
     /// The request stored at `requests/<member ID>.json` names another account (an earlier join on this medium).
     case otherRequest(path: String)
 }
@@ -446,8 +449,13 @@ public struct ColophonJoin: Sendable {
         let parent = sole == nil ? nil : try? await session.acceptedAuthorityHead()
         // A home that took another change first refuses the grant, and then nothing of it is kept here.
         var refused: (any Error)?
-        do { try await session.approveOwnRequest(expected: request) }
-        catch let error as SessionError {
+        do {
+            if try await session.worker.lawDelay() > 0 {
+                try await letInAfterTheWait(session, member: member, owner: owner, request: request)
+            } else {
+                try await session.approveOwnRequest(expected: request)
+            }
+        } catch let error as SessionError {
             guard case .changeRefused = error, parent != nil else { throw error }
             refused = error
         }
@@ -473,6 +481,26 @@ public struct ColophonJoin: Sendable {
         }
         throw refused ?? JoinError.rejected(code: "unavailable",
                                             detail: "this device could not confirm its membership with the home")
+    }
+
+    /// Where the library's changes wait, letting this device in waits too: the passkey signs that once, and the first
+    /// sign-in after the wait puts it in force. Until then `JoinError.waits`. Anyone with a key of the library may stop it
+    /// meanwhile.
+    @MainActor private func letInAfterTheWait(_ session: ColophonSession, member: String, owner: String, request: Data) async throws {
+        // Only one that does nothing else: it takes nothing from anyone, so what this device doesn't hold can't stop it.
+        var waiting = try await session.worker.waitingAdmission(of: member, by: owner)
+        if waiting == nil { try await session.approveOwnRequest(expected: request) }
+        if waiting?.recorded != true {
+            await session.syncNow()
+            waiting = try await session.worker.waitingAdmission(of: member, by: owner)
+        }
+        guard let waiting else {
+            throw JoinError.rejected(code: "unavailable", detail: "the home does not hold this device's admission yet")
+        }
+        guard waiting.recorded, waiting.dueMs <= nowMs else {
+            throw JoinError.waits(until: waiting.recorded || waiting.dueMs > nowMs ? DeviceLibraryFlow.date(waiting.dueMs) : nil)
+        }
+        try await session.enactChange(waiting.id, asSigned: true)
     }
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.

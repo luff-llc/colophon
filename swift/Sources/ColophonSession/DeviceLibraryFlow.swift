@@ -3073,7 +3073,10 @@ import os
                 return
             }
         }
-        let shown = step.notice.map { LibraryNotice(kind: Self.noticeKind(for: $0)) }
+        let shown = step.notice.map { reason in
+            let kind = Self.noticeKind(for: reason)
+            return LibraryNotice(kind: kind == .passkeyLibraryNotReached ? quietPasskeyWaits ?? kind : kind)
+        }
         switch step.state {
         case .starting:
             // Never over the journey's screens: the machine knows nothing of them.
@@ -3295,6 +3298,7 @@ import os
     /// The system passkey sheet, once and quietly. It never stops the app opening: whatever happens, the machine makes
     /// the app's own library next and says why the passkey didn't open one.
     private func quietPasskey() async -> DeviceMachine.PasskeyOutcome {
+        quietPasskeyWaits = nil
         guard launchQuietPasskey else { return .noPasskey }
         do {
             guard try await openWithPasskey(immediatelyAvailable: true) else { return .noPasskey }
@@ -3309,9 +3313,17 @@ import os
         } catch {
             Self.log.notice("quiet passkey did not finish: \(Self.kind(of: error), privacy: .public)")
             if case .passkeyCancelled = DeviceMachine.fault(for: error) { return .cancelled }
+            let kind = Self.notice(for: error)
+            switch kind {
+            case .waitsToBeLetIn, .opensWithAnotherDevice: quietPasskeyWaits = kind
+            default: break
+            }
             return .notReached
         }
     }
+
+    /// Why the launch's passkey didn't open its library yet, where the library was reached and it only takes time.
+    @ObservationIgnored private var quietPasskeyWaits: LibraryNotice.Kind?
 
     /// An open the passkey already did, in the machine's words.
     private func openedFacts(_ session: ColophonSession) -> DeviceMachine.Opened {
@@ -3751,6 +3763,10 @@ import os
             return .passkeyCancelled
         case is PasskeyNotMade:
             return .passkeyNotMade
+        case JoinError.waits(let until):
+            return .waitsToBeLetIn(until: until)
+        case is KeysNotHandedOn:
+            return .opensWithAnotherDevice
         case KeyProviderError.credentialMissing, KeyProviderError.unsupportedHere:
             return .passkeyNotHere
         case PasskeySignInRefusal.notALibraryPasskey:
@@ -3919,6 +3935,8 @@ import os
 
     /// This device's key was let in to `library` before it left, and was removed there since.
     private struct KeyRemoved: Error { let library: String, member: String }
+    /// The library let this device in after a wait, and no device with a key of its own handed it the library's keys yet.
+    private struct KeysNotHandedOn: Error {}
 
     /// The passkey the person chose was not one that opens this library.
     private enum PasskeySignInRefusal: Error {
@@ -4218,7 +4236,11 @@ import os
             let deviceOwns = admissionSession.libraryKeys.contains {
                 $0.id == deviceOwner && $0.roles.contains(.control) && $0.hasSlot && !$0.suspended && !$0.provisional
             }
+            // Nothing here has stepped aside yet, so the app stays as it was until the library can open.
+            var owed = false
+            if !admissionSession.hasUsableContent { owed = try await admissionSession.worker.isOwedKeys() }
             await admissionSession.lock()
+            if owed { throw KeysNotHandedOn() }
             admitted = (history, descriptor, owner, member, accepted, deviceOwns)
         }
         guard let (_, descriptor, owner, member, accepted, deviceOwns) = admitted else { throw SessionError.notReady }
@@ -4675,6 +4697,7 @@ import os
         case JoinError.refused(let status, let code): return "JoinError.refused \(status) \(code ?? "-")"
         case JoinError.rejected(let code, _): return "JoinError.rejected \(code)"
         case JoinError.otherRequest: return "JoinError.otherRequest"
+        case JoinError.waits: return "JoinError.waits"
         case let error as SessionError:
             if case .invalidCommand = error { return "SessionError.invalidCommand" }
             if case .leavesBehind = error { return "SessionError.leavesBehind" }
@@ -4724,6 +4747,7 @@ import os
         case StorageError.downloading: .iCloudStopped
         case is EarlierHomeUnreachable: .earlierHomeUnreachable
         case is HistoryUnclear: .historyUnclear
+        case JoinError.waits: nil
         case CombineFailure.homeRequired, is HomeTransportError, is JoinError: .homeUnreachable
         default: nil
         }

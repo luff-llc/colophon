@@ -527,6 +527,11 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
         self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.addsLimited = addsLimited; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
         self.homeEndpoints = homeEndpoints
     }
+    /// It lets `member` in and does nothing beside it.
+    func letsInOnly(_ member: String) -> Bool {
+        admits.map(\.id) == [member] && !recovery && !endsWriting && !homes && addsKeys.isEmpty
+            && [removes, widens, addsOwners, addsLimited, dropsKeys, homeEndpoints].allSatisfy(\.isEmpty)
+    }
     /// `lawWaitingJson`'s rows.
     static func list(_ json: String) throws -> [WaitingChange] {
         let decoder = JSONDecoder()
