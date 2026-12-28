@@ -147,6 +147,8 @@ struct Gathered {
     left: Vec<Found>,
     /// The IDs of what was written again, and of the records of a suggestion, with the new ones.
     renamed: BTreeMap<String, String>,
+    /// The paths of those written again.
+    written: BTreeSet<String>,
     unreadable: BTreeMap<String, u64>,
 }
 
@@ -219,9 +221,33 @@ impl Account {
         Ok(UnsentChanges { changes, unreadable: gathered.unreadable, unsettled: gathered.unsettled })
     }
 
-    /// The IDs of those that were written again.
+    /// The paths of those that `of.again` says were written again, where the new record says the same. The host's note
+    /// alone is not enough to let a record go.
     pub(crate) fn written_again(&self, of: Unsent<'_>, at_a_home: &dyn Fn(&str) -> bool) -> Result<BTreeSet<String>> {
-        Ok(if of.again.is_empty() { BTreeSet::new() } else { self.gather_unsent(of, at_a_home)?.renamed.into_keys().collect() })
+        Ok(if of.again.is_empty() { BTreeSet::new() } else { self.gather_unsent(of, at_a_home)?.written })
+    }
+
+    /// Whether the record `new` of `ns` says what `old` said, but for what it was based on and the IDs that are new.
+    fn says_the_same(&self, old: &Found, new: &str, renamed: &BTreeMap<String, String>) -> bool {
+        let ns = &old.header.namespace;
+        let v1 = self.d.auth.state().is_v1();
+        let of_ns = self.d.judgement.records.iter().zip(&self.records).filter(|(j, _)| j.namespace.as_ref() == Some(ns));
+        of_ns.filter(|(j, _)| j.id.as_deref() == Some(new)).any(|(_, record)| {
+            let Ok((header, _)) = OperationHeader::parse(&record.bytes) else { return false };
+            let said = self.d.keys.get(&header.account, ns, header.epoch).and_then(|key| key.open(&header, v1).ok());
+            let Some(mut said) = said.filter(|_| header.level == old.header.level) else { return false };
+            let (mut now, mut before) = (said["payload"].take(), old.payload.clone());
+            super::lost::rename(&mut before, renamed);
+            super::lost::rename(&mut now, renamed);
+            for payload in [&mut now, &mut before] {
+                self.each_record(ns, &old.kind, payload, &mut |kind, fields| {
+                    if let Some(basis) = self.d.auth.kinds(ns).and_then(|kinds| kinds.get(kind)).and_then(|kind| kind.basis()) {
+                        fields.remove(basis);
+                    }
+                });
+            }
+            said["kind"] == old.kind.as_str() && now == before
+        })
     }
 
     /// Write again the oldest of `picked` that is left and still fits. Only when the person asks: `picked` has the ID
@@ -260,7 +286,7 @@ impl Account {
             self.on_what_stands(ns, &found.kind, &mut payload, &self.d.trial(ns)?);
             match self.prepare_record(ns, &found.kind, payload, found.header.level, None, seed) {
                 Ok(Ok(mut action)) => {
-                    action.writes_again(id)?;
+                    action.writes_again(id, found.header.path())?;
                     out.next = Some(action);
                     return Ok(out);
                 }
@@ -372,11 +398,13 @@ impl Account {
             unsettled: BTreeMap::new(),
             left: Vec::new(),
             renamed: BTreeMap::new(),
+            written: BTreeSet::new(),
             unreadable: BTreeMap::new(),
         };
+        let mut again = Vec::new();
         for (header, open) in found.into_values() {
             let ns = &header.namespace;
-            let written = of.again.get(&header.id).filter(|new| own.get(*new) == Some(ns));
+            let written = of.again.get(&header.id).filter(|new| **new != header.id && own.get(*new) == Some(ns));
             if open && written.is_none() {
                 *out.unsettled.entry(ns.clone()).or_default() += 1;
                 continue;
@@ -394,6 +422,7 @@ impl Account {
                 let operation = one.operation();
                 let olds = super::lost::ids(&one.header.id, &operation);
                 out.renamed.extend(olds.into_iter().zip(super::lost::ids(new, &operation)));
+                again.push((one, new));
                 continue;
             }
             // The library has the file already.
@@ -410,6 +439,11 @@ impl Account {
             while let Some(next) = steps.get(new).filter(|_| left > 0) {
                 new.clone_from(next);
                 left -= 1;
+            }
+        }
+        for (one, new) in again {
+            if self.says_the_same(&one, new, &out.renamed) {
+                out.written.insert(one.header.path());
             }
         }
         Ok(out)

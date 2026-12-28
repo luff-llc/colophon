@@ -707,7 +707,26 @@ record! {
         pub vault_retiring: bool,
         pub no_home: bool,
         pub came_second: Option<CameSecond>,
+        /// Sections where something this device wrote waits for older changes.
+        pub held_back: Vec<HeldBack>,
     }
+}
+record! {
+    /// Changes this device made on top of records that no home has and that go nowhere unasked: the writer was removed,
+    /// and the removal didn't keep them. They have no effect, here or elsewhere, until those are there or the others have
+    /// written enough.
+    pub struct HeldBack {
+        pub namespace: String,
+        /// How many changes of this device wait.
+        pub changes: u64,
+        /// What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick
+        /// it. For another's only an owner's device that has it can help.
+        pub waits_for: Vec<HeldBackBy>,
+    }
+}
+record! {
+    /// A change others wait for: who wrote it, and its operation ID.
+    pub struct HeldBackBy { pub author: String, pub operation: String }
 }
 record! {
     /// A write refused for access reasons: `reason` is one of notGranted, revoked, expired,

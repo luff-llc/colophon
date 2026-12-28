@@ -19531,6 +19531,102 @@ public object FfiConverterTypeHeader: FfiConverterRustBuffer<Header> {
 
 
 /**
+ * Changes this device made on top of records that no home has and that go nowhere unasked: the writer was removed,
+ * and the removal didn't keep them. They have no effect, here or elsewhere, until those are there or the others have
+ * written enough.
+ */
+data class HeldBack (
+    val `namespace`: kotlin.String
+    , 
+    /**
+     * How many changes of this device wait.
+     */
+    val `changes`: kotlin.ULong
+    , 
+    /**
+     * What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick
+     * it. For another's only an owner's device that has it can help.
+     */
+    val `waitsFor`: List<HeldBackBy>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHeldBack: FfiConverterRustBuffer<HeldBack> {
+    override fun read(buf: ByteBuffer): HeldBack {
+        return HeldBack(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeHeldBackBy.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: HeldBack) = (
+            FfiConverterString.allocationSize(value.`namespace`) +
+            FfiConverterULong.allocationSize(value.`changes`) +
+            FfiConverterSequenceTypeHeldBackBy.allocationSize(value.`waitsFor`)
+    )
+
+    override fun write(value: HeldBack, buf: ByteBuffer) {
+            FfiConverterString.write(value.`namespace`, buf)
+            FfiConverterULong.write(value.`changes`, buf)
+            FfiConverterSequenceTypeHeldBackBy.write(value.`waitsFor`, buf)
+    }
+}
+
+
+
+/**
+ * A change others wait for: who wrote it, and its operation ID.
+ */
+data class HeldBackBy (
+    val `author`: kotlin.String
+    , 
+    val `operation`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHeldBackBy: FfiConverterRustBuffer<HeldBackBy> {
+    override fun read(buf: ByteBuffer): HeldBackBy {
+        return HeldBackBy(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: HeldBackBy) = (
+            FfiConverterString.allocationSize(value.`author`) +
+            FfiConverterString.allocationSize(value.`operation`)
+    )
+
+    override fun write(value: HeldBackBy, buf: ByteBuffer) {
+            FfiConverterString.write(value.`author`, buf)
+            FfiConverterString.write(value.`operation`, buf)
+    }
+}
+
+
+
+/**
  * Advance by entries only. Include both arrays in the bounded history for verification.
  */
 data class HistoryPage (
@@ -20489,6 +20585,11 @@ data class Notices (
     val `noHome`: kotlin.Boolean
     , 
     val `cameSecond`: CameSecond?
+    , 
+    /**
+     * Sections where something this device wrote waits for older changes.
+     */
+    val `heldBack`: List<HeldBack>
     
 ){
     
@@ -20512,6 +20613,7 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalTypeCameSecond.read(buf),
+            FfiConverterSequenceTypeHeldBack.read(buf),
         )
     }
 
@@ -20522,7 +20624,8 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterSequenceString.allocationSize(value.`controllersWithoutSlot`) +
             FfiConverterBoolean.allocationSize(value.`vaultRetiring`) +
             FfiConverterBoolean.allocationSize(value.`noHome`) +
-            FfiConverterOptionalTypeCameSecond.allocationSize(value.`cameSecond`)
+            FfiConverterOptionalTypeCameSecond.allocationSize(value.`cameSecond`) +
+            FfiConverterSequenceTypeHeldBack.allocationSize(value.`heldBack`)
     )
 
     override fun write(value: Notices, buf: ByteBuffer) {
@@ -20533,6 +20636,7 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterBoolean.write(value.`vaultRetiring`, buf)
             FfiConverterBoolean.write(value.`noHome`, buf)
             FfiConverterOptionalTypeCameSecond.write(value.`cameSecond`, buf)
+            FfiConverterSequenceTypeHeldBack.write(value.`heldBack`, buf)
     }
 }
 
@@ -28046,6 +28150,62 @@ public object FfiConverterSequenceTypeHeader: FfiConverterRustBuffer<List<Header
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeHeader.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeHeldBack: FfiConverterRustBuffer<List<HeldBack>> {
+    override fun read(buf: ByteBuffer): List<HeldBack> {
+        val len = buf.getInt()
+        return List<HeldBack>(len) {
+            FfiConverterTypeHeldBack.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<HeldBack>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeHeldBack.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<HeldBack>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeHeldBack.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeHeldBackBy: FfiConverterRustBuffer<List<HeldBackBy>> {
+    override fun read(buf: ByteBuffer): List<HeldBackBy> {
+        val len = buf.getInt()
+        return List<HeldBackBy>(len) {
+            FfiConverterTypeHeldBackBy.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<HeldBackBy>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeHeldBackBy.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<HeldBackBy>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeHeldBackBy.write(it, buf)
         }
     }
 }

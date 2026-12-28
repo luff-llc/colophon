@@ -12084,6 +12084,140 @@ public func FfiConverterTypeHeader_lower(_ value: Header) -> RustBuffer {
 
 
 /**
+ * Changes this device made on top of records that no home has and that go nowhere unasked: the writer was removed,
+ * and the removal didn't keep them. They have no effect, here or elsewhere, until those are there or the others have
+ * written enough.
+ */
+public struct HeldBack: Equatable, Hashable {
+    public let namespace: String
+    /**
+     * How many changes of this device wait.
+     */
+    public let changes: UInt64
+    /**
+     * What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick
+     * it. For another's only an owner's device that has it can help.
+     */
+    public let waitsFor: [HeldBackBy]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(namespace: String, 
+        /**
+         * How many changes of this device wait.
+         */changes: UInt64, 
+        /**
+         * What they wait for. One of an earlier key of this device is among its unsent changes, where the person can pick
+         * it. For another's only an owner's device that has it can help.
+         */waitsFor: [HeldBackBy]) {
+        self.namespace = namespace
+        self.changes = changes
+        self.waitsFor = waitsFor
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HeldBack: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHeldBack: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HeldBack {
+        return
+            try HeldBack(
+                namespace: FfiConverterString.read(from: &buf), 
+                changes: FfiConverterUInt64.read(from: &buf), 
+                waitsFor: FfiConverterSequenceTypeHeldBackBy.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HeldBack, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.namespace, into: &buf)
+        FfiConverterUInt64.write(value.changes, into: &buf)
+        FfiConverterSequenceTypeHeldBackBy.write(value.waitsFor, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHeldBack_lift(_ buf: RustBuffer) throws -> HeldBack {
+    return try FfiConverterTypeHeldBack.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHeldBack_lower(_ value: HeldBack) -> RustBuffer {
+    return FfiConverterTypeHeldBack.lower(value)
+}
+
+
+/**
+ * A change others wait for: who wrote it, and its operation ID.
+ */
+public struct HeldBackBy: Equatable, Hashable {
+    public let author: String
+    public let operation: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(author: String, operation: String) {
+        self.author = author
+        self.operation = operation
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HeldBackBy: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHeldBackBy: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HeldBackBy {
+        return
+            try HeldBackBy(
+                author: FfiConverterString.read(from: &buf), 
+                operation: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HeldBackBy, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.author, into: &buf)
+        FfiConverterString.write(value.operation, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHeldBackBy_lift(_ buf: RustBuffer) throws -> HeldBackBy {
+    return try FfiConverterTypeHeldBackBy.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHeldBackBy_lower(_ value: HeldBackBy) -> RustBuffer {
+    return FfiConverterTypeHeldBackBy.lower(value)
+}
+
+
+/**
  * Advance by entries only. Include both arrays in the bounded history for verification.
  */
 public struct HistoryPage: Equatable, Hashable {
@@ -13292,10 +13426,17 @@ public struct Notices: Equatable, Hashable {
     public let vaultRetiring: Bool
     public let noHome: Bool
     public let cameSecond: CameSecond?
+    /**
+     * Sections where something this device wrote waits for older changes.
+     */
+    public let heldBack: [HeldBack]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(pending: [Pending], activations: [SeenActivation], owed: [Owed], controllersWithoutSlot: [String], vaultRetiring: Bool, noHome: Bool, cameSecond: CameSecond?) {
+    public init(pending: [Pending], activations: [SeenActivation], owed: [Owed], controllersWithoutSlot: [String], vaultRetiring: Bool, noHome: Bool, cameSecond: CameSecond?, 
+        /**
+         * Sections where something this device wrote waits for older changes.
+         */heldBack: [HeldBack]) {
         self.pending = pending
         self.activations = activations
         self.owed = owed
@@ -13303,6 +13444,7 @@ public struct Notices: Equatable, Hashable {
         self.vaultRetiring = vaultRetiring
         self.noHome = noHome
         self.cameSecond = cameSecond
+        self.heldBack = heldBack
     }
 
     
@@ -13327,7 +13469,8 @@ public struct FfiConverterTypeNotices: FfiConverterRustBuffer {
                 controllersWithoutSlot: FfiConverterSequenceString.read(from: &buf), 
                 vaultRetiring: FfiConverterBool.read(from: &buf), 
                 noHome: FfiConverterBool.read(from: &buf), 
-                cameSecond: FfiConverterOptionTypeCameSecond.read(from: &buf)
+                cameSecond: FfiConverterOptionTypeCameSecond.read(from: &buf), 
+                heldBack: FfiConverterSequenceTypeHeldBack.read(from: &buf)
         )
     }
 
@@ -13339,6 +13482,7 @@ public struct FfiConverterTypeNotices: FfiConverterRustBuffer {
         FfiConverterBool.write(value.vaultRetiring, into: &buf)
         FfiConverterBool.write(value.noHome, into: &buf)
         FfiConverterOptionTypeCameSecond.write(value.cameSecond, into: &buf)
+        FfiConverterSequenceTypeHeldBack.write(value.heldBack, into: &buf)
     }
 }
 
@@ -23670,6 +23814,56 @@ fileprivate struct FfiConverterSequenceTypeHeader: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeHeader.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHeldBack: FfiConverterRustBuffer {
+    typealias SwiftType = [HeldBack]
+
+    public static func write(_ value: [HeldBack], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHeldBack.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HeldBack] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HeldBack]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHeldBack.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHeldBackBy: FfiConverterRustBuffer {
+    typealias SwiftType = [HeldBackBy]
+
+    public static func write(_ value: [HeldBackBy], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHeldBackBy.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HeldBackBy] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HeldBackBy]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHeldBackBy.read(from: &buf))
         }
         return seq
     }

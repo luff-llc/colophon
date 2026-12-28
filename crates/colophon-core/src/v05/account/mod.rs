@@ -180,7 +180,7 @@ pub use create::{
 };
 pub use read::{Standing, UPKEEP_TURN_MS};
 pub use read::{
-    ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
+    ControllerInfo, HeldBack, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
     ProposalInfo, RemovalFollowUp, SeenActivation, WaitingLaw,
 };
 pub use tool_call::{
