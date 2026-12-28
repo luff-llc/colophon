@@ -11,11 +11,13 @@
 //! In a library with a home, "nobody else has them" is what the homes list. Until a device has read that list, and for a
 //! record that reached it by a shared folder and no home yet, it counts less than others do. That ends with the listing. In a
 //! library without a home nothing would end it, so there everything counts, and what a device writes in that time can be
-//! measured from such a record. It goes to the next home alone, and has its effect for the others once the clocks there
-//! have caught up or the person picked the old change.
+//! measured from such a record. It goes to the next home alone and waits there: it has its effect, here too, once the person
+//! picked the old change or the clocks there have caught up. What the device writes from then on doesn't wait with it
+//! (`Notices::held_back` tells the person).
 use super::{Account, Changes};
 use crate::v05::live::{AtHome, ClockKey, DurableIndex};
-use crate::v05::records::{Judged, Reach};
+use crate::v05::records::{Judged, Outcome, Reach};
+use crate::v05::Reason;
 use crate::v05::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -69,15 +71,24 @@ impl Account {
         out
     }
 
-    /// The paths of the records whose clocks don't count here now. One that something this device wrote before is measured
-    /// from still counts, or that would show no effect here either.
-    pub(crate) fn uncounted_now(&self, at_a_home: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
+    /// The paths of the records whose clocks don't count here now: all of `left_behind_by_others`. What this device wrote
+    /// on top of one has no effect here either, as it has none for the others, and what it writes next doesn't wait with it.
+    pub(crate) fn uncounted_now(&self, may_go: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
         if !self.d.auth.state().is_v1() {
             return BTreeSet::new();
         }
-        let left = self.left_behind_by_others(at_a_home);
-        let keeps = self.rests_on(&left);
-        left.into_values().flat_map(BTreeMap::into_values).filter(|path| !keeps.contains(path)).collect()
+        self.left_behind_by_others(may_go).into_values().flat_map(BTreeMap::into_values).collect()
+    }
+
+    /// How many records of this device in `ns` lie too far above the rest to have effect.
+    pub(crate) fn too_far_ahead(&self, ns: &str) -> u64 {
+        let me = self.me.id();
+        let far = |j: &&Arc<Judged>| {
+            j.author.as_deref() == Some(me)
+                && j.namespace.as_deref() == Some(ns)
+                && j.outcome == Outcome::Refused(Reason::ClockJump.as_str())
+        };
+        self.d.judgement.records.iter().filter(far).count() as u64
     }
 
     /// Judge without the clocks of the records at these paths. What that changed, unless they are the same as before.

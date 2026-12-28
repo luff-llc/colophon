@@ -1598,7 +1598,7 @@ impl<S: RecordSource> Engine<S> {
     pub fn account(&self) -> &Account {
         &self.account
     }
-    /// [`Account::notices`], with only the held records no home is known to have.
+    /// [`Account::notices`], with only the held records no home is known to have, and with what waits for older changes.
     pub fn notices(&self, shown_seq: u64, shown_transitions: &BTreeSet<String>, local_keys: &[String]) -> crate::v05::account::Notices {
         let mut out = self.account.notices(shown_seq, shown_transitions, local_keys);
         if let Some(second) = &mut out.came_second {
@@ -1608,6 +1608,7 @@ impl<S: RecordSource> Engine<S> {
             };
             second.held = self.account.held_paths().into_iter().filter(here).count() as u64;
         }
+        out.held_back = self.held_back();
         out
     }
 
@@ -2000,11 +2001,9 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut retained = std::mem::take(&mut action.retained);
         action.read_by_all = self.why_unread(&action).map_or(Ok(()), Err);
-        let again = action.info().again.clone();
+        let picked = action.picked.take();
         let mut f = self.account.finish(action, signatures)?;
-        if let Some((old, _)) = again.as_deref() {
-            self.note_picked(old);
-        }
+        self.note_picked(picked);
         if f.unrecorded {
             // The live heads it keeps are held already, and become durable whatever the home says.
             retained.extend(f.records.drain(..).map(|r| (r.path, r.bytes)));

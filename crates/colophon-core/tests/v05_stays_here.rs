@@ -5,14 +5,17 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use colophon_core::v05::account::{Identity, Unsent, UnsentChanges};
+use colophon_core::v05::account::{HeldBack, Identity, Unsent, UnsentChanges};
 use colophon_core::v05::encoding::canonical;
+use colophon_core::v05::engine::exchange::only::SendState;
 use colophon_core::v05::engine::{Engine, EngineOptions, Written};
 use colophon_core::v05::write::format_date;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use support::*;
 
+/// How many changes the old key left: so far would the others have to write before what rests on the last has effect.
+const OLD: usize = 12;
 const NOW: i64 = T0 + 3 * HOUR;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,9 +123,10 @@ fn try_route(route: Route) {
     let src = MemSource::new();
     src.store_account(&f.account);
     let mut before = Device::open(&f, &src, &old, NOW);
-    let kept = ["first", "second"].map(|name| before.write(&mut f, name));
+    let kept: Vec<String> = (0..OLD).map(|n| before.write(&mut f, &format!("old {n}"))).collect();
+    let last = kept.last().unwrap();
     drop(before);
-    let plant = far(&f, &other, clock(&kept[1]) + 1_024);
+    let plant = far(&f, &other, clock(last) + 1_024);
     let mut mine = Vec::new();
     if matches!(route, Route::Folder | Route::FirstHome | Route::BothKeys) {
         src.put(&plant.0, plant.1.clone());
@@ -168,28 +172,58 @@ fn try_route(route: Route) {
         assert_eq!(from(&sim, &new).len(), mine.len(), "{route:?}: what it wrote since is there");
         device.again(&f, NOW + at);
     }
+    // What it writes from here on waits for nothing.
+    let after: Vec<String> = ["after", "after that"].map(|name| device.write(&mut f, name)).to_vec();
+    // Sent by name, too.
+    let ids: Vec<String> = after.iter().map(|path| id(path)).collect();
+    device.e.exchange_only(&home, &ids).unwrap();
+    device.sync(&f, &home, &mut sim, NOW + 4_500);
+    for sent in device.e.exchange_only_sent(&home) {
+        assert_eq!((sent.state, sent.code), (SendState::Sent, None), "{route:?}");
+    }
+    device.e.exchange_everything(&home).unwrap();
+    device.sync(&f, &home, &mut sim, NOW + 4_500);
+    assert_eq!(from(&sim, &old), [""; 0], "{route:?}");
 
     let own = MemSource::new();
     own.store_account(&f.account);
     let mut reader = Device::open(&f, &own, &reader, NOW + 5_000);
     reader.sync(&f, &home, &mut sim, NOW + 5_000);
-    // What it wrote on top of the old key's records has no effect for anyone else yet, and it knows which ones they wait for.
+    for path in &after {
+        for e in [&reader.e, &device.e] {
+            assert_eq!(e.record_verdict(path).unwrap(), "admitted", "{route:?}: {path}");
+        }
+    }
+    // What it wrote on top of the old key's records has no effect for anyone yet, itself included, and it knows and says
+    // which ones they wait for.
     let waits = matches!(route, Route::FirstHome | Route::NextHome | Route::BothKeys);
-    let verdicts = |reader: &Device| mine.iter().map(|path| reader.e.record_verdict(path).unwrap()).collect::<Vec<_>>();
-    assert_eq!(verdicts(&reader).iter().any(|v| v == "refused:clockJump"), waits, "{route:?}: {:?}", verdicts(&reader));
+    let verdicts = |d: &Device| mine.iter().map(|path| d.e.record_verdict(path).unwrap()).collect::<Vec<_>>();
+    let far = verdicts(&reader).iter().filter(|v| *v == "refused:clockJump").count() as u64;
+    assert_eq!((far > 0, verdicts(&reader)), (waits, verdicts(&device)), "{route:?}");
+    let told = |d: &Device| d.e.notices(0, &BTreeSet::new(), &[]).held_back;
+    let held = HeldBack { namespace: "notes".into(), changes: far, waits_for: vec![(old.clone(), id(last))] };
+    assert_eq!(told(&device), if waits { vec![held] } else { vec![] }, "{route:?}");
+    assert_eq!(told(&reader), []);
     let nothing = BTreeMap::new();
     let found = device.unsent(&old, &nothing);
     let holds: Vec<_> = found.changes.iter().map(|c| (c.id.clone(), c.holds_back)).collect();
-    assert_eq!(holds, [(id(&kept[0]), false), (id(&kept[1]), waits)], "{route:?}");
+    let expected: Vec<_> = kept.iter().map(|path| (id(path), waits && path == last)).collect();
+    assert_eq!(holds, expected, "{route:?}");
+    // A note of the app's lets nothing go unless the new record says what the old one said.
+    for wrong in [id(&after[0]), id(&mine[0]), id(last)] {
+        device.unsent(&old, &BTreeMap::from([(id(last), wrong)]));
+        device.sync(&f, &home, &mut sim, NOW + 5_500);
+        assert_eq!(from(&sim, &old), [""; 0], "{route:?}");
+    }
 
     // The person picks that one. Its record goes along only where something waits for it, and the other never does.
-    let picked = BTreeMap::from([(id(&kept[1]), None)]);
+    let picked = BTreeMap::from([(id(last), None)]);
     let earlier = [old.clone()];
     let of = Unsent { earlier: &earlier, apart: &[], again: &nothing };
     let step = device.e.begin_unsent(of, &picked, f.host.fresh()).unwrap();
     assert!(step.refused.is_empty(), "{route:?}: {:?}", step.refused);
     let written = engine_finish(&mut device.e, &f.host, &src, step.next.unwrap());
-    let again = BTreeMap::from([(id(&kept[1]), id(&path_of(&written)))]);
+    let again = BTreeMap::from([(id(last), id(&path_of(&written)))]);
     if route == Route::FirstHome {
         // It stopped before it saved: the note of what was written again says it.
         device = Device::open(&f, &src, &new, NOW + 6_000);
@@ -198,12 +232,52 @@ fn try_route(route: Route) {
         device.again(&f, NOW + 6_000);
     }
     device.sync(&f, &home, &mut sim, NOW + 6_000);
-    assert_eq!(from(&sim, &old), if waits { vec![kept[1].clone()] } else { vec![] }, "{route:?}");
+    assert_eq!(from(&sim, &old), if waits { vec![last.clone()] } else { vec![] }, "{route:?}");
     let found = device.unsent(&old, &again);
-    assert_eq!(found.changes.iter().map(|c| (c.id.clone(), c.holds_back)).collect::<Vec<_>>(), [(id(&kept[0]), false)], "{route:?}");
+    assert_eq!(found.changes.iter().map(|c| (c.id.clone(), c.holds_back)).collect::<Vec<_>>(), expected[..OLD - 1], "{route:?}");
+    assert_eq!(told(&device), [], "{route:?}");
     reader.sync(&f, &home, &mut sim, NOW + 7_000);
     mine.push(path_of(&written));
-    for path in &mine {
+    for path in mine.iter().chain(&after) {
         assert_eq!(reader.e.record_verdict(path).unwrap(), "admitted", "{route:?}: {path}");
     }
+}
+
+/// A list says which record it can't go without: one that may go, never one that waits for its person.
+#[test]
+fn a_list_never_asks_for_what_an_old_key_left() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let [old, new, other] = [31, 32, 33].map(|seed| f.host.identity(seed));
+    for id in [&old, &other, &new] {
+        admit(&mut f, id, "Device", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+    }
+    let theirs = [1_000, 1_900].map(|clock| far(&f, &other, clock));
+    let left = [900, 1_500, 1_890].map(|clock| far(&f, &old, clock));
+    let owner = f.d.clone();
+    let removal = f.account.begin_end_member(&old, std::slice::from_ref(&owner)).unwrap();
+    run(&mut f.account, &f.host, removal);
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    for (path, bytes) in theirs.iter().chain(&left) {
+        src.put(path, bytes.clone());
+    }
+    let mut sim = SimHome::new(&f, &home, "https://home.example", NOW);
+    let mut device = Device::open(&f, &src, &new, NOW + 1_000);
+    let mine = {
+        // It has read the home's list, and nothing else goes there.
+        let first = device.write(&mut f, "first");
+        device.e.exchange_only(&home, &[id(&first)]).unwrap();
+        first
+    };
+    device.sync(&f, &home, &mut sim, NOW + 2_000);
+    let sent = device.e.exchange_only_sent(&home).remove(0);
+    assert_eq!((sent.state, sent.code.as_deref()), (SendState::NotSent, Some("clock")), "{mine}");
+    let may: Vec<String> = theirs.iter().map(|(path, _)| id(path)).collect();
+    assert!(!sent.needs.is_empty() && sent.needs.iter().all(|one| may.contains(one)), "{:?}", sent.needs);
+    assert_eq!(from(&sim, &old), [""; 0]);
+    // An ordinary pass hands in that one and what was written.
+    device.e.exchange_everything(&home).unwrap();
+    device.sync(&f, &home, &mut sim, NOW + 3_000);
+    assert_eq!((from(&sim, &old), from(&sim, &new)), (vec![], vec![mine]));
 }
