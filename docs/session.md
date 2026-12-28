@@ -407,6 +407,9 @@ refused:revoked` at the door, or refused by its own check once it has synced the
   have passed.
 * `unseenActivations`: every activation since this host last showed the history that no key on this device signed, with when
   each home receipted it. `acknowledgeActivation(seq:)` records that the person saw that one activation (kept in the private journal); it never dismisses a waiting change, which stays until it is cancelled or takes effect.
+* `cameSecond`: changes of the library made on this device that did not happen, because another device changed the library first or
+  (`LostChange.tooLate`) because the home that decides got them more than five minutes after they were made. With who they would have
+  ended and is in still, and what waits here for that. The person makes the change again, or answers with `answerCameSecond`.
 * `noHome`: the warning of guide §5. `NoticeWords` holds the words the specification asks for.
 * `duties.removals` (§17.5 removal follow-up): when a controller's removal activates, what it admitted since the change's
   anchor and the removal did not remove (members whose grant it signed, `approve`/`sign` keys it added by immediate entries),

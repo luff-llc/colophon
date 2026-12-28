@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.CameSecond
 import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountMemberKind
@@ -307,7 +308,24 @@ class DeviceLibraryFlow(
         }
     }
 
-    fun dismissNotice() { _notice.value = null }
+    fun dismissNotice() {
+        (_notice.value as? LibraryFlowNotice.ChangesLost)?.let { lostSeen = lostOf(it.second) }
+        _notice.value = null
+        session?.let { tellOfLost(it.state.value) }
+    }
+    /** What [LibraryFlowNotice.ChangesLost] said when the person dismissed it. */
+    @Volatile private var lostSeen: Any? = null
+    /** What makes one telling another than the last: which changes, who is in still, and whether something waits. */
+    private fun lostOf(second: CameSecond) = Triple(second.changes.map { it.id }, second.stillIn, second.waiting > 0uL)
+    /** Changes made here that did not happen are told without being asked for, once nothing else is being said. */
+    private fun tellOfLost(st: SessionState) {
+        val shown = _notice.value
+        if (shown != null && shown !is LibraryFlowNotice.ChangesLost) return
+        val second = st.notices.notices.cameSecond?.takeIf { lostOf(it) != lostSeen }
+        val next = second?.let { LibraryFlowNotice.ChangesLost(it, st.members.filter { m -> m.id in it.stillIn }.associate { m -> m.id to m.label }) }
+        // Unless something else was said meanwhile.
+        _notice.compareAndSet(shown, next)
+    }
 
     // A library the person already has, beside the one here (catalog entry `library.journey`)
 
@@ -1304,7 +1322,7 @@ class DeviceLibraryFlow(
         _state.value = if (session.readItsRemoval) removed(session)
             else LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
         keyWatch?.cancel()
-        keyWatch = background.launch { session.state.collect { watchKeys(session, it) } }
+        keyWatch = background.launch { session.state.collect { if (!lock.isLocked) tellOfLost(it); watchKeys(session, it) } }
     }
 
     /**
@@ -2291,6 +2309,7 @@ class DeviceLibraryFlow(
             body()
             // This step, or what it read from the homes, ended a removal that waited: that is never left unsaid.
             if (_notice.value == null) removalsEnded().firstOrNull { it.id !in ended }?.let { _notice.value = LibraryFlowNotice.KeyRemovalEnded(it.name) }
+            session?.let { tellOfLost(it.state.value) }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             asksIn(e)?.let {
                 _state.value = before

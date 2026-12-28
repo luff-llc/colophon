@@ -1290,8 +1290,15 @@ impl Session {
     }
 
     fn sync_all(&mut self, env: &mut Env) -> CliResult<Synced> {
-        let before = self.came_second();
-        let caught_up = self.exchange(env);
+        let (mut told, late) = (self.came_second(), self.engine.late_changes().len());
+        let mut caught_up = self.exchange(env);
+        // A change the home got too late is taken back here on the way, and the rest goes on without it.
+        if self.engine.late_changes().len() > late {
+            self.tell_what_came_second(env, &mut told);
+            if caught_up.as_ref().is_err_and(|e| e.reason() == "late") {
+                caught_up = self.exchange(env);
+            }
+        }
         self.refused_that_stand(env)?;
         let mut out = caught_up?;
         // Access given since this member joined: open those parts too, and read them.
@@ -1308,13 +1315,19 @@ impl Session {
             out.warnings.push(update.into());
         }
         // Said on the sync that took the other device's change. `colophon changes` tells it until it is seen.
+        self.tell_what_came_second(env, &mut told);
+        Ok(out)
+    }
+
+    /// Say which changes made here did not happen, unless `told` is what they were.
+    fn tell_what_came_second(&self, env: &mut Env, told: &mut colophon_core::v05::account::CameSecond) {
         let second = self.came_second();
-        if second != before {
+        if second != *told {
             if let Some(words) = crate::changes::second_words(self, &second) {
                 env.say(&words);
             }
+            *told = second;
         }
-        Ok(out)
     }
 
     /// What a preview shows: this computer's copy, as of its last sync.

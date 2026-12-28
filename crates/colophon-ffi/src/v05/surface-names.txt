@@ -625,6 +625,7 @@ fn:account_typed_address
 fn:account_typed_library
 fn:account_vault_public
 fn:account_verify_at_head
+fn:account_verify_device_history
 fn:account_verify_history
 fn:account_verify_member_link
 fn:account_verify_with_passkey
@@ -967,6 +968,7 @@ record:LostChange
 record:LostChange.event
 record:LostChange.id
 record:LostChange.text
+record:LostChange.too_late
 record:NamespaceRevision
 record:Notices
 record:Notices.activations

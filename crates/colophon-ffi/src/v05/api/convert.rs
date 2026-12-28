@@ -395,7 +395,7 @@ pub(crate) fn controller_value(c: &ControllerSpec) -> Result<Value, AccountError
     Ok(Value::Object(o))
 }
 pub(crate) fn lost_change(l: &acc::LostChange) -> LostChange {
-    LostChange { id: l.id.clone(), event: l.event.clone(), text: l.text.clone() }
+    LostChange { id: l.id.clone(), event: l.event.clone(), text: l.text.clone(), too_late: l.too_late }
 }
 pub(crate) fn status(s: &acc::Status) -> Status {
     let (kind, reason) = status_parts(&s.code);

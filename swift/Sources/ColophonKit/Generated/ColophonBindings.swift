@@ -10490,8 +10490,8 @@ public func FfiConverterTypeCallTarget_lower(_ value: CallTarget) -> RustBuffer 
 
 
 /**
- * What came of changes made here that lost to another device's. The person makes a change again if they still
- * want it.
+ * What came of changes made here that lost to another device's, or that came to the library's home too late. The
+ * person makes a change again if they still want it.
  */
 public struct CameSecond: Equatable, Hashable {
     /**
@@ -13298,6 +13298,11 @@ public struct LostChange: Equatable, Hashable {
      * The same in words, with names.
      */
     public let text: String
+    /**
+     * It did not happen because it was made while the library's home could not be reached and came there too late,
+     * or goes on from one that did. Else another device changed the library first.
+     */
+    public let tooLate: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -13307,10 +13312,15 @@ public struct LostChange: Equatable, Hashable {
          */event: String, 
         /**
          * The same in words, with names.
-         */text: String) {
+         */text: String, 
+        /**
+         * It did not happen because it was made while the library's home could not be reached and came there too late,
+         * or goes on from one that did. Else another device changed the library first.
+         */tooLate: Bool) {
         self.id = id
         self.event = event
         self.text = text
+        self.tooLate = tooLate
     }
 
     
@@ -13331,7 +13341,8 @@ public struct FfiConverterTypeLostChange: FfiConverterRustBuffer {
             try LostChange(
                 id: FfiConverterString.read(from: &buf), 
                 event: FfiConverterString.read(from: &buf), 
-                text: FfiConverterString.read(from: &buf)
+                text: FfiConverterString.read(from: &buf), 
+                tooLate: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -13339,6 +13350,7 @@ public struct FfiConverterTypeLostChange: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.event, into: &buf)
         FfiConverterString.write(value.text, into: &buf)
+        FfiConverterBool.write(value.tooLate, into: &buf)
     }
 }
 
@@ -24967,7 +24979,8 @@ public func deviceStep(inputJson: String)throws  -> String  {
 /**
  * The descriptor (`rp`, credential, origins) of controller `id` in a verified history, when
  * it is a current WebAuthn controller; none for a removed, provisional, suspended or raw
- * controller or an unknown ID. The history must verify (`ok`), else its failure.
+ * controller or an unknown ID. The history must verify (`ok`), else its failure. `entries` may hold the receipts
+ * and heads of a device's files too: a change those heads prove came too late doesn't count.
  */
 public func accountCurrentWebauthnController(entries: [ByteString], id: String, nowMs: Int64)throws  -> KeyDescriptorView?  {
     return try  FfiConverterOptionTypeKeyDescriptorView.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -25597,6 +25610,19 @@ public func accountVaultPublic(seed: Data)throws  -> KeyDescriptorView  {
 })
 }
 /**
+ * [`account_verify_history`] for the files a device keeps, read without its engine: a change that the device took back,
+ * because it came to the library's home too late, does not stand. The head kept in `heads/` proves which one that is.
+ */
+public func accountVerifyDeviceHistory(objects: AuthorityObjects, nowMs: Int64)throws  -> HistoryReport  {
+    return try  FfiConverterTypeHistoryReport_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_verify_device_history(
+        FfiConverterTypeAuthorityObjects_lower(objects),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+/**
  * The history verifier, with no identity: from the authority objects and the clock, the §1
  * result code, the verified branch, why it stopped, the account ID and the conflicts it
  * decided. It needs and keeps no state.
@@ -25726,7 +25752,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_device_step() != 26101) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() != 989) {
+    if (uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() != 34067) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_history_page() != 58681) {
@@ -25859,6 +25885,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_vault_public() != 49234) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_verify_device_history() != 50727) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_verify_history() != 15209) {

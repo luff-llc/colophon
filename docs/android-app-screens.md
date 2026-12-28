@@ -101,6 +101,13 @@ Null: `words.letInProblem(flow.letInProblem.value)`. The watch interval must be 
 - Tapping opens the launcher activity: show Waiting Changes (`facts.waitingChanges`) near the top of Library when there are any.
 - Words come from the SDK (title and body); the channel is called "Library changes" (`channelName`).
 
+## A change that didn't happen (keys.change-lost)
+> Holds from the commit that adds this section.
+
+- The notice `ChangesLost` comes by itself in `flow.notice`, and again at the next launch until the person answers, so an app that shows `words.notice(it)` tells it already. A `when` over the notices needs the new case. The two buttons are only on the app's own screen:
+- While `notices.cameSecond` is not null show it near the top of Library: `words.changesLost(second) { id -> … }` (the name of a device or key). It says which change, and why: another device was first, or the home got it over five minutes late (`LostChange.tooLate`).
+- Buttons: while `changes` isn't empty `words.answerLost(second)` -> `answerCameSecond(second.changes.map { it.id })`; while `again` is over 0 Write It Again -> `writeAgain()`. Never answer or write again unasked.
+
 ## Keys in secure hardware
 > Holds from the commit that adds this file. The other sections hold from 8546264a.
 

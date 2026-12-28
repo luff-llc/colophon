@@ -833,6 +833,7 @@ impl<S: RecordSource> Engine<S> {
                     let version = if is_replaceable(p) { source.content_version(p).unwrap_or(None) } else { None };
                     hold_object(&mut ix, &mut objects, k, p, bytes, version);
                 }
+                let heads = objects.heads.clone();
                 let mut account = Account::open_configured(
                     objects,
                     Vec::new(),
@@ -842,6 +843,14 @@ impl<S: RecordSource> Engine<S> {
                     options.waiting,
                     &options.modules,
                 )?;
+                // What another engine on these files took back, or heard that the home has after all.
+                for had in account.had_after_all(&heads) {
+                    account.note_late(&had, false)?;
+                }
+                for late in account.proven_late(&heads) {
+                    account.note_late(&late, true)?;
+                }
+                account.begin_recorded(&heads);
                 let held_receipts: BTreeSet<_> = account
                     .objects()
                     .pending
@@ -1094,11 +1103,11 @@ impl<S: RecordSource> Engine<S> {
         // A checkpoint covers a path only for the exact bytes it saw. Where the bytes now at a
         // covered path are other bytes, the memo did not apply (it is keyed by the exact
         // bytes), the path was judged again, and the open says so instead of claiming a clean
-        // resume (0.3 §7.1).
+        // resume (0.3 §7.1). A home's head is written anew whenever the home has more, and judged by its signature.
         let mut changed: Vec<String> = self
             .restored
             .iter()
-            .filter(|(p, e)| self.ix.have.get(*p).is_some_and(|h| h.sha != sha_of(e)))
+            .filter(|(p, e)| !p.starts_with("heads/") && self.ix.have.get(*p).is_some_and(|h| h.sha != sha_of(e)))
             .map(|(p, _)| p.clone())
             .collect();
         changed.sort();
@@ -1166,7 +1175,12 @@ impl<S: RecordSource> Engine<S> {
                         let n = now();
                         n.is_some() && n != h.version
                     });
-                    if new || changed || self.ix.unread.contains(p) {
+                    // With no version to go by, its bytes say it: another engine on these files writes it too.
+                    let other = || {
+                        now().is_none()
+                            && self.source.read(p).is_ok_and(|bytes| self.ix.have.get(p).is_none_or(|h| h.sha != sha(&bytes)))
+                    };
+                    if new || changed || self.ix.unread.contains(p) || other() {
                         todo.push(p.clone());
                     }
                 }
@@ -1304,6 +1318,7 @@ impl<S: RecordSource> Engine<S> {
         records.sort();
         let now = self.account.now_ms();
         let mut total = Changes::default();
+        let mut heads = objects.heads.clone();
         let mut first = Some(objects);
         // A resumed open merges what its saved state covers at once: in batches, each batch would fold its namespace
         // again from nothing until the saved fold is a prefix of what is held (a whole fold per batch).
@@ -1377,6 +1392,7 @@ impl<S: RecordSource> Engine<S> {
                 self.note_local_intake(intake, &c);
                 absorb(&mut total, c);
             }
+            self.heed_heads(&std::mem::take(&mut heads), &mut total)?;
             if chunk.is_none() {
                 break;
             }
@@ -1615,6 +1631,11 @@ impl<S: RecordSource> Engine<S> {
     /// See [`Account::answer_came_second`].
     pub fn answer_came_second(&mut self, changes: impl IntoIterator<Item = String>) {
         self.account.answer_came_second(changes);
+    }
+
+    /// The changes held here that came to the home that decides too late for it to take, by ID.
+    pub fn late_changes(&self) -> Vec<String> {
+        self.account.late_entries()
     }
     /// The account ID.
     pub fn id(&self) -> &crate::v05::ids::AccountId {
