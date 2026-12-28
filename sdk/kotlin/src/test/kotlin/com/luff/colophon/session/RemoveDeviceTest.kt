@@ -2,23 +2,27 @@ package com.luff.colophon.session
 
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountRequest
+import com.luff.colophon.CameSecond
 import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
+import com.luff.colophon.LostChange
 import com.luff.colophon.RequestSpec
 import com.luff.colophon.Signature
 import com.luff.colophon.accountFormatDate
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Test
 
 /** A device that is also a key of the library loses the key with its place, at the real relay. */
 class RemoveDeviceTest {
@@ -266,6 +270,52 @@ class RemoveDeviceTest {
             phone.flow.removeDevice(row)
             assertNotNull(phone.flow.notice.value)
             assertTrue(!phone.isKey() && phone.page().devices.any { it.id == row.id })
+
+    /** A removal made as the connection to the home was lost, and sent too late for it to take: it did not happen, which the person is told, and makes it again. */
+    @Test(timeout = 300_000)
+    fun aRemovalThatReachesTheHomeTooLateIsToldAndMadeAgain() = runBlocking<Unit> {
+        val test = PhonesAtAHome("remove-too-late")
+        try {
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet")
+            val address = test.library(phone)
+            test.sync(phone)
+            test.madeAKey(tablet, address)
+            test.sync(phone)
+            val id = assertNotNull(tablet.session.memberId)
+            fun state() = phone.session.state.value
+            fun out() = state().members.first { it.id == id }.revokedAt != null
+
+            phone.heard = { if (it.method == HttpMethod.POST) throw HomeTransportException.Offline("connection lost") else null }
+            phone.session.revoke(id)
+            assertTrue(out())
+            test.pass(6 * 60_000)
+            phone.heard = { null }
+            test.sync(phone)
+            assertTrue(!out(), "${phone.session.homeFaults}")
+            val told = assertNotNull(state().notices.cameSecond)
+            assertEquals(listOf("revoked" to true), told.changes.map { it.event to it.tooLate })
+            assertEquals(listOf(id), told.stillIn)
+            val words = LibraryFlowWords("Taupe", "notes")
+            val shown = words.changesLost(told) { "Tablet" }
+            assertEquals(listOf("A change you made didn’t happen", told.changes[0].text, "“Tablet” is still in your library.",
+                "What you write on this phone stays here until you remove them again or let them stay.",
+                "Your library’s home takes a change only within five minutes, and this phone couldn’t reach it in time. If this keeps happening, check that its date and time are right. Make your change again if you still want it."),
+                listOf(shown.title) + shown.lines)
+            assertEquals("Let Them Stay", words.answerLost(told))
+            // The flow says it without being asked, in the notice every app draws, until the person dismisses it.
+            val notice = withTimeout(10_000) { phone.flow.notice.first { it is LibraryFlowNotice.ChangesLost } }!!
+            assertEquals("A change you made didn’t happen. " + words.changesLost(told) { "Taupe on Tablet" }.lines.joinToString(" "), words.notice(notice))
+            phone.flow.dismissNotice()
+            test.sync(phone)
+            assertEquals(null, phone.flow.notice.value)
+            // One of each says both.
+            val both = words.changesLost(CameSecond(listOf(told.changes[0], LostChange("b", "law", "Two.", false)), listOf(), 0uL, 2uL, 2uL)) { it }
+            assertEquals(listOf("Another of your devices changed the library first, or this phone couldn’t reach your library’s home within five minutes. Make your changes again if you still want them.",
+                "2 things you wrote on this phone after a change that didn’t happen can’t reach your other devices yet. Nothing is deleted."), both.lines.drop(2))
+
+            phone.session.revoke(id)
+            test.sync(phone)
+            assertTrue(out() && state().notices.cameSecond?.stillIn.orEmpty().isEmpty())
         } finally { test.close() }
     }
 

@@ -3064,6 +3064,61 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// Its own key as someone gave it less: nothing here makes it a key that changes the library again, and nothing says so.
+    @Test func aPhoneWhoseKeyWasGivenLessStaysSo() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8), signsWithoutPRF: true)
+        let lost = try await letInByPasskey(fixture, "Lost", ceremonies, home)
+        let gone = try #require(lost.session.memberID)
+        await lost.session.lock()
+        let app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        try await syncs(session)
+        let own = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+        let row = try #require(flow.devices.first { $0.id == gone })
+        #expect(row.makesThisDeviceAKey)
+
+        try await session.addController(app.keychain.ownerKeys, label: "Phone", roles: [.approve])
+        try await syncs(session)
+        #expect(session.libraryKeys.contains { $0.id == own })
+        #expect(!flow.devices.contains { $0.makesThisDeviceAKey })
+        let prompts = passkey.assertCount
+        await flow.removeDevice(row)
+        #expect(flow.notice != nil)
+        #expect(passkey.assertCount == prompts, "nobody was asked")
+        #expect(!ColophonDevice.hasControl(own, in: session) && flow.devices.contains { $0.id == gone })
+        #expect(!FileManager.default.fileExists(atPath: flow.endingAccessFile.path))
+        await session.lock()
+    }
+
+    /// A phone let in without the passkey can't remove anyone, and becomes nothing.
+    @Test func aPhoneWithoutThePasskeyBecomesNoKey() async throws {
+        let world = try await JoinCheckTests.World()
+        let app = world.fixture.app("Fresh", folder: true, items: MemoryKeychainItems(), transport: world.place)
+        guard case .waiting(let request) = try await ColophonDevice.join(app, account: world.library, home: try #require(URL(string: world.home.base)), homeLabel: "Home")
+        else { Issue.record("expected it to ask"); return }
+        let owner = try #require(world.owner.session)
+        let scanned = try await owner.scanRequest(request.request)
+        try await owner.approve(scanned.request, pairing: scanned.pairing)
+        #expect(await owner.syncNow())
+        let flow = world.fixture.flow(app, named: "Fresh")
+        await flow.start()
+        let session = try #require(flow.session, "\(flow.state)")
+        _ = await session.syncNow()
+        let own = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
+        let row = try #require(flow.devices.first { !$0.isThisDevice })
+        #expect(!row.makesThisDeviceAKey)
+        await flow.removeDevice(row)
+        #expect(flow.notice != nil)
+        #expect(!session.libraryKeys.contains { $0.id == own } && flow.devices.contains { $0.id == row.id })
+        await session.lock()
+        await world.lock()
+    }
+
     /// An agent's access ends the same way, and what else there is to say of a removed device doesn't take the place of what
     /// became of this one.
     @Test func aPhoneThatBecameAKeySaysTheRestToo() async throws {
@@ -3255,6 +3310,63 @@ import ColophonHosts
         for _ in 0..<100 where flow.unsent != nil { try await Task.sleep(for: .milliseconds(50)) }
         #expect(flow.unsent == nil, "\(String(describing: flow.unsent))")
         #expect(try await session.unsentChanges() == UnsentChanges())
+        await session.lock()
+    }
+
+    /// Restored twice, one old key removed elsewhere and one still let in: both are said. What the phone then removes sends
+    /// what waited on that key alone, and never what the removed one left, which the person still picks from.
+    @Test func removingADeviceSendsNothingOfAKeyThatIsOut() async throws {
+        let (fixture, phone, ceremonies, home, owner, old) = try await phoneWithUnsentChanges()
+        var app = phone
+        app.keychain = fixture.keychain(MemoryKeychainItems())
+        let line = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = line
+        let between = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await between.start()
+        await between.signInWithPasskey()
+        let first = try #require(between.session, "\(between.state) \(String(describing: between.lastFailure))")
+        let second = try #require(first.memberID)
+        #expect(await first.syncNow())
+        line.breaksOff = true
+        _ = try await first.perform(try .saveLink(url: try #require(URL(string: "https://example.org/Three")), title: "Three"),
+                                    observed: first.observedRevision)
+        await first.lock()
+        #expect(await owner.syncNow())
+        try await owner.revoke(memberID: old, publish: true)
+
+        app.homeTransport = home
+        app.keychain = fixture.keychain(MemoryKeychainItems())
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        await flow.checkUnsent()
+        let both = try #require(flow.unsent)
+        #expect(both.waiting.map(\.id) == [second] && both.waiting.map(\.count) == [1] && both.count == 2, "\(both)")
+        let words = LibraryFlowWords(appName: "Phone", collection: "list", items: "items", device: "iPhone")
+        #expect(words.unsent(both).lines.count == 2)
+        let left = try await session.unsentChanges().changes
+
+        await flow.removeDevice(try #require(flow.devices.first { $0.id == second }))
+        #expect(flow.notice?.kind == .becameKey, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(home.holds(prefix: "ops/\(second)/reading.saved/").count == 1)
+        #expect(home.holds(prefix: "ops/\(old)/reading.saved/").isEmpty)
+        await flow.checkUnsent()
+        #expect(flow.unsent == LibraryUnsent(count: 2), "\(String(describing: flow.unsent))")
+
+        let other = try #require(owner.memberID)
+        await owner.lock()
+        await flow.removeDevice(try #require(flow.devices.first { $0.id == other }))
+        #expect(session.members.contains { $0.id == other && $0.revokedAt != nil }, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        #expect(home.holds(prefix: "ops/\(old)/reading.saved/").isEmpty, "no old signature leaves the device")
+        #expect(try await session.unsentChanges().changes.map(\.id) == left.map(\.id))
+        let rest = try await session.writeUnsent(left)
+        #expect(rest.changes.isEmpty, "\(rest)")
+        #expect(await session.syncNow())
+        let own = try #require(session.memberID)
+        #expect(home.holds(prefix: "ops/\(own)/reading.saved/").count == 2)
         await session.lock()
     }
 

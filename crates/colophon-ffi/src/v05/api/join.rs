@@ -118,7 +118,8 @@ free_fn! {
 free_fn! {
     /// The descriptor (`rp`, credential, origins) of controller `id` in a verified history, when
     /// it is a current WebAuthn controller; none for a removed, provisional, suspended or raw
-    /// controller or an unknown ID. The history must verify (`ok`), else its failure.
+    /// controller or an unknown ID. The history must verify (`ok`), else its failure. `entries` may hold the receipts
+    /// and heads of a device's files too: a change those heads prove came too late doesn't count.
     pub fn account_current_webauthn_controller(entries: Vec<ByteString>, id: String, now_ms: i64) -> Result<Option<KeyDescriptorView>, AccountError> {
         guard(|| {
             let entries = entry_bytes(entries)?;

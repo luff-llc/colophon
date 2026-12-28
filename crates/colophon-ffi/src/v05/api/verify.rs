@@ -4,6 +4,7 @@ use super::fault::AccountError;
 use super::types::*;
 use super::{guard, Cell};
 use colophon_core::v05::account::{finish_request, prepare_request, request_info};
+use colophon_core::v05::history::late::verify_device_history;
 use colophon_core::v05::history::{verify_history, Persisted, Stop};
 use colophon_core::v05::ids::{key_id, AccountId};
 use colophon_core::v05::signature::{
@@ -94,42 +95,50 @@ fn request_info_of(r: colophon_core::v05::account::AccessRequest) -> RequestInfo
     }
 }
 
+fn history_report(v: &colophon_core::v05::history::Verdict) -> HistoryReport {
+    let detail = match &v.stop {
+        Some(Stop::Failed { failure, .. }) => Some(failure.detail().to_string()),
+        Some(Stop::Held { why, .. }) => Some(why.clone()),
+        _ => None,
+    };
+    let code = v.code();
+    let (kind, reason) = cv::status_parts(&code);
+    HistoryReport {
+        code,
+        kind,
+        reason,
+        seq: v.seq(),
+        detail,
+        rollback: v.rollback,
+        account: v.state.as_ref().map(|s| s.account().as_str().to_string()),
+        branch: v.branch.clone(),
+        conflicts: v
+            .conflicts
+            .iter()
+            .map(|(seq, standing, losing)| Conflict {
+                seq: *seq,
+                standing: standing.clone(),
+                losing: losing.clone(),
+            })
+            .collect(),
+        held_until_ms: v.held_until,
+    }
+}
 free_fn! {
     /// The history verifier, with no identity: from the authority objects and the clock, the §1
     /// result code, the verified branch, why it stopped, the account ID and the conflicts it
     /// decided. It needs and keeps no state.
     pub fn account_verify_history(objects: AuthorityObjects, now_ms: i64) -> Result<HistoryReport, AccountError> {
         guard(|| {
-            let o = cv::authority_objects(objects)?;
-            let v = verify_history(&o, &Persisted::default(), now_ms);
-            let detail = match &v.stop {
-                Some(Stop::Failed { failure, .. }) => Some(failure.detail().to_string()),
-                Some(Stop::Held { why, .. }) => Some(why.clone()),
-                _ => None,
-            };
-            let code = v.code();
-            let (kind, reason) = cv::status_parts(&code);
-            Ok(HistoryReport {
-                code,
-                kind,
-                reason,
-                seq: v.seq(),
-                detail,
-                rollback: v.rollback,
-                account: v.state.as_ref().map(|s| s.account().as_str().to_string()),
-                branch: v.branch.clone(),
-                conflicts: v
-                    .conflicts
-                    .iter()
-                    .map(|(seq, standing, losing)| Conflict {
-                        seq: *seq,
-                        standing: standing.clone(),
-                        losing: losing.clone(),
-                    })
-                    .collect(),
-                held_until_ms: v.held_until,
-            })
+            Ok(history_report(&verify_history(&cv::authority_objects(objects)?, &Persisted::default(), now_ms)))
         })
+    }
+}
+free_fn! {
+    /// [`account_verify_history`] for the files a device keeps, read without its engine: a change that the device took back,
+    /// because it came to the library's home too late, does not stand. The head kept in `heads/` proves which one that is.
+    pub fn account_verify_device_history(objects: AuthorityObjects, now_ms: i64) -> Result<HistoryReport, AccountError> {
+        guard(|| Ok(history_report(&verify_device_history(&cv::authority_objects(objects)?, now_ms))))
     }
 }
 free_fn! {

@@ -1,5 +1,7 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.CameSecond
+
 // The values the Android library screens show, the twins of Swift's `LibraryFlow.swift`: plain values the flow builds
 // from the open session, so a screen never reads the session's protocol types. Dates are epoch milliseconds; a screen
 // formats them in the person's locale (`LibraryFlowWords.moment`/`day`).
@@ -130,6 +132,11 @@ sealed class LibraryFlowNotice {
     data object LastKey : LibraryFlowNotice()
     /** The home [name] runs a version that can't read what this would write there: it has to be updated first. Nothing was changed. */
     data class HomeNeedsUpdate(val name: String) : LibraryFlowNotice()
+    /**
+     * Changes made here did not happen, or things written here wait since (`notices.cameSecond`). Shown by itself, until the person
+     * dismisses it or has answered. [names]: what the person calls who is in still.
+     */
+    data class ChangesLost(val second: CameSecond, val names: Map<String, String>) : LibraryFlowNotice()
     data object CouldNotFinish : LibraryFlowNotice()
 }
 

@@ -927,6 +927,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_vault_public(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_verify_device_history(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_verify_history(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_webauthn_check(
@@ -1124,6 +1126,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_is_load_deferred(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_keep_unsent_of(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch(
     ): Int
@@ -1886,6 +1890,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_colophon_ffi_fn_method_accountengine_keep_unsent_of(`ptr`: Long,`earlier`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_app_json(`ptr`: Long,`nonce`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2564,6 +2570,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_vault_public(`seed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_verify_device_history(`objects`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_verify_history(`objects`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_webauthn_check(`descriptor`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`derSignature`: RustBuffer.ByValue,`authenticatorData`: RustBuffer.ByValue,`clientData`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2731,7 +2739,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_device_step() and 0xFFFF) != 26101) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() and 0xFFFF) != 989) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() and 0xFFFF) != 34067) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_history_page() and 0xFFFF) != 58681) {
@@ -2864,6 +2872,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_vault_public() and 0xFFFF) != 49234) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_device_history() and 0xFFFF) != 50727) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_verify_history() and 0xFFFF) != 15209) {
@@ -3161,6 +3172,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() and 0xFFFF) != 9517) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_keep_unsent_of() and 0xFFFF) != 23280) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() and 0xFFFF) != 3767) {
@@ -5994,6 +6008,14 @@ public interface AccountEngineInterface {
     fun `isUnlocked`(): kotlin.Boolean
     
     /**
+     * Say which member IDs were earlier keys of this device, none included, right after the engine opens. An engine that
+     * hands in every record a home lacks, as one opened as a key of the library does, then sends nothing those keys left
+     * unsent unless the person picks it (`begin_unsent`). Until this is called, and where the host can't tell, it sends no
+     * such record of anyone who is out.
+     */
+    fun `keepUnsentOf`(`earlier`: List<kotlin.String>)
+    
+    /**
      * The latest epoch of a namespace.
      */
     fun `latestEpoch`(`namespace`: kotlin.String): kotlin.ULong
@@ -8226,6 +8248,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Say which member IDs were earlier keys of this device, none included, right after the engine opens. An engine that
+     * hands in every record a home lacks, as one opened as a key of the library does, then sends nothing those keys left
+     * unsent unless the person picks it (`begin_unsent`). Until this is called, and where the host can't tell, it sends no
+     * such record of anyone who is out.
+     */
+    @Throws(AccountException::class)override fun `keepUnsentOf`(`earlier`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_keep_unsent_of(
+        it,
+        
+        FfiConverterSequenceString.lower(`earlier`),_status)
+}
+    }
+    
     
 
     
@@ -18222,8 +18264,8 @@ public object FfiConverterTypeCallTarget: FfiConverterRustBuffer<CallTarget> {
 
 
 /**
- * What came of changes made here that lost to another device's. The person makes a change again if they still
- * want it.
+ * What came of changes made here that lost to another device's, or that came to the library's home too late. The
+ * person makes a change again if they still want it.
  */
 data class CameSecond (
     /**
@@ -20492,6 +20534,12 @@ data class LostChange (
      * The same in words, with names.
      */
     val `text`: kotlin.String
+    , 
+    /**
+     * It did not happen because it was made while the library's home could not be reached and came there too late,
+     * or goes on from one that did. Else another device changed the library first.
+     */
+    val `tooLate`: kotlin.Boolean
     
 ){
     
@@ -20511,19 +20559,22 @@ public object FfiConverterTypeLostChange: FfiConverterRustBuffer<LostChange> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: LostChange) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`event`) +
-            FfiConverterString.allocationSize(value.`text`)
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterBoolean.allocationSize(value.`tooLate`)
     )
 
     override fun write(value: LostChange, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`event`, buf)
             FfiConverterString.write(value.`text`, buf)
+            FfiConverterBoolean.write(value.`tooLate`, buf)
     }
 }
 
@@ -29471,7 +29522,8 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         /**
          * The descriptor (`rp`, credential, origins) of controller `id` in a verified history, when
          * it is a current WebAuthn controller; none for a removed, provisional, suspended or raw
-         * controller or an unknown ID. The history must verify (`ok`), else its failure.
+         * controller or an unknown ID. The history must verify (`ok`), else its failure. `entries` may hold the receipts
+         * and heads of a device's files too: a change those heads prove came too late doesn't count.
          */
     @Throws(AccountException::class) fun `accountCurrentWebauthnController`(`entries`: List<ByteString>, `id`: kotlin.String, `nowMs`: kotlin.Long): KeyDescriptorView? {
             return FfiConverterOptionalTypeKeyDescriptorView.lift(
@@ -30261,6 +30313,23 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterByteArray.lower(`seed`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * [`account_verify_history`] for the files a device keeps, read without its engine: a change that the device took back,
+         * because it came to the library's home too late, does not stand. The head kept in `heads/` proves which one that is.
+         */
+    @Throws(AccountException::class) fun `accountVerifyDeviceHistory`(`objects`: AuthorityObjects, `nowMs`: kotlin.Long): HistoryReport {
+            return FfiConverterTypeHistoryReport.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_verify_device_history(
+    
+        
+        FfiConverterTypeAuthorityObjects.lower(`objects`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     )
     }

@@ -1,6 +1,6 @@
 // A library over the real relay, on a clock the test moves, whose home records what it takes at once (as one with its own
 // timer does a moment later), for tests of what a person does with it (`LibraryFlow`).
-import { type AsyncKeyProvider, glue, type HomeTransport, KeyCustodyError, keyIdOf, LibraryFlow, type MemoryMedium, plain, type RequestInfo, type ServiceTerms } from '../src/session/index.js';
+import { type AsyncKeyProvider, glue, type HomeTransport, HomeTransportError, KeyCustodyError, keyIdOf, LibraryFlow, type MemoryMedium, plain, type RequestInfo, type ServiceTerms } from '../src/session/index.js';
 import { descriptorView, keyDescriptorOf } from '../src/session/keys.js';
 import { authorityOnly } from './journey.ts';
 import { approveByScan, Device, RelayHome, type RelayHost, SoftPasskey } from './support.ts';
@@ -17,10 +17,11 @@ export async function addHeldKey(owner: Device, device: Device, key: AsyncKeyPro
 
 export async function flowLibrary(host: RelayHost, namespaces: string[] = ['notes', 'tasks']) {
   let now = Date.parse('2026-12-01T09:00:00Z');
-  const clock = (): number => now, state = { refusing: false, offline: false };
+  const clock = (): number => now, state = { refusing: false, offline: false, /** The home answers, and nothing sent gets there. */ cut: false };
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/flow-${crypto.randomUUID().slice(0, 8)}`, clock);
   const transport: HomeTransport = { send: async (request, signal) => {
     if (state.offline) throw new Error('offline');
+    if (state.cut && request.method === 'POST') throw new HomeTransportError('offline', 'connection lost');
     const answer = await relay.transport().send(request, signal);
     if (request.method !== 'GET') { now += 1000; await relay.tick(); }
     return answer;
