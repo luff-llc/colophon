@@ -1642,12 +1642,15 @@ impl Session {
         Ok(true)
     }
 
-    /// The first current home that this exchange has not visited.
+    /// Visit the main home first. Its verified history may retire an older home that
+    /// is already offline. Every home still current after that pass is still required.
     fn next_home(&self, visited: &[String]) -> Option<String> {
+        let main = self.engine.account().main_home();
         self.engine
             .exchange_homes()
             .into_iter()
-            .find(|h| !h.endpoints.is_empty() && !visited.contains(&h.id))
+            .filter(|h| !h.endpoints.is_empty() && !visited.contains(&h.id))
+            .min_by_key(|h| Some(&h.id) != main.as_ref())
             .map(|h| h.id)
     }
 
