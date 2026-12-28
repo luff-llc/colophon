@@ -270,6 +270,8 @@ class RemoveDeviceTest {
             phone.flow.removeDevice(row)
             assertNotNull(phone.flow.notice.value)
             assertTrue(!phone.isKey() && phone.page().devices.any { it.id == row.id })
+        } finally { test.close() }
+    }
 
     /** A removal made as the connection to the home was lost, and sent too late for it to take: it did not happen, which the person is told, and makes it again. */
     @Test(timeout = 300_000)
