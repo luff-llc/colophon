@@ -2925,12 +2925,13 @@ impl<S: RecordSource> Engine<S> {
         // A head the home says it cannot sign yet (a 503 for `/head` that names a result, as at a
         // fork) does not end the pass: it goes on to the history, which is how a device learns
         // why. Any other body, as a proxy's page, is no such word: that home is busy.
+        let full = full_for_its_writer(&tag, &response);
         let busy = if matches!(tag, Tag::Head | Tag::RefreshHead)
             && response.status == 503
             && names_a_result(&response.body)
         {
             None
-        } else if matches!(tag, Tag::PutRecord { .. }) && writer_is_full(&response) {
+        } else if full {
             // Only what one writer writes without effect has no more room today (`on_full`). The rest goes on.
             None
         } else {
@@ -3068,7 +3069,7 @@ impl<S: RecordSource> Engine<S> {
             }
             Tag::PullBatch { items } => self.on_batch(home, items, &response, &mut report)?,
             Tag::PutRecord { path, sha } => {
-                if writer_is_full(&response) {
+                if full {
                     self.on_full(home, &path, &response);
                 }
                 self.on_put(home, &path, &sha, false, &response, &mut report)
@@ -5293,6 +5294,13 @@ fn seconds_named(response: &Response, cap: i64) -> Option<i64> {
         .map(|v| v.parse::<i64>().unwrap_or(cap).clamp(1, cap))
 }
 
+/// Whether this answer holds back only what one writer writes without effect ([`writer_is_full`]). Only a writer's record can
+/// be answered so: to a part of the history or anything else it is the word of a busy home.
+fn full_for_its_writer(tag: &Tag, response: &Response) -> bool {
+    matches!(tag, Tag::PutRecord { path, .. } if matches!(paths::classify(path), Some(paths::Kind::Op { .. })))
+        && writer_is_full(response)
+}
+
 /// Whether the answer to a record says that the home takes no more today of what its writer writes without effect. That is
 /// no busy home: it takes every other record.
 pub fn writer_is_full(response: &Response) -> bool {
@@ -5349,6 +5357,26 @@ mod intake_tests {
         assert!(deferred.waiting(100));
         assert!(deferred.waiting(199));
         assert!(!deferred.waiting(200));
+    }
+
+    #[test]
+    fn only_a_writers_record_is_refused_for_a_full_writer() {
+        let says = |status: u16, code: &str| Response {
+            status,
+            headers: vec![("Retry-After".into(), "60".into())],
+            body: format!(r#"{{"result":"{code}"}}"#).into_bytes(),
+        };
+        let id = "a".repeat(32);
+        let put = |path: String| Tag::PutRecord { path, sha: String::new() };
+        let record = put(format!("ops/{id}/notes/000000000001-{id}.json"));
+        assert!(full_for_its_writer(&record, &says(429, "refused:overQuota")));
+        // Any other word, and the same word to anything else, is a busy home's.
+        assert!(!full_for_its_writer(&record, &says(429, "refused:window")));
+        assert!(!full_for_its_writer(&record, &says(503, "refused:overQuota")));
+        for other in [put("authority/00000001.json".into()), put(format!("heads/{id}.json")), Tag::Head, Tag::Changes,
+            Tag::PutBlob { path: format!("blobs/{id}") }] {
+            assert!(!full_for_its_writer(&other, &says(429, "refused:overQuota")), "{other:?}");
+        }
     }
 
     #[test]

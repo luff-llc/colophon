@@ -386,6 +386,32 @@ describe("a home's refusals", () => {
     device.close();
   });
 
+  test('a home that is full for one writer is not a busy home: the pass goes on, and the next one asks at once', async () => {
+    const { relay, transport, answer } = await world();
+    const homes: HomeConfiguration[] = [{ endpoint: `${relay.base}/`, transport, request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }];
+    const device = await Device.make({ homes, history: 'public' });
+    await device.session.create();
+    device.session.stopSync();
+    expect(await device.session.syncNow()).toBe(true);
+    await note(device.session, 'refused');
+    await note(device.session, 'after');
+    let refused = '';
+    const others = new Set<string>();
+    answer.fn = r => {
+      if (r.method !== 'PUT' || !r.url.includes('/records/ops/')) return undefined;
+      refused ||= r.url;
+      if (r.url !== refused) { others.add(r.url); return undefined; }
+      return { status: 429, headers: [{ name: 'Retry-After', value: '3600' }], body: refusalBody('refused:overQuota') };
+    };
+    await device.session.syncNow();
+    expect(others.size).toBe(1);
+    expect(device.session.homeIssues).toEqual([{ home: relay.id, problem: { kind: 'remoteCallRefused', code: 'refused:overQuota', retryAfterSeconds: 3600 } }]);
+    answer.fn = undefined;
+    expect(await device.session.syncNow()).toBe(true);
+    expect(device.session.homeIssues).toEqual([]);
+    device.close();
+  });
+
   test('the exchange after a busy answer waits for the time the home named, and a pass that only found it waiting is no failure', async () => {
     const { relay, transport, answer, sent } = await world();
     const homes: HomeConfiguration[] = [{ endpoint: `${relay.base}/`, transport, request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }];

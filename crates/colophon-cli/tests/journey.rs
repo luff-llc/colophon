@@ -1334,6 +1334,39 @@ fn a_busy_home_is_left_alone_for_the_time_the_engine_names() {
     }
 }
 
+/// The simulated home, full for the writer of the first record it is sent.
+struct FullForOne(SimTransport, Option<String>);
+impl Transport for FullForOne {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Put && req.url.contains("/records/ops/") && *self.1.get_or_insert_with(|| req.url.clone()) == req.url {
+            let headers = vec![("Retry-After".into(), "3600".into())];
+            return Ok(Response { status: 429, headers, body: br#"{"result":"refused:overQuota"}"#.to_vec() });
+        }
+        self.0.send(req)
+    }
+}
+
+/// A home that is full for one writer is not a busy home: the rest goes in the same pass, and the next command asks at once.
+#[test]
+fn a_home_that_is_full_for_one_writer_takes_the_rest() {
+    let rig = Rig::new();
+    rig.joined("full", "write");
+    // Two records wait here.
+    rig.ok(&["--as", "full", "sync"]);
+    for id in ["b1", "b2"] {
+        rig.later(SEC);
+        let book = json!({"id": id, "title": "Dune", "creator": "Frank Herbert"});
+        rig.session("full").call("reading.books__addBook", book, Some(id), None).unwrap();
+    }
+    rig.later(5 * SEC);
+    assert!(rig.run_with(Box::new(FullForOne(rig.sim_transport(), None)), &["--as", "full", "sync"]).is_err());
+    assert_eq!(rig.home_ops().len(), 1, "the other one went");
+    assert!(rig.ok(&["status"])["members"][0]["backoffUntilMs"].is_null());
+    rig.later(5 * SEC);
+    rig.ok(&["--as", "full", "sync"]);
+    assert_eq!(rig.home_ops().len(), 2);
+}
+
 #[test]
 fn a_record_the_home_answers_404_to_is_not_published() {
     let rig = Rig::new();

@@ -2147,12 +2147,14 @@ export class SessionWorker {
   nextStepOverride?: (home: string) => ExchangeStep | undefined;
   /** Keep the deadline and the reason for waiting together, including a declined signed call. */
   private readonly retry = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
-  private retryFor(home: string) {
-    const entry = this.retry.get(home);
+  /** The same for lists alone (`only`): a home that is full for this device's records stops the lists, and no ordinary exchange. */
+  private readonly listRetry: typeof this.retry = new Map();
+  private retryFor(home: string, from = this.retry) {
+    const entry = from.get(home);
     if (!entry) return;
     // One further ahead than any home is waited for is from before a clock correction, and counts no more.
     const left = entry.until - this.nowMs;
-    if (left <= 0 || left > HomeLimits.longestWaitMs(HomeLimits.retryAfterCapSeconds)) { this.retry.delete(home); return; }
+    if (left <= 0 || left > HomeLimits.longestWaitMs(HomeLimits.retryAfterCapSeconds)) { from.delete(home); return; }
     return entry;
   }
   private isStopped(engine: ColophonEngine): boolean {
@@ -2177,15 +2179,15 @@ export class SessionWorker {
       }
       note(home, problem);
     };
-    const pause = (home: string, seconds: number, problem: HomeProblem, denied = false) => {
+    const pause = (home: string, seconds: number, problem: HomeProblem, denied = false, on = this.retry) => {
       result.homeUnavailable = true;
-      this.retry.set(home, { until: this.nowMs + seconds * 1000, problem, denied });
+      on.set(home, { until: this.nowMs + seconds * 1000, problem, denied });
     };
     // Homes still waited for since an earlier exchange. They are kept apart from what this one finds until its end.
     let waitedFor = false;
     let waitedDenied = false;
     const deferred = (home: string) => {
-      const entry = this.retryFor(home);
+      const entry = this.retryFor(home) ?? (only && this.retryFor(home, this.listRetry));
       if (!entry) return;
       waitedFor = true;
       if (entry.denied) waitedDenied = true;
@@ -2331,6 +2333,7 @@ export class SessionWorker {
             // when to try again (`exchange_retry_at`), capped and jittered.
             const busy = destination === home.id && (answer.status === 429 || answer.status === 503);
             let busyProblem: HomeProblem | undefined;
+            let fullList = false;
             // A peer head changes the destination, but the engine still labels the request with the pass owner.
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
             const authorityReply = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority' &&
@@ -2354,7 +2357,8 @@ export class SessionWorker {
                   busyProblem = problem;
                 } else if (only && request.method === glue.HttpMethod.Put && (wait !== undefined || problem.kind === 'homeUnavailable')) {
                   // The engine hears it first: it says of each listed record what the home answered. A list ends at a home that
-                  // is full for its writer; an ordinary pass goes on with the rest.
+                  // is full for its writer, and holds back no ordinary exchange, which goes on with the rest.
+                  fullList = busy;
                   pendingRefusal = problem;
                 } else {
                   if (wait !== undefined) pause(destination, wait, problem);
@@ -2409,7 +2413,7 @@ export class SessionWorker {
             if (busyProblem) { record(home.id, busyProblem); result.homeUnavailable = true; }
             if (pendingRefusal) {
               const denied = report.faults.some(f => f.kind === glue.ExchangeFaultKind.Unauthorized);
-              if (wait !== undefined) pause(destination, wait, pendingRefusal, denied);
+              if (wait !== undefined) pause(destination, wait, pendingRefusal, denied, fullList ? this.listRetry : this.retry);
               if (denied || wait !== undefined || pendingRefusal.kind === 'homeUnavailable') { stopped = pendingRefusal; break homeLoop; }
               record(destination, pendingRefusal);
             }

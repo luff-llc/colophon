@@ -314,6 +314,34 @@ class HomeRefusalTest {
         } finally { device.close(); w.relay.stop() }
     }
 
+    /** A home that is full for one writer is not a busy home: the pass goes on, and the next one asks at once. */
+    @Test fun aHomeThatIsFullForOneWriterStillTakesTheRest() = runBlocking<Unit> {
+        val w = World()
+        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE)
+        try {
+            device.session.create()
+            device.session.stopSync()
+            assertTrue(device.session.syncNow(), device.describe())
+            note(device.session, "refused")
+            note(device.session, "after")
+            var refused: String? = null
+            val others = mutableSetOf<String>()
+            w.answer = { r ->
+                if (r.method != HttpMethod.PUT || "/records/ops/" !in r.url) null else synchronized(others) {
+                    if (refused == null) refused = r.url
+                    if (r.url != refused) { others.add(r.url); null }
+                    else HttpAnswer(429u, listOf(Header("Retry-After", "3600")), refusalBody("refused:overQuota"))
+                }
+            }
+            device.session.syncNow()
+            assertEquals(1, others.size, device.describe())
+            assertEquals(setOf(HomeIssue(w.relay.id, HomeProblem.RemoteCallRefused("refused:overQuota", 3600))), device.session.homeIssues.toSet())
+            w.answer = null
+            assertTrue(device.session.syncNow(), device.describe())
+            assertTrue(device.session.homeIssues.isEmpty(), device.describe())
+        } finally { device.close(); w.relay.stop() }
+    }
+
     /** The exchange after a busy answer waits for the time the home named, and asks nothing before it. */
     @Test fun aBusyHomeNamesTheTimeOfTheNextExchange() = runBlocking<Unit> {
         val w = World()
