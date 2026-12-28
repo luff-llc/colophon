@@ -51,9 +51,9 @@ fn the_next_one_goes_where_the_nearest_cannot_and_no_junk_takes_its_place() {
     assert_eq!(there, [true, false, true]);
 }
 
-/// Files that travel by a shared folder: without a home every device judges them alike, whoever wrote what rests on the
-/// record of someone who is out. With one, a member hands none of that person's in: what it wrote on top has no effect for
-/// the others until a device of the owner's hands in all it holds.
+/// Files that travel by a shared folder: every device judges them alike, whoever wrote what rests on the record of someone
+/// who is out. With a home, a member hands none of that person's in: what it wrote on top has no effect for anyone until a
+/// device of the owner's hands in all it holds.
 #[test]
 fn devices_with_the_same_files_count_the_same() {
     for with_home in [false, true] {
@@ -84,11 +84,9 @@ fn devices_with_the_same_files_count_the_same() {
             e.account().verify_derivation().unwrap();
             files.each_ref().map(|(path, _)| e.record_verdict(path).unwrap())
         });
-        assert_eq!(verdicts.each_ref().map(|v| v[1] != "refused:clockJump"), [true, !with_home]);
-        let (Some(home), Some(sim)) = (&home, &mut sim) else {
-            assert_eq!(verdicts[0], verdicts[1]);
-            continue;
-        };
+        assert_eq!(verdicts[0], verdicts[1], "with a home: {with_home}");
+        assert_eq!(verdicts[0][1] == "refused:clockJump", with_home);
+        let (Some(home), Some(sim)) = (&home, &mut sim) else { continue };
         assert_eq!(files.each_ref().map(|(path, _)| sim.files.contains_key(path)), [false, true]);
         let src = MemSource::new();
         src.store_account(&f.account);
@@ -101,6 +99,6 @@ fn devices_with_the_same_files_count_the_same() {
         src.store_account(&f.account);
         let mut e = member_engine(&f, &f.host, &src, third, NOW + 4_000);
         sync_pass(&mut e, &src, home, sim, &f.host, NOW + 4_000);
-        assert_eq!(e.record_verdict(&files[1].0).unwrap(), verdicts[0][1]);
+        assert_ne!(e.record_verdict(&files[1].0).unwrap(), "refused:clockJump");
     }
 }

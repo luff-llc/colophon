@@ -884,6 +884,11 @@ record:GatewayToolCall.propose
 record:GatewayToolCall.save
 record:HeadRef
 record:Header
+record:HeldBack
+record:HeldBack.changes
+record:HeldBack.namespace
+record:HeldBack.waits_for
+record:HeldBackBy
 record:HistoryPage
 record:HistoryPage.entries
 record:HistoryPage.more
@@ -969,6 +974,7 @@ record:Notices
 record:Notices.activations
 record:Notices.came_second
 record:Notices.controllers_without_slot
+record:Notices.held_back
 record:Notices.no_home
 record:Notices.owed
 record:Notices.pending

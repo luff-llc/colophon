@@ -28,7 +28,7 @@ use crate::blobs::BlobRead;
 use super::offer::HomeHolds;
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
-use crate::v05::account::{decides, Changes, HeldRecords, Identity, Incoming};
+use crate::v05::account::{decides, Changes, HeldBack, HeldRecords, Identity, Incoming};
 use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
 use crate::v05::history::late::claims;
@@ -682,10 +682,6 @@ impl State {
             })
             .collect()
     }
-    /// Whether a home listed `path`.
-    fn is_listed(&self, path: &str) -> bool {
-        self.homes.values().any(|h| h.remote.contains_key(path))
-    }
     pub(super) fn has_skipped_intake(&self) -> bool {
         self.intake_skipped
     }
@@ -803,7 +799,7 @@ fn clock_key(path: &str) -> Option<(String, ClockKey)> {
 }
 
 /// The operation ID of the record at `path`.
-pub(super) fn id_of(path: &str) -> Option<String> {
+fn id_of(path: &str) -> Option<String> {
     clock_key(path).map(|(_, (_, _, id))| id)
 }
 
@@ -2021,6 +2017,7 @@ impl<S: RecordSource> Engine<S> {
         self.note_at_home(home, endpoint, &mut of_others, &stays);
         // Where one can't go now, a lower one within the bound may do.
         let mut again = true;
+        let mut asked = false;
         while std::mem::take(&mut again) {
             for (ns, key) in self.built_on(&of_others) {
                 let p = clock_path(&ns, &key);
@@ -2034,6 +2031,15 @@ impl<S: RecordSource> Engine<S> {
                     if !goes {
                         section.stays.insert(key);
                         again = true;
+                    }
+                }
+            }
+            // One of those that wait for their person stayed here: so does every other, and need not be tried.
+            if again && !std::mem::replace(&mut asked, true) {
+                for (ns, left) in self.account.left_behind_by_others(&|path| self.may_go(path)) {
+                    if let Some(section) = of_others.get_mut(&ns) {
+                        section.lacks.retain(|key| !left.contains_key(key));
+                        section.stays.extend(left.into_keys());
                     }
                 }
             }
@@ -2117,7 +2123,7 @@ impl<S: RecordSource> Engine<S> {
         let uncounted = if homes.is_empty() || homes.iter().flat_map(|home| &home.endpoints).any(|at| self.hands_in_all(at)) {
             BTreeSet::new()
         } else {
-            self.account.uncounted_now(&|path| self.exchange.is_listed(path))
+            self.account.uncounted_now(&|path| self.may_go(path))
         };
         self.exchange.counted_at = Some(self.account.head().0);
         if let Some(changed) = self.account.leave_uncounted(uncounted)? {
@@ -2142,25 +2148,44 @@ impl<S: RecordSource> Engine<S> {
     fn waits_for_its_person(&self, endpoint: &str, path: &str, bytes: &[u8]) -> bool {
         !self.hands_in_all(endpoint)
             && self.account.left_by_one_out(path, bytes)
-            && !self.exchange.is_listed(path)
-            && !self.exchange.picked.contains(path)
+            && !self.may_go(path)
     }
 
-    /// Those of them without which something this device wrote has no effect at a home.
-    pub(super) fn hold_back(&self) -> BTreeSet<String> {
+    /// Whether a home listed the very file held at `path`, or the person picked it.
+    fn may_go(&self, path: &str) -> bool {
+        let mut listed = self.exchange.homes.values().filter_map(|h| h.remote.get(path)).peekable();
+        self.exchange.picked.contains(path)
+            || listed.peek().is_some()
+                && self.ix.have.get(path).map(|have| super::hex(&have.sha)).is_some_and(|held| listed.any(|sha| *sha == held))
+    }
+
+    /// Where something this device wrote has no effect at a home without some of them.
+    pub(super) fn held_back(&self) -> Vec<HeldBack> {
         let homes = self.exchange_homes();
         if homes.is_empty() || homes.iter().flat_map(|home| &home.endpoints).any(|at| self.hands_in_all(at)) {
-            return BTreeSet::new();
+            return Vec::new();
         }
-        let may_go = |path: &str| self.exchange.is_listed(path) || self.exchange.picked.contains(path);
-        self.account.rests_on(&self.account.left_behind_by_others(&may_go))
+        let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for path in self.account.rests_on(&self.account.left_behind_by_others(&|path| self.may_go(path))) {
+            if let Some((ns, (_, author, id))) = clock_key(&path) {
+                out.entry(ns).or_default().push((author, id));
+            }
+        }
+        let one = |(namespace, waits_for): (String, Vec<_>)| HeldBack {
+            changes: self.account.too_far_ahead(&namespace),
+            namespace,
+            waits_for,
+        };
+        out.into_iter().map(one).collect()
     }
 
-    /// The person picked the change `id`, and it is written again.
-    pub(super) fn note_picked(&mut self, id: &str) {
-        let left = self.account.left_behind_by_others(&|_| false);
-        let picked = left.into_values().flat_map(BTreeMap::into_values).filter(|path| id_of(path).as_deref() == Some(id));
-        self.exchange.picked.extend(picked);
+    /// The person picked the changes whose records are at `paths`, and they are written again.
+    pub(super) fn note_picked(&mut self, paths: impl IntoIterator<Item = String>) {
+        let before = self.exchange.picked.len();
+        self.exchange.picked.extend(paths);
+        if self.exchange.picked.len() > before {
+            self.exchange.counted_at = None;
+        }
     }
 
     /// Take the records that others signed out of `lacking`, the paths that a home of a 1.0 library lacks, where this
@@ -2192,13 +2217,6 @@ impl<S: RecordSource> Engine<S> {
         for (ns, key) in stays.iter().filter_map(|path| clock_key(path)) {
             if let Some(section) = sections.get_mut(&ns) {
                 section.stays.insert(key);
-            }
-        }
-        // Of these none goes, so what lies within the bound without them has to do.
-        for (ns, left) in self.account.left_behind_by_others(&|path| self.exchange.is_listed(path) || self.exchange.picked.contains(path)) {
-            if let Some(section) = sections.get_mut(&ns) {
-                section.lacks.retain(|key| !left.contains_key(key));
-                section.stays.extend(left.into_keys());
             }
         }
         let h = &self.exchange.homes[home];
@@ -5132,6 +5150,10 @@ fn authority_retry_after(response: &Response) -> i64 {
         .map(|v| v.parse::<i64>().unwrap_or(86_400).min(86_400))
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+#[path = "stays_tests.rs"]
+mod stays_tests;
 
 #[cfg(test)]
 mod intake_tests {
