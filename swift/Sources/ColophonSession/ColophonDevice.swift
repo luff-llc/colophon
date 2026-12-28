@@ -53,7 +53,8 @@ public struct DeviceApp: Sendable {
     }
     /// Whether the records here, which nobody noted the key of, may be of another key than `member`: an app of this device found
     /// records that it had no key for, or the history here doesn't name `member`, as it does once that key was let in.
-    /// Every app that was there before the note asks this once.
+    /// Every app that was there before the note asks this once. Where another app or device writes the same records, the new key
+    /// can be in them before this app looks: then the older one isn't missed.
     private func mayBeOfAnotherKey(than member: String) throws -> Bool {
         try keychain.hasFoundWithoutKey() || !LibraryRecords.names(member, in: records.resolve())
     }
@@ -66,16 +67,20 @@ public struct DeviceApp: Sendable {
         try keychain.noteFoundWithoutKey()
     }
 
-    /// Notes the key this device has now. An app that can't says no less than before, and does it at its next start.
-    func noteOwnKey() async {
+    /// Notes the key this device has now. An app that can't does it at its next start. It throws only where that would be too
+    /// late: the records here may be of another key, and once this app syncs they name the new one.
+    func noteOwnKey() async throws {
+        let own = OwnKeys(in: privateContainer), isUnknown: Bool, member: String
         do {
             guard try keychain.hasMemberKey() else { return }
-            let member = try await KeyCustody.keyID(of: keychain.keys)
-            if try hasUnnotedRecords(), try mayBeOfAnotherKey(than: member) { try OwnKeys(in: privateContainer).noteUnknown() }
-            try OwnKeys(in: privateContainer).note(member)
-        } catch {
-            Logger(subsystem: "works.luff.colophon", category: "device").error("this device's key could not be noted")
-        }
+            member = try await KeyCustody.keyID(of: keychain.keys)
+            isUnknown = try hasUnnotedRecords() && ((try? mayBeOfAnotherKey(than: member)) ?? true)
+        } catch { return Self.logNotNoted() }
+        if isUnknown { try own.noteUnknown() }
+        do { try own.note(member) } catch { Self.logNotNoted() }
+    }
+    private static func logNotNoted() {
+        Logger(subsystem: "works.luff.colophon", category: "device").error("this device's key could not be noted")
     }
 }
 
@@ -152,7 +157,7 @@ public struct DeviceRequest: Sendable {
     static func open(_ app: DeviceApp, owner: any AsyncKeyProvider, listing: [MediumEntry]?) async throws -> DeviceOpening {
         try await app.keychain.finishReplacingKey()
         guard let note = try app.keychain.selected() else { return .noAccount }
-        await app.noteOwnKey()
+        try await app.noteOwnKey()
         let configuration = app.configuration(home: note.home.map { HomeConfiguration(endpoint: $0, label: note.homeLabel, transport: app.homeTransport) },
                                               owner: owner, keys: try app.keychain.keys(for: note))
         let medium = try app.records.resolve()
@@ -305,7 +310,7 @@ public struct DeviceRequest: Sendable {
                 note.history = try await session.worker.saveDeviceAuthority(to: app.keychain)
             }
             try app.keychain.setAccountForOpening(note)
-            await app.noteOwnKey()
+            try await app.noteOwnKey()
             return session
         } catch {
             session.stopSync()
@@ -364,7 +369,7 @@ public struct DeviceRequest: Sendable {
         let ownerID = try await KeyCustody.keyID(of: owner)
         let member = try await KeyCustody.keyID(of: app.keychain.keys)
         // Before the session is made, which goes by the note.
-        await app.noteOwnKey()
+        try await app.noteOwnKey()
         let configuration = app.configuration(home: destination, owner: owner)
         if let home {
             let join = ColophonJoin.recovery(configuration: configuration, account: account, home: home)

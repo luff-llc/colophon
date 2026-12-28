@@ -3408,7 +3408,8 @@ import ColophonHosts
 
         var first = phone
         first.keychain = second.keychain
-        #expect(try !first.knowsEarlierMembers() && !second.knowsEarlierMembers(), "records, and no key noted")
+        #expect(try !first.knowsEarlierMembers(), "records, and no key noted")
+        #expect(try !second.knowsEarlierMembers(), "records, and no key noted")
         let flow = fixture.flow(first, named: "Phone", ceremonies: ceremonies)
         await flow.start()
         await flow.signInWithPasskey()
@@ -3449,6 +3450,13 @@ import ColophonHosts
 
         var second = phone
         second.keychain = first.keychain
+        // It can't write that down: it doesn't open, as after a sync the history would name the new key.
+        let note = second.privateContainer.appendingPathComponent("own-keys")
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: second.privateContainer.path)
+        let closed = second
+        await #expect(throws: (any Error).self) { try await closed.noteOwnKey() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: second.privateContainer.path)
+        #expect(!FileManager.default.fileExists(atPath: note.path))
         let other = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
         await other.start()
         let opened = try #require(other.session, "\(other.state) \(String(describing: other.lastFailure))")
