@@ -447,11 +447,12 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// Removing the key `name` is part of a change that does more: the person sees all of it in Waiting Changes and
         /// finishes it there.
         case keyRemovedWithMore(name: String)
-        /// The device `name` was removed, and a key with its name stays: it may be the device's.
-        case deviceMayHoldKey(name: String)
+        /// The device `name` was removed, or the access of an app or agent (`isApp`), and a key that may be its own stays: `key` in Keys.
+        case deviceMayHoldKey(name: String, key: String? = nil, isApp: Bool = false)
         /// The device `device` was removed, and its key, `key` in Keys, is still one of the library's: the second step failed or
         /// was called off, or it is the last key that changes keys (`isLastOwner`). It can still change the library.
-        case removedDeviceKeyStays(device: String, key: String, isLastOwner: Bool)
+        /// `wasChosen`: it is the key the device may have held, which the person chose to remove too.
+        case removedDeviceKeyStays(device: String, key: String, isLastOwner: Bool, wasChosen: Bool = false)
         /// The change still waits: until `until`, when a home recorded it.
         case changeWaiting(until: Date?)
         /// Finishing the change would take back what someone wrote while it waited, or put out someone let in since: it
@@ -509,7 +510,7 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     public var isOfRemovedDevice = false
     /// The library was made with this key, which doesn't say whose it is, and its first device (or app) was removed: that one may still hold it.
     public var mayBeOfRemovedDevice = false
-    /// With `mayBeOfRemovedDevice`: one with its name is in the library. It may be the same one, let in again, that still uses the key.
+    /// With `mayBeOfRemovedDevice`: another one with its name, or one let in since, is in the library. It may be the same one, back, that still uses the key.
     public var removedDeviceMayBeBack = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
@@ -528,8 +529,10 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     /// The library has a key that doesn't say whose it is, with this device's name, or made with the library when this was its
     /// first device. Removing the device leaves that key: say so before, and point to Keys.
     public var mayHoldKey = false
-    /// That key, where it can go with the device if the person says so: a choice of its own beside the question
-    /// (`LibraryFlowWords.alsoRemoveKey`), off until they turn it on, for `removeDevice(_:alsoKey:)`. Nil where the key is the last
+    /// That key's name in Keys. Nil when several could be meant.
+    public var mayHoldKeyName: String?
+    /// That key, where it is the one the library was made with and can go with the device if the person says so: a choice of its
+    /// own beside the question (`LibraryFlowWords.alsoRemoveKey`), off until they turn it on, for `removeDevice(_:alsoKey:)`. Nil where the key is the last
     /// one that changes keys, is a computer's, or may be one's that is still in.
     public var offeredKey: LibraryKey?
     /// Removing it first makes this device a key of the library, for good: the question before the removal says so.
@@ -577,6 +580,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var makesThisDeviceAKey = false
     /// It made the library, with a key that doesn't say whose it is. Ending its access leaves that key: say so before, and point to Keys.
     public var mayHoldKey = false
+    /// That key's name in Keys.
+    public var mayHoldKeyName: String?
     var grantSequence: UInt64?
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes

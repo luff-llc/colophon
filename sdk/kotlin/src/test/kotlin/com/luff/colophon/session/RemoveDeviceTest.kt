@@ -461,7 +461,7 @@ class RemoveDeviceTest {
             val key = page().keys.single { it.id == KeyCustody.keyId(older) }
             val row = page().devices.single { !it.isThisDevice }
             assertEquals(null to true, row.keyId to row.mayHoldKey)
-            assertTrue("may hold a key" in words.device(row) && words.confirmRemoveDevice(row).lines.any { "which stays" in it })
+            assertTrue(row.offeredKey == null && "may hold a key" in words.device(row) && words.confirmRemoveDevice(row).lines.any { "which stays" in it })
             phone.flow.removeDevice(row)
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.RemovedDeviceMayHoldKey(name), phone.flow.notice.value, "${phone.session.lastError}")
             assertTrue(page().devices.none { it.id == row.id } && phone.session.libraryKeys.any { it.id == key.id })
@@ -476,30 +476,45 @@ class RemoveDeviceTest {
     fun aKeyADeviceMayHoldGoesWithItWhenThePersonSaysSo() = runBlocking<Unit> {
         val test = PhonesAtAHome("remove-also")
         try {
-            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet")
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet"); val older = SoftwareKeys(); val id = KeyCustody.keyId(older)
             val words = LibraryFlowWords("Taupe", "notes")
-            val address = test.library(phone)
-            test.sync(phone)
-            tablet.flow.start(); tablet.flow.signInWithPasskey(address)
-            test.sync(tablet); test.sync(phone)
-            fun row() = phone.flow.facts(phone.session.state.value).devices.single { !it.isThisDevice }
-            val older = SoftwareKeys(); val before = row()
-            assertEquals(null to null, before.offeredKey to words.alsoRemoveKey(before))
-            phone.session.appointHomes(listOf(), AdditionalController(older, before.name, ColophonDevice.OWNER_ROLES))
-            test.sync(phone)
-            val id = KeyCustody.keyId(older); val row = row()
-            assertEquals(id, row.offeredKey?.id)
-            assertTrue(words.alsoRemoveKey(row)!!.startsWith("Also remove the key “${row.name}”"))
+            val address = test.olderLibrary(phone, older)
+            test.madeAKey(tablet, address)
+            fun page() = tablet.flow.facts(tablet.session.state.value)
+            val row = page().devices.single { !it.isThisDevice }
+            assertEquals(id to "Owner", row.offeredKey?.id to words.alsoRemoveKey(row)?.substringAfter("“")?.substringBefore("”"))
+            assertTrue(row.mayHoldKey && row.keyId != null && row.keyId != id, "$row")
             assertTrue(words.confirmRemoveDevice(row).lines.any { "which stays unless you choose to remove it too" in it })
             // Nobody was shown a choice there.
-            phone.flow.removeDevice(row.copy(offeredKey = null), alsoKey = true)
-            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.AccessChanged, phone.flow.notice.value)
-            assertEquals(row.id, row().id)
+            tablet.flow.removeDevice(row.copy(offeredKey = null), alsoKey = true)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.AccessChanged, tablet.flow.notice.value)
+            assertEquals(listOf(row.id), page().devices.filter { !it.isThisDevice }.map { it.id })
 
-            phone.flow.removeDevice(row, alsoKey = true)
-            assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value, "${phone.session.lastError}")
-            val page = phone.flow.facts(phone.session.state.value)
-            assertTrue(page.devices.all { it.isThisDevice } && page.keys.none { it.id == id } && page.removedDeviceKeys.isEmpty())
+            tablet.flow.removeDevice(row, alsoKey = true)
+            assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value, "${tablet.session.lastError}")
+            val left = page()
+            assertTrue(left.devices.all { it.isThisDevice } && left.keys.none { it.id == id || it.id == row.keyId } && left.removedDeviceKeys.isEmpty())
+        } finally { test.close() }
+    }
+
+    /** The device is out and the change that removes the chosen key fails: the person hears which key stays, and Keys goes on saying it. */
+    @Test(timeout = 300_000)
+    fun aChosenKeyThatCouldNotBeRemovedIsSaidToStay() = runBlocking<Unit> {
+        val test = PhonesAtAHome("remove-also-fails")
+        try {
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet"); val older = SoftwareKeys(); val id = KeyCustody.keyId(older)
+            val words = LibraryFlowWords("Taupe", "notes")
+            test.madeAKey(tablet, test.olderLibrary(phone, older))
+            fun page() = tablet.flow.facts(tablet.session.state.value)
+            val row = page().devices.single { !it.isThisDevice }
+            tablet.signing = { if (page().devices.none { it.id == row.id } && page().keys.none { it.id == row.keyId }) throw IllegalStateException("not now") }
+            tablet.flow.removeDevice(row, alsoKey = true)
+            tablet.signing = {}
+            val said = LibraryFlowNotice.RemovedDeviceKeyStays(row.name, "Owner", wasChosen = true)
+            assertEquals<LibraryFlowNotice?>(said, tablet.flow.notice.value, "${tablet.session.lastError}")
+            assertTrue("the key “Owner”, which you chose to remove too," in words.notice(said) && "its key" !in words.notice(said), words.notice(said))
+            assertTrue(page().devices.none { it.id == row.id })
+            assertEquals(listOf(id), page().removedDeviceKeys.map { it.id })
         } finally { test.close() }
     }
 
@@ -559,10 +574,18 @@ class RemoveDeviceTest {
             val said = words.removedDeviceKey(left)
             assertTrue("“${lost.name}” was removed, but it may still hold a key" in said && "called “Owner” stays" in said, said)
             assertEquals(said, words.notice(LibraryFlowNotice.RemovedDeviceMayHoldKey(lost.name, "Owner")))
-            // One of its name was let in under a new ID: the key may be either's, and is offered with neither.
+            // One was let in since, under its name or another: the key may be either's. One that was in before is another.
             val back = out.copy(members = out.members + now.members.single { it.id == lost.id }.copy(id = "back", since = 98uL))
+            fun other(since: ULong) = out.copy(members = out.members + now.members.single { it.id == lost.id }.copy(id = "back", label = "New phone", since = since))
+            assertEquals(listOf(true, false), listOf(other(100uL), other(98uL)).map { page(it).removedDeviceKeys.single().removedDeviceMayBeBack })
+            // A computer called after the key works with it, whichever device was first: nobody is told to remove it.
+            fun computer(gone: ULong?) = now.copy(members = now.members.map { if (it.id == lost.id) it.copy(label = "Owner", revokedAt = gone) else it } +
+                now.members.single { it.id == lost.id }.copy(id = "computer", label = "Owner's device", since = 90uL))
+            val works = page(computer(null)).devices.filter { it.id == lost.id || it.id == "computer" }.associate { it.name to (it.mayHoldKey to it.offeredKey) }
+            assertEquals(mapOf("Owner" to (false to null), "Owner's device" to (true to null)), works)
+            assertTrue(page(computer(99uL)).removedDeviceKeys.isEmpty())
             val either = page(back).removedDeviceKeys.single()
-            assertTrue(either.removedDeviceMayBeBack && "If you use the one that is back, keep the key." in words.removedDeviceKey(either), words.removedDeviceKey(either))
+            assertTrue(either.removedDeviceMayBeBack && "if one shows it as its own key, keep it. If none does, remove it." in words.removedDeviceKey(either), words.removedDeviceKey(either))
             assertEquals("Owner", row.offeredKey?.name)
             // The computer that made the library works with this key.
             val computer = page(now.copy(members = now.members.map { if (it.id == lost.id) it.copy(label = "Owner's device") else it }))

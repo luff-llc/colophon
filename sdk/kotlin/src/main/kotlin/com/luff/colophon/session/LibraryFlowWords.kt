@@ -355,9 +355,9 @@ class LibraryFlowWords(
         LibraryFlowNotice.ReplacementUnfinished -> "Your new key was added, but the old one still opens your library. Choose ${Page.replaceKey} on the old one again to finish."
         LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first, or stop its change in ${Page.waitingChanges}."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
-        is LibraryFlowNotice.RemovedDeviceKeyStays -> "“${kind.name}” was removed, but its key can still change your library. " + removeKey(kind.key, kind.isLastOwner)
+        is LibraryFlowNotice.RemovedDeviceKeyStays -> "“${kind.name}” was removed, but ${if (kind.wasChosen) "the key “${kind.key}”, which you chose to remove too," else "its key"} can still change your library. " + removeKey(kind.key, kind.isLastOwner)
         is LibraryFlowNotice.RemovedDeviceMayHoldKey -> mayHoldKey(kind.name, kind.key)
-        is LibraryFlowNotice.RemovedDeviceKeyWaits -> "“${kind.name}” was removed, but its key can still change your library. It stops being a key ${at(kind.untilMs)}."
+        is LibraryFlowNotice.RemovedDeviceKeyWaits -> "“${kind.name}” was removed, but ${kind.chosenKey?.let { "the key “$it”, which you chose to remove too," } ?: "its key"} can still change your library. It stops being a key ${at(kind.untilMs)}."
         is LibraryFlowNotice.KeyRemovalEnded -> "“${kind.name}” is still a key of your library. Another change took effect before its removal, or someone stopped it. To remove it, choose ${Page.removeKey} again."
         is LibraryFlowNotice.ChangeNeedsProposal -> "Your library’s own rules make this change wait. Propose it with colophon on a computer that has your library’s key; it takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }
@@ -527,14 +527,14 @@ class LibraryFlowWords(
             key.removalEnded -> add("still a key: its removal ended without effect")
             key.madeMs != null -> add("added ${day(key.madeMs, nowMs)}")
         }
-        if (key.removedDevice != null) add(if (key.removedDeviceIsByName) (if (key.removedDeviceMayBeBack) "may be a removed device’s, or one’s that is back" else "may be a removed device’s") else "its device was removed")
+        if (key.removedDevice != null) add(if (key.removedDeviceIsByName) (if (key.removedDeviceMayBeBack) "may be a removed device’s, or another’s that is in your library" else "may be a removed device’s") else "its device was removed")
         if (key.changesKeys && !key.isWaiting) add("changes keys")
         key.lastUsedMs?.let { add("last used ${day(it, nowMs)}") }
     }.joinToString(" · ")
 
     /** Over the Library page for each of `facts.removedDeviceKeys`: a removed device's key is still a key. */
     fun removedDeviceKey(key: LibraryKey, nowMs: Long = System.currentTimeMillis()): String = if (key.removedDeviceMayBeBack)
-        "“${key.removedDevice}” was removed, and a device with that name is in your library again. A key called “${key.name}” may be either’s. If you use the one that is back, keep the key."
+        "“${key.removedDevice}” was removed. A key called “${key.name}” may be its own, or that of a device that is in your library. Open Library > Keys on your other devices: if one shows it as its own key, keep it. If none does, ${if (key.isLastOwner) "add another key first, then remove it" else "remove it"}."
         else if (key.removedDeviceIsByName) mayHoldKey(key.removedDevice ?: key.name, key.name) else "“${key.removedDevice}” was removed, but its key can still change your library. " + when {
         !key.isBeingRemoved -> removeKey(key.name, key.isLastOwner)
         key.removingAtMs?.let { it <= nowMs } != true -> "It stops being a key ${at(key.removingAtMs)}."

@@ -134,6 +134,18 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
         return checkNotNull(phone.flow.facts(phone.session.state.value).libraryAddress)
     }
 
+    /** The library's address, once [phone] made it as one was before its first key named a device: [first], called "Owner", names nobody. */
+    suspend fun olderLibrary(phone: Phone, first: AsyncKeyProvider): String {
+        val home = HomeConfiguration("$base/", "Home", request = { relay.start(it); relay.memberRequest(it) }, transport = relay.transport())
+        val made = ColophonDevice.create(phone.app, home, SoftwareKeys(), additionalControllers = listOf(
+            AdditionalController(passkey, "Passkey", ColophonDevice.OWNER_ROLES), AdditionalController(first, "Owner", ColophonDevice.OWNER_ROLES)))
+        passkey.userHandle = made.libraryId!!.toByteArray()
+        repeat(3) { pass(1000); made.syncNow(); relay.tick() }
+        made.shutdown()
+        phone.launch().start()
+        return checkNotNull(phone.flow.facts(phone.session.state.value).libraryAddress)
+    }
+
     fun phoneNamed(name: String): Phone = phones.single { it.name == name }
 
     fun pass(ms: Long) { now.addAndGet(ms) }

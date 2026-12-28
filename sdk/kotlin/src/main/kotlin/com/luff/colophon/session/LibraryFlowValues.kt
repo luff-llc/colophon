@@ -49,12 +49,12 @@ sealed class LibraryFlowNotice {
      * access was to end still has it, because the rest failed.
      */
     data class BecameKeyAnd(val other: LibraryFlowNotice, val stillIn: String? = null) : LibraryFlowNotice()
-    /** Device [name] was removed, but its key [key] is still one of the library's: the person removes it in Keys. */
-    data class RemovedDeviceKeyStays(val name: String, val key: String, /** No other key changes keys: another one is added first. */ val isLastOwner: Boolean = false) : LibraryFlowNotice()
+    /** Device [name] was removed, but its key [key] is still one of the library's: the person removes it in Keys. [wasChosen]: it is the key the device may have held, which they chose to remove too. */
+    data class RemovedDeviceKeyStays(val name: String, val key: String, /** No other key changes keys: another one is added first. */ val isLastOwner: Boolean = false, val wasChosen: Boolean = false) : LibraryFlowNotice()
     /** Device [name] was removed. An older key, called [key] in Keys, which may be its own, stays ([LibraryDevice.mayHoldKey]): the person looks there. */
     data class RemovedDeviceMayHoldKey(val name: String, val key: String = name) : LibraryFlowNotice()
-    /** Device [name] was removed; its key goes too, but only once the library's delay is over: until [untilMs], when known. */
-    data class RemovedDeviceKeyWaits(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** Device [name] was removed; its key goes too, but only once the library's delay is over: until [untilMs], when known. [chosenKey]: that key's name, where the device only may have held it and the person chose to remove it too. */
+    data class RemovedDeviceKeyWaits(val name: String, val untilMs: Long?, val chosenKey: String? = null) : LibraryFlowNotice()
     /** Key [name] stays: another change took effect before its removal, or someone stopped it ([LibraryKey.removalEnded]). */
     data class KeyRemovalEnded(val name: String) : LibraryFlowNotice()
     /** The library's own rules make this change wait: a computer with its key proposes it, for [untilMs]. */
@@ -209,7 +209,7 @@ data class LibraryKey(
     val removedDevice: String? = null,
     /** [removedDevice] may have held it: it is an older key, which names no holder. It has the device's name, or the library was made with it and that was its first device. */
     val removedDeviceIsByName: Boolean = false,
-    /** One with that name is in the library: it may be the same one, let in again, that still uses the key. Only with [removedDeviceIsByName]. */
+    /** Another one with that name, or one let in since, is in the library: it may be the same one, back, that still uses the key. Only with [removedDeviceIsByName]. */
     val removedDeviceMayBeBack: Boolean = false,
     /**
      * Its removal, asked for on this device, waits no more and it is still a key: another change took effect first, which
@@ -265,8 +265,8 @@ data class LibraryDevice(
     /** That key's name in Keys. */
     val mayHoldKeyName: String? = null,
     /**
-     * That key, where it can go with the device if the person says so: a choice of its own beside the question, off until they
-     * turn it on ([DeviceLibraryFlow.removeDevice] with `alsoKey`). Null where the key is the last one that changes keys, is a
+     * That key, where it is the one the library was made with and can go with the device if the person says so: a choice of its
+     * own beside the question, off until they turn it on ([DeviceLibraryFlow.removeDevice] with `alsoKey`). Null where the key is the last one that changes keys, is a
      * computer's, or may be one's that is still in.
      */
     val offeredKey: LibraryKey? = null,

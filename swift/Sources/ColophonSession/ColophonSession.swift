@@ -25,7 +25,7 @@ import Observation
     @ObservationIgnored var pendingDeviceRecords: [String: String] = [:]
     public private(set) var libraryID: String?
     public private(set) var memberID: String?
-    public private(set) var members: [AccountMember] = []
+    public internal(set) var members: [AccountMember] = []
     private(set) var combinedInto: LibrarySuccessor?
     /// The namespaces this device's key writes as an everyday act of an app the library granted them to. The law puts
     /// those writes at its use level: nothing there asks for a person.
