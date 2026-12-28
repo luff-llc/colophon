@@ -855,19 +855,34 @@ class DeviceLibraryFlow(
      * Opens the library at [address] (the line a Library page shows) with the person's passkey: one system prompt. The
      * passkey must be one of the library's; nothing is made when it is not.
      */
-    suspend fun signInWithPasskey(address: String) = act { choosable(address)?.let { reaching { signIn(it, passkeys.authenticator()) } } }
+    suspend fun signInWithPasskey(address: String) {
+        var asks = false
+        act { choosable(address)?.let { reaching { asks = signIn(it, passkeys.authenticator()) } } }
+        if (asks) asksWithNewKey(withPasskey = true)
+    }
 
     /**
      * Opens the person's library with its passkey alone: the passkey names the library, and [LibraryFlowSettings.locate]
      * says where it lives, else it is asked for at the app's own home. One system prompt picks the passkey. Beside the
      * library this app has, when there is one, as [useExistingLibrary].
      */
-    suspend fun signInWithPasskey() = act {
+    suspend fun signInWithPasskey() {
+        var asks = false
+        act { asks = signInToItsLibrary() }
+        if (asks) asksWithNewKey(withPasskey = true)
+    }
+    /** As [signIn]. */
+    private suspend fun signInToItsLibrary(): Boolean {
         if (!canUseAnotherLibrary) throw SessionError.DestinationChanged()
-        val (target, passkey) = libraryOfPasskey() ?: run { _notice.value = LibraryFlowNotice.PasskeyNotForLibrary; return@act }
-        if (state.value !is LibraryFlowState.Open) return@act reaching { signIn(target, passkey) }
-        if (target.libraryId == session?.libraryId) { _notice.value = LibraryFlowNotice.AlreadyThisLibrary; return@act }
+        val (target, passkey) = libraryOfPasskey() ?: run { _notice.value = LibraryFlowNotice.PasskeyNotForLibrary; return false }
+        if (state.value !is LibraryFlowState.Open) {
+            var asks = false
+            reaching { asks = signIn(target, passkey) }
+            return asks
+        }
+        if (target.libraryId == session?.libraryId) { _notice.value = LibraryFlowNotice.AlreadyThisLibrary; return false }
         beside { journeys.joinWithPasskey(target, passkey); beginJourney() }
+        return false
     }
 
     /** Nothing opened yet and the passkey's library can't be reached: the person tries again, or starts one here. */
@@ -879,7 +894,8 @@ class DeviceLibraryFlow(
         }
     }
 
-    private suspend fun signIn(target: LibraryAddress, passkey: PasskeyAuthenticator) {
+    /** True when this app was removed after it left: it owes itself a new key, and asks with that ([asksWithNewKey]). */
+    private suspend fun signIn(target: LibraryAddress, passkey: PasskeyAuthenticator): Boolean {
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
         val previous = app.notes.read()
         val found = state.value as? LibraryFlowState.FoundRecords
@@ -887,39 +903,38 @@ class DeviceLibraryFlow(
         if (local != null && local == found?.library && local != target.libraryId && (previous == null || previous.account == local)) {
             journeys.joinWithPasskey(target, passkey)
             beginJourney()
-            return
+            return false
         }
         if (found != null && (local == null || local != found.library) ||
             local != null && local != target.libraryId ||
             previous != null && previous.account != target.libraryId) throw SessionError.DestinationChanged()
         // A device that can't keep its keys is told so with nothing written.
-        app.memberKeyId()
+        val key = app.memberKeyId(); val named = DeviceAuthority.names(key, app.medium)
         val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, previous?.passkey)
         app.notes.write(attempt)
         try {
             try { letInWithPasskey(attempt, passkey) }
-            catch (e: JoinError.Rejected) {
-                if (e.detail != ColophonJoin.OWN_KEY_REMOVED || app !== original || journeys.hasPair || !app.canReplaceMemberKey) throw e
-                // It was removed after it left: it asks with a new key, as [askToBeLetInAgain] does, and the passkey answers. When the
-                // person closes that prompt, it goes on waiting.
+            catch (e: JoinError.OwnKeyRemoved) {
+                if (app !== original || journeys.hasPair || !app.canReplaceMemberKey) throw e
                 app.checkReplaceMemberKey()
                 ColophonDevice.owe(app, target.libraryId, target)
                 candidate = null
                 machine.reset()
-                ColophonDevice.settleRemoval(app)
-                waitForAnswer()
-                if (state.value is LibraryFlowState.Waiting) letInWithPasskey(app.notes.read() ?: throw SessionError.DestinationChanged(), passkeys.authenticator())
+                _state.value = LibraryFlowState.Starting
+                return true
             }
         }
         catch (e: Exception) {
             // Never clear a different selection, or a passkey already saved by a successful sign-in.
             if (app.notes.read() == attempt) {
                 if (previous != null) app.notes.write(previous)
-                else if (local != null) app.notes.clear()
+                // The passkey let this key in, and only the home doesn't know yet: the library here is this app's.
+                else if (local != null) { if (named || !DeviceAuthority.names(key, app.medium)) app.notes.clear() }
                 else if (DeviceAuthority.localLibrary(app.medium, app.now()) == null) ColophonDevice.leave(app)
             }
             throw e
         }
+        return false
     }
 
     /**
@@ -1064,7 +1079,10 @@ class DeviceLibraryFlow(
     suspend fun askToBeLetInAgain(withPasskey: Boolean = false) {
         var asks = false
         act { asks = askAfterRemoval() }
-        if (!asks) return
+        if (asks) asksWithNewKey(withPasskey)
+    }
+    /** What this app owes itself is noted: it takes its new key and asks, and with [withPasskey] the person's passkey answers. */
+    private suspend fun asksWithNewKey(withPasskey: Boolean) {
         // From here a failure doesn't lead back to the library: it is closed, and Try Again goes on asking.
         act {
             ColophonDevice.settleRemoval(original)
@@ -1198,10 +1216,16 @@ class DeviceLibraryFlow(
 
     private suspend fun letInWithPasskey(note: DeviceNote, passkey: PasskeyAuthenticator) {
         if (app.notes.read()?.account != note.account) throw SessionError.DestinationChanged()
-        app.memberKeyId()
+        val key = app.memberKeyId(); val named = DeviceAuthority.names(key, app.medium)
         var descriptor: ByteArray? = null
-        val session = ColophonDevice.letIn(app, passkey) { found ->
-            found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore)
+        val session = try {
+            ColophonDevice.letIn(app, passkey) { found -> found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            // Let in here, and the home doesn't know yet: the library opens as at the next start, and its sync says it to the home.
+            if (named || !DeviceAuthority.names(key, app.medium)) throw e
+            machine.reset(); launch()
+            if (state.value !is LibraryFlowState.Open) throw e
+            return
         }
         descriptor?.let(::storeDescriptor)
         ColophonDevice.keepsItsOwnSigner(app, session, deviceOwner)

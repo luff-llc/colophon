@@ -10,8 +10,10 @@ import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountVerifyHistory
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -335,24 +337,37 @@ object ColophonDevice {
         if (DeviceAuthority.localLibrary(app.medium, app.now())?.let { it != note.account } == true)
             throw SessionError.DestinationChanged()
         val home = note.home
-        val session = if (home != null) {
-            ColophonJoin.recoverWithPasskey(app.configuration(note, NoOwner), note.account, home, passkey, note.passkey) { found ->
-                // An app that left this library kept its records: they are in use again once the passkey opened the library.
-                ColophonSession(app.configuration(note, owner(found))).also { it.worker.takeUp() }
-            }
-        } else {
-            val id = note.passkey ?: throw SessionError.OwnerRequired()
-            val entries = app.medium.listing().map { it.path }.filter { it.startsWith("authority/") || it.startsWith("receipts/") }
-                .sorted().map { ByteString(app.medium.read(it)) }
-            if (entries.isEmpty()) throw SessionError.NotReady()
-            val found = accountCurrentWebauthnController(entries, id, app.now())?.let { OwnerPasskey.of(it) } ?: throw SessionError.OwnerRequired()
-            val opened = restore(app, app.configuration(note, owner(found)), note)
+        if (home != null) {
+            val key = app.memberKeyId(); val named = DeviceAuthority.names(key, app.medium)
+            var takenUp = false
             try {
-                opened.approveOwnRequest()
-                if (opened.phase != SessionPhase.Ready && opened.phase != SessionPhase.Refreshing) throw SessionError.NotReady()
-            } catch (e: Exception) { opened.shutdown(); throw e }
-            opened
+                val session = ColophonJoin.recoverWithPasskey(app.configuration(note, NoOwner), note.account, home, passkey, note.passkey) { found ->
+                    // An app that left this library kept its records: the session reads them as a library in use.
+                    ColophonSession(app.configuration(note, owner(found))).also { takenUp = it.worker.takeUp() }
+                }
+                return letIn(app, note, session)
+            } catch (e: Throwable) {
+                // They are again those of a library it left, unless the passkey let this key in here: that is kept, and sent later.
+                if (takenUp && (named || !DeviceAuthority.names(key, app.medium))) withContext(NonCancellable) {
+                    try { onRecords(app, note) { it.worker.leave() } } catch (f: Exception) { e.addSuppressed(f) }
+                }
+                throw e
+            }
         }
+        val id = note.passkey ?: throw SessionError.OwnerRequired()
+        val entries = app.medium.listing().map { it.path }.filter { it.startsWith("authority/") || it.startsWith("receipts/") }
+            .sorted().map { ByteString(app.medium.read(it)) }
+        if (entries.isEmpty()) throw SessionError.NotReady()
+        val found = accountCurrentWebauthnController(entries, id, app.now())?.let { OwnerPasskey.of(it) } ?: throw SessionError.OwnerRequired()
+        val session = restore(app, app.configuration(note, owner(found)), note)
+        try {
+            session.approveOwnRequest()
+            if (session.phase != SessionPhase.Ready && session.phase != SessionPhase.Refreshing) throw SessionError.NotReady()
+        } catch (e: Exception) { session.shutdown(); throw e }
+        return letIn(app, note, session)
+    }
+    /** The passkey let this app in: its note says so. */
+    private suspend fun letIn(app: DeviceApp, note: DeviceNote, session: ColophonSession): ColophonSession {
         val id = KeyCustody.keyId(session.worker.configuration.ownerController)
         if (app.notes.read()?.account != note.account) { session.shutdown(); throw SessionError.DestinationChanged() }
         app.notes.write(note.copy(passkey = id, asked = null, signsWithPasskey = true))

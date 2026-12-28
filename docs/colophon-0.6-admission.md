@@ -84,7 +84,7 @@ That is sufficient. The same passkey admits a device from any other member devic
   6. `ColophonSession.approveOwnRequest` scans the device's own stored request envelope, opens the
      passkey's own slot by PRF (`SessionWorker.withOwner`, `unlockOwner`) and signs a `grant`
      (`SessionWorker.approve`);
-  7. it syncs up to `ATTEMPTS` times, then throws `unavailable` with the grant stored.
+  7. it syncs up to `ATTEMPTS` times, then throws `unavailable` with the grant stored. Whatever it throws, the session is shut down.
 - `recoverWithPasskey` is `recovery(...)` (seq 1, the account ID as head) followed by the same
   steps.
 - The JavaScript session (`js/src/session/`) has no join-at-head or passkey-join surface.

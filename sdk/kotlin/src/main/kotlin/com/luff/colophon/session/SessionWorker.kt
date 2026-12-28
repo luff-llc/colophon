@@ -1792,8 +1792,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         engine?.lock(); engine = null
         journal.left = true; journal.setupPending = false; saveJournal()
     }
-    /** The records count again as a library in use, as before [leave]: the next opening reads them. */
-    suspend fun takeUp() = gated { loadJournal(); if (journal.left) { journal.left = false; saveJournal() } }
+    /** The records count again as a library in use, as before [leave]: the next opening reads them. False when they were in use. */
+    suspend fun takeUp(): Boolean = gated {
+        loadJournal()
+        journal.left.also { if (it) { journal.left = false; saveJournal() } }
+    }
     suspend fun rejoin(keys: AsyncKeyProvider): SessionSnapshot = gated {
         loadJournal()
         engine?.lock(); engine = null; memberOpened = false
