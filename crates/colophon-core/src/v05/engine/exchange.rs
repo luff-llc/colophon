@@ -2186,7 +2186,7 @@ impl<S: RecordSource> Engine<S> {
 
     /// Take the records that others signed out of `lacking`, the paths that a home of a 1.0 library lacks, where this
     /// device needn't hand them in: their writers do that, or never do. What a device wrote and never sent under a key
-    /// that is out waits for its person.
+    /// that is out stays on it.
     fn by_others(&self, endpoint: &str, lacking: &mut Vec<String>) -> BTreeMap<String, AtHome> {
         let mut out: BTreeMap<String, AtHome> = BTreeMap::new();
         if self.hands_in_all(endpoint) {

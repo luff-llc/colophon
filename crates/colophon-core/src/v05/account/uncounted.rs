@@ -1,8 +1,7 @@
 //! Records held here whose writer is out, which the entry that ended it didn't keep, and which no home is known to have.
 //! What a device wrote and never sent under an earlier key of its own is the usual case (`unsent.rs`).
 //!
-//! **They don't leave this device unasked** (`Engine::waits_for_its_person`). That is the guard, and it doesn't turn on
-//! any clock.
+//! **They never leave this device** (`Engine::stays_here`). That is the guard, and it doesn't turn on any clock.
 //!
 //! **Nor do their clocks count here**, so that nothing waits for them. If they counted, this device alone would take a
 //! record far above the rest for one within the bound ([`crate::v05::records::Reach`]). Whatever it wrote next would lie
