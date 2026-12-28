@@ -430,6 +430,10 @@ struct Home {
     authority_conflict: bool,
     /// Whether this pass asked for the history though the home's head covers nothing new.
     asked_past_head: bool,
+    /// The home said it is busy (429, or 503 with `Retry-After`): not before this time (the
+    /// engine's clock, ms), jittered. Kept across passes; [`Engine::exchange_retry_at`] hands it
+    /// to the host, which schedules the next pass with this home for then.
+    busy_until: Option<i64>,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -493,7 +497,7 @@ struct Home {
     confirmed: BTreeSet<String>,
     /// Something went wrong since the latest pass began: `confirmed` counts for nothing.
     faulted: bool,
-    /// A batch failed for a reason that may pass (429, 5xx): the rest of this pass reads singly.
+    /// A batch failed for a reason that may pass (5xx, a malformed answer): the rest of this pass reads singly.
     batch_off_pass: bool,
     /// The home said in [`readers::HEADER`] that it keeps readers: it is told what this app reads.
     keeps_readers: bool,
@@ -512,6 +516,14 @@ struct Home {
     readers_at_ms: Option<i64>,
     /// Where this engine got no further though the home has more.
     cannot_follow: Option<Stopped>,
+}
+impl Home {
+    /// The time it asked to be left alone until, while that is ahead. One further ahead than any
+    /// home can ask for is from before a clock correction, and counts no more.
+    fn busy_at(&self, now: i64) -> Option<i64> {
+        self.busy_until
+            .filter(|at| (1..=BUSY_LONGEST_MS).contains(&at.saturating_sub(now)))
+    }
 }
 impl Default for Home {
     fn default() -> Self {
@@ -532,6 +544,7 @@ impl Default for Home {
             authority_refused: false,
             authority_conflict: false,
             asked_past_head: false,
+            busy_until: None,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -1006,10 +1019,17 @@ impl<S: RecordSource> Engine<S> {
             .first()
             .map(|e| base_of(e))
             .ok_or_else(|| malformed("the home names no endpoint"))?;
+        let now = self.account.now_ms();
         loop {
             let h = self.exchange.homes.entry(home.to_string()).or_default();
             if h.inflight.is_some() {
                 return Ok(Step::Waiting);
+            }
+            // It asked for time, so it is asked nothing before then, whichever pass this is.
+            if h.busy_at(now).is_some() {
+                h.awaiting = None;
+                h.provided = None;
+                h.halted = true;
             }
             if let Some((ticket, item)) = h.awaiting.take() {
                 if h.provided.as_ref().is_some_and(|(t, _)| *t == ticket) {
@@ -2281,7 +2301,7 @@ impl<S: RecordSource> Engine<S> {
         let Some(paths::Kind::Op { author, .. }) = paths::classify(path) else {
             return;
         };
-        let until = self.account.now_ms().saturating_add(authority_retry_after(r).max(60) * 1_000);
+        let until = self.account.now_ms().saturating_add(seconds_named(r, DAY_S).unwrap_or(0).max(60) * 1_000);
         let h = self.home_mut(home);
         h.full.insert(author, until);
         let queue = std::mem::take(&mut h.queue);
@@ -2899,6 +2919,39 @@ impl<S: RecordSource> Engine<S> {
             self.on_peer_head(peer, &response, &mut report)?;
             return Ok(report);
         }
+        // A busy home (429, or 503 with `Retry-After`) is asked nothing more this pass, whatever
+        // the request was: a batch is not split into single reads against it. What was pulled is
+        // kept, and the host is handed the time to try again (`exchange_retry_at`).
+        // A head the home says it cannot sign yet (a 503 for `/head` that names a result, as at a
+        // fork) does not end the pass: it goes on to the history, which is how a device learns
+        // why. Any other body, as a proxy's page, is no such word: that home is busy.
+        let busy = if matches!(tag, Tag::Head | Tag::RefreshHead)
+            && response.status == 503
+            && names_a_result(&response.body)
+        {
+            None
+        } else if matches!(tag, Tag::PutRecord { .. }) && writer_is_full(&response) {
+            // Only what one writer writes without effect has no more room today (`on_full`). The rest goes on.
+            None
+        } else {
+            busy_delay_ms(&response)
+        };
+        if let Some(delay) = busy {
+            let now = self.account.now_ms();
+            let jitter = self.busy_jitter(home, ticket, delay);
+            let h = self.home_mut(home);
+            h.busy_until = Some(now.saturating_add(delay).saturating_add(jitter));
+            h.last_item = None;
+            report.faults.push(Fault::Status {
+                home: home.into(),
+                status: response.status,
+            });
+            self.halt(home);
+            if pulls {
+                self.flush_pulled(home, &mut report)?;
+            }
+            return Ok(report);
+        }
         // Who follows is asked beside the pass: only a missing call is answered, and no refusal of
         // it ends the pass.
         if tag == Tag::Readers {
@@ -3015,7 +3068,7 @@ impl<S: RecordSource> Engine<S> {
             }
             Tag::PullBatch { items } => self.on_batch(home, items, &response, &mut report)?,
             Tag::PutRecord { path, sha } => {
-                if response.status == 429 && refusal_result(&response.body).as_deref() == Some("refused:overQuota") {
+                if writer_is_full(&response) {
                     self.on_full(home, &path, &response);
                 }
                 self.on_put(home, &path, &sha, false, &response, &mut report)
@@ -3059,6 +3112,24 @@ impl<S: RecordSource> Engine<S> {
             self.flush_pulled(home, &mut report)?;
         }
         Ok(report)
+    }
+
+    /// Up to a quarter of `delay`, at most a minute, from this device's identity, the home, the
+    /// time and the ticket: devices a home turned away together come back spread out.
+    fn busy_jitter(&self, home: &str, ticket: u64, delay: i64) -> i64 {
+        let me = match self.account.me() {
+            crate::v05::account::Standing::Controller(c) => c.id,
+            crate::v05::account::Standing::Member(m) => m.member.id,
+            crate::v05::account::Standing::Unknown(id) => id,
+        };
+        let seed = format!(
+            "colophon/busy-jitter\n{me}\n{home}\n{}\n{ticket}",
+            self.account.now_ms()
+        );
+        let d = super::sha(seed.as_bytes());
+        let x = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
+        let bound = u64::try_from((delay / 4).clamp(0, BUSY_JITTER_CAP_MS)).unwrap_or(0);
+        i64::try_from(x % bound.saturating_add(1)).unwrap_or(0)
     }
 
     fn halt(&mut self, home: &str) {
@@ -4071,7 +4142,7 @@ impl<S: RecordSource> Engine<S> {
                 .map_or(0, |d| d.delay_seconds);
             let delay_seconds = previous.saturating_mul(2).clamp(5, 3600);
             // Cool the refused authority upload. Reads and independent writes still run.
-            let retry_after = authority_retry_after(r);
+            let retry_after = retry_after_s(r).unwrap_or(0);
             h.deferred_authority = Some(DeferredAuthority {
                 seq: entry.seq,
                 digest: entry.env.digest,
@@ -4750,7 +4821,8 @@ impl<S: RecordSource> Engine<S> {
     /// a fresh call. Anything else fails the batch as a whole, nothing of it is used, and its
     /// records are read singly in this same pass: a home that does not serve batches (any 4xx
     /// but 429) is not asked again this session; one that failed for a reason that may pass
-    /// (429, 5xx, a malformed answer) is not asked again this pass. A batch never fails a pass.
+    /// (5xx, a malformed answer) is not asked again this pass. A batch never fails a pass, but a
+    /// busy home (429, or 503 with `Retry-After`) ends it before this: nothing is read singly.
     fn on_batch(
         &mut self,
         home: &str,
@@ -4831,6 +4903,28 @@ impl<S: RecordSource> Engine<S> {
         self.unbatch_queue(home);
         self.queue_pulls(home, items, true);
         Ok(())
+    }
+
+    /// When `home` may be asked again, when it answered a request of a pass busy (429, or 503
+    /// with `Retry-After`) and that time is still ahead: the engine's clock, in ms. The home's
+    /// `Retry-After` ([`retry_after_s`]; 5 s when it names no whole seconds), plus up to a quarter
+    /// more (at most a minute) so devices told the same do not return together. The pass that met
+    /// it was ended there. One begun before this time asks nothing and is done at once, which is no
+    /// sync: a host looks here first, and runs the next pass with this home at this time.
+    pub fn exchange_retry_at(&self, home: &str) -> Option<i64> {
+        let now = self.account.now_ms();
+        self.exchange
+            .homes
+            .get(home)
+            .and_then(|h| h.busy_at(now))
+    }
+
+    /// The host's clock was set back and the engine's never is, so a busy home's time could not come
+    /// for as long as that took. It is dropped: the host keeps to its own clock for the wait.
+    pub(super) fn forget_busy(&mut self) {
+        for h in self.exchange.homes.values_mut() {
+            h.busy_until = None;
+        }
     }
 
     /// Whether `home` serves batch record reads, as far as this session has learned: `None`
@@ -5176,11 +5270,48 @@ fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
-fn authority_retry_after(response: &Response) -> i64 {
+/// A busy home that names no whole seconds is left alone this long.
+const BUSY_DEFAULT_S: i64 = 5;
+/// The longest any `Retry-After` is honoured, whichever answer carries it.
+pub const RETRY_AFTER_CAP_S: i64 = 3_600;
+const DAY_S: i64 = 86_400;
+const BUSY_JITTER_CAP_MS: i64 = 60_000;
+/// The longest a busy home is left alone: the cap, and the most that is added to it.
+pub const BUSY_LONGEST_MS: i64 = RETRY_AFTER_CAP_S * 1_000 + BUSY_JITTER_CAP_MS;
+
+/// The `Retry-After` of any answer in whole seconds, from 1 to an hour, or `None` when it has none
+/// or one that isn't whole seconds (a date).
+pub fn retry_after_s(response: &Response) -> Option<i64> {
+    seconds_named(response, RETRY_AFTER_CAP_S)
+}
+
+/// The same with a cap of its own. A home that is full for a writer says so until the day is over (`on_full`): nothing
+/// else waits for that, so it is taken at its word for a day.
+fn seconds_named(response: &Response, cap: i64) -> Option<i64> {
     header(response, "Retry-After")
         .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .map(|v| v.parse::<i64>().unwrap_or(86_400).min(86_400))
-        .unwrap_or(0)
+        .map(|v| v.parse::<i64>().unwrap_or(cap).clamp(1, cap))
+}
+
+/// Whether the answer to a record says that the home takes no more today of what its writer writes without effect. That is
+/// no busy home: it takes every other record.
+pub fn writer_is_full(response: &Response) -> bool {
+    response.status == 429 && refusal_result(&response.body).as_deref() == Some("refused:overQuota")
+}
+
+/// How long a busy answer asks the device to wait, in ms: a 429, or a 503 with a `Retry-After`. Any
+/// other answer is not busy; a bare 503 stays a single request's fault.
+fn busy_delay_ms(response: &Response) -> Option<i64> {
+    let busy = response.status == 429
+        || response.status == 503 && header(response, "Retry-After").is_some();
+    busy.then(|| retry_after_s(response).unwrap_or(BUSY_DEFAULT_S) * 1_000)
+}
+
+/// Whether an error answer's body carries a result (`{"result":"unavailable"}`).
+fn names_a_result(body: &[u8]) -> bool {
+    body.len() <= 64 * 1024
+        && serde_json::from_slice::<Value>(body)
+            .is_ok_and(|v| v.get("result").is_some_and(Value::is_string))
 }
 
 #[cfg(test)]
@@ -5192,19 +5323,20 @@ mod intake_tests {
     use super::*;
 
     #[test]
-    fn authority_retry_after_is_capped_and_a_backward_clock_can_retry() {
+    fn a_retry_after_is_capped_and_a_backward_clock_can_retry() {
         let response = |value: &str| Response {
             status: 422,
             headers: vec![("Retry-After".into(), value.into())],
             body: Vec::new(),
         };
-        assert_eq!(authority_retry_after(&response("172800")), 86_400);
+        assert_eq!(retry_after_s(&response("172800")), Some(3_600));
         assert_eq!(
-            authority_retry_after(&response("999999999999999999999")),
-            86_400
+            retry_after_s(&response("999999999999999999999")),
+            Some(3_600)
         );
-        assert_eq!(authority_retry_after(&response("120")), 120);
-        assert_eq!(authority_retry_after(&response("-1")), 0);
+        assert_eq!(retry_after_s(&response("120")), Some(120));
+        assert_eq!(retry_after_s(&response("0")), Some(1));
+        assert_eq!(retry_after_s(&response("-1")), None);
         let deferred = DeferredAuthority {
             seq: 3,
             digest: String::new(),
@@ -5217,6 +5349,37 @@ mod intake_tests {
         assert!(deferred.waiting(100));
         assert!(deferred.waiting(199));
         assert!(!deferred.waiting(200));
+    }
+
+    #[test]
+    fn a_busy_answer_names_a_capped_wait() {
+        let response = |status: u16, retry: Option<&str>| Response {
+            status,
+            headers: retry
+                .map(|v| vec![("retry-after".into(), v.into())])
+                .unwrap_or_default(),
+            body: Vec::new(),
+        };
+        assert_eq!(busy_delay_ms(&response(503, Some("30"))), Some(30_000));
+        assert_eq!(busy_delay_ms(&response(503, Some(" 0 "))), Some(1_000));
+        assert_eq!(
+            busy_delay_ms(&response(503, Some("172800"))),
+            Some(3_600_000)
+        );
+        assert_eq!(
+            busy_delay_ms(&response(503, Some("99999999999999999999999"))),
+            Some(3_600_000)
+        );
+        assert_eq!(busy_delay_ms(&response(503, None)), None);
+        assert_eq!(busy_delay_ms(&response(503, Some("-1"))), Some(5_000));
+        assert_eq!(
+            busy_delay_ms(&response(503, Some("Sun, 27 Dec 2026 12:00:00 GMT"))),
+            Some(5_000)
+        );
+        assert_eq!(busy_delay_ms(&response(429, None)), Some(5_000));
+        assert_eq!(busy_delay_ms(&response(429, Some("12"))), Some(12_000));
+        assert_eq!(busy_delay_ms(&response(403, Some("12"))), None);
+        assert_eq!(busy_delay_ms(&response(200, Some("12"))), None);
     }
 
     #[test]

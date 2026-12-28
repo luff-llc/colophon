@@ -1234,7 +1234,8 @@ fn nothing_written_under_a_removal_goes_before_it() {
         };
         let before = there(&w.s.sim);
         for says in [says, says, None] {
-            now += 1_000;
+            // A busy home is asked again when its time is over.
+            now = app.exchange_retry_at(&home).unwrap_or(0).max(now) + 1_000;
             let faults = sync_pass(&mut app, &src, &home, &mut NoChange { inner: &mut w.s.sim, says }, &w.host, now);
             if says.is_some() {
                 assert!(!faults.is_empty(), "{says:?}");

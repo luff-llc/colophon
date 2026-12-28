@@ -9,6 +9,7 @@ import {
 import { admitted, approveByScan, Device, note, RelayHome } from './support.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
+import { retrySync } from '../src/session/worker.ts';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
@@ -199,10 +200,12 @@ describe("a home's refusals", () => {
   test('the result grammar is bounded and nothing else is read', () => {
     for (const good of ['refused:overQuota', 'refused:noEntitlement', 'refused:closed', 'refused:notProvisioned', 'refused:somethingNew2', 'unavailable']) expect(isResultCode(good)).toBe(true);
     for (const bad of ['refused:', 'refused:Upper', 'refused:a-b', 'refused:<script>', 'refused:' + 'a'.repeat(49), 'nope', 'refused:é']) expect(isResultCode(bad)).toBe(false);
+    const waits = (status: number, value: string) => homeRefusal({ status, headers: [{ name: 'Retry-After', value }], body: new Uint8Array() })?.retryAfterSeconds;
+    expect(['0', '30', '3600', '172800', '999999999999999999999'].map(value => waits(403, value))).toEqual([1, 30, 3_600, 3_600, 3_600]);
+    expect([403, 429, 503].map(status => waits(status, 'Sun, 27 Dec 2026 12:00:00 GMT'))).toEqual([undefined, 5, 5]);
     expect(homeRefusal({ status: 410, headers: [{ name: 'Retry-After', value: '30' }], body: refusalBody('refused:closed') })).toEqual({ status: 410, code: 'refused:closed', retryAfterSeconds: 30 });
     expect(homeRefusal({ status: 410, headers: [], body: refusalBody('refused:<x>') })).toBeUndefined();
     expect(homeRefusal({ status: 200, headers: [], body: refusalBody('refused:closed') })).toBeUndefined();
-    expect(homeRefusal({ status: 429, headers: [{ name: 'retry-after', value: 'Tue, 1 Dec' }], body: new Uint8Array() })).toBeUndefined();
   });
 
   async function world(): Promise<{ relay: RelayHome; transport: HomeTransport; answer: { fn?: (r: HomeRequest) => HomeAnswer | undefined }; sent: { n: number } }> {
@@ -377,9 +380,81 @@ describe("a home's refusals", () => {
         expect(device.session.state.lastSyncedMs).toBe(last);
         expect(sent.n).toBe(before + 1);
       }
-      clockOffset += 120_001;
+      // A busy answer is waited out with up to a quarter more (at most 60 s), spread per device.
+      clockOffset += 150_001;
     }
     device.close();
+  });
+
+  test('the exchange after a busy answer waits for the time the home named, and a pass that only found it waiting is no failure', async () => {
+    const { relay, transport, answer, sent } = await world();
+    const homes: HomeConfiguration[] = [{ endpoint: `${relay.base}/`, transport, request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }];
+    let clockOffset = 0;
+    const device = await Device.make({ homes, history: 'public', now: () => Date.now() + clockOffset });
+    await device.session.create();
+    expect(await settle(device)).toBe(true);
+    // The sync itself lasts longer than the wait, which counts from the answer.
+    answer.fn = () => { clockOffset += 300_000; return { status: 503, headers: [{ name: 'Retry-After', value: '120' }], body: new Uint8Array() }; };
+    const job = device.session as unknown as { runSyncJob(): Promise<{ afterMs: number }>; syncFailures: number };
+    expect((await job.runSyncJob()).afterMs).toBeGreaterThan(110_000);
+    const [asked, failures] = [sent.n, job.syncFailures];
+    for (let i = 0; i < 3; i++) {
+      const next = await job.runSyncJob();
+      expect(next.afterMs).toBeGreaterThan(110_000);
+      expect(next.afterMs).toBeLessThanOrEqual(150_000);
+    }
+    expect([sent.n, job.syncFailures]).toEqual([asked, failures]);
+    // The engine alone knows it now. A pass that may ask nothing is no sync.
+    (device.session.worker as unknown as { retry: Map<string, unknown> }).retry.clear();
+    expect(await device.session.syncNow()).toBe(false);
+    expect(sent.n).toBe(asked);
+    // A clock set back by a day doesn't make the wait a day longer.
+    clockOffset = -86_400_000;
+    expect(await device.session.syncNow()).toBe(false);
+    expect(sent.n).toBe(asked + 1);
+    device.close();
+  });
+
+  test('one busy home does not slow the exchange with another: only a home that was asked and failed counts', async () => {
+    const relays = await Promise.all(['one', 'two'].map(name => RelayHome.make(host, `https://${name}.test/v1/accounts/busy-${crypto.randomUUID().slice(0, 8)}`)));
+    const sent = [0, 0];
+    let busy = false;
+    const homes = relays.map((relay, i): HomeConfiguration => {
+      const inner = relay.transport();
+      return { endpoint: `${relay.base}/`, transport: { send: async (request, signal) => {
+        sent[i]!++;
+        return busy && i === 0 ? { status: 503, headers: [{ name: 'Retry-After', value: '3600' }], body: new Uint8Array() } : inner.send(request, signal);
+      } }, request: async account => { await relay.start(account, relays.filter(other => other !== relay)); return relay.memberRequest(account); } };
+    });
+    const device = await Device.make({ homes, history: 'public', headQuorum: 1 });
+    await device.session.create();
+    expect(await settle(device)).toBe(true);
+    busy = true;
+    const job = device.session as unknown as { runSyncJob(): Promise<{ afterMs: number }>; syncFailures: number };
+    await job.runSyncJob();
+    expect(job.syncFailures).toBe(1);
+    for (let i = 0; i < 3; i++) {
+      const before = [...sent];
+      const next = await job.runSyncJob();
+      expect(sent[0]).toBe(before[0]!);
+      expect(sent[1]).toBeGreaterThan(before[1]!);
+      expect(job.syncFailures).toBe(1);
+      expect(next.afterMs).toBeLessThanOrEqual(device.session.duties.pollIntervalMs);
+    }
+    device.close();
+  }, 60_000);
+
+  test('the wait after a failure keeps the backoff, a busy home\'s time and the other home\'s poll', () => {
+    const wait = (inMs: number, everyHome: boolean) => ({ inMs, everyHome, failed: true });
+    expect(retrySync(1, 1, undefined, 60_000)).toBe(1_000);
+    expect(retrySync(20, 1, undefined, 60_000)).toBe(60_000);
+    expect(retrySync(1, 1, wait(120_000, true), 60_000)).toBe(120_000);
+    expect(retrySync(1, 1, wait(120_000, false), 60_000)).toBe(60_000);
+    expect(retrySync(6, 1, wait(2_000, true), 60_000)).toBe(32_000);
+    // However often the busy one failed, the other is asked at its poll.
+    expect(retrySync(6, 1, wait(2_000, false), 20_000)).toBe(20_000);
+    expect(retrySync(20, 1, wait(2_000, false), 20_000)).toBe(20_000);
+    expect(retrySync(0, 1, wait(2_000, false), 60_000)).toBe(2_000);
   });
 
   test('a joining device is waiting for approval, not revoked; an approved one sees the refusal as received', async () => {

@@ -720,6 +720,12 @@ fn access(req: &Value) -> R<Value> {
         },
         writes,
     };
+    // The one refusal that passes by itself: this home's own head is due, and with it the call can be judged.
+    let head_due = v.fork.is_none()
+        && call.call().account == account_view.account().as_str()
+        && call.call().as_of.0 <= v.state.history().len() as u64
+        && is_current_home(&v.state, &l.slot.home, now_ms)
+        && account_view.lacks_only_head_of(&l.slot.home, now_ms);
     // A batch reaches no further than single-record reads: the call's conditions must hold for
     // each path as a single GET of it would carry them, or the whole batch is refused.
     let verified = match &batch {
@@ -730,6 +736,11 @@ fn access(req: &Value) -> R<Value> {
     };
     let vc = match verified {
         Ok(vc) => vc,
+        // The caller is told to come back, not refused. Any other `unavailable` stays a refusal: a
+        // device told to wait ends its pass, and would never read in the history why it waits.
+        Err(f) if f.code() == "unavailable" && head_due => {
+            return Ok(json!({"allowed": false, "status": 503, "result": "unavailable", "retryAfter": 2}))
+        }
         Err(f) => return refused_call(&f),
     };
     // The inbox answers only the library's own keys and devices, by its own key (no link).
@@ -1679,6 +1690,14 @@ fn own_latest_head(objects: &Objects, home: &str) -> Option<(u64, String, i64)> 
         .max_by_key(|(_, _, i)| *i)
 }
 
+/// Whether the verified state names this slot's home now, so that it may sign heads.
+fn is_current_home(state: &State, home: &str, now_ms: i64) -> bool {
+    state
+        .current_homes()
+        .iter()
+        .any(|m| m.request.member_id() == home && m.expires_ms.is_none_or(|e| now_ms <= e))
+}
+
 /// Whether a head is due, and if so its body to sign, after the §13.3 guard, with the state that
 /// records the drafted head. An answer with nothing to sign changes nothing and carries no
 /// `state`: the host keeps the one it gave.
@@ -1705,10 +1724,7 @@ fn head_request(req: &Value) -> R<Value> {
     let st = &v.state;
     let seq = st.history().len() as u64;
     let digest = st.history().last().cloned().ok_or("empty history")?;
-    let is_home = st
-        .current_homes()
-        .iter()
-        .any(|m| m.request.member_id() == l.slot.home && m.expires_ms.is_none_or(|e| now_ms <= e));
+    let is_home = is_current_home(st, &l.slot.home, now_ms);
     let half = (st.keyring().policy.head_max_age() as i64) * 500;
     let latest = v
         .persisted

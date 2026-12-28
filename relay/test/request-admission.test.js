@@ -62,10 +62,10 @@ test('protected PUTs with missing or malformed calls are refused before reading'
   }
 });
 
-test('body reservations span slots until the handler settles and release on failure', async () => {
+test('bodies here share their room across slots until the handler settles, and the address that holds the most gives way', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'colophon-admission-'));
   const relay = await createRelay({ dataDir: dir, libraries: { a: { open: true }, b: { open: true } },
-    limits: { inFlightBodyBytes: 8, bodyRequestsPerAddress: 1 } });
+    limits: { inFlightBodyBytes: 8, bodyRequestsPerAddress: 1, bodyIdleMs: 150 } });
   function upload(name, address, length, batch = false) {
     const req = Object.assign(new PassThrough(), {
       url: `/v1/libraries/${name}/records/${batch ? 'batch' : 'ops/a/notes/1.json'}`,
@@ -77,21 +77,38 @@ test('body reservations span slots until the handler settles and release on fail
     relay.listener(req, res);
     return { req, done };
   }
-  const first = upload('a', '127.0.0.1', 7);
-  try {
-    await new Promise(resolve => first.req.once('newListener', function watch(event) {
-      if (event === 'data') resolve(); else first.req.once('newListener', watch);
+  const arriving = async (name, address, length, sent) => {
+    const { req, done } = upload(name, address, length);
+    await new Promise(resolve => req.once('newListener', function watch(event) {
+      if (event === 'data') resolve(); else req.once('newListener', watch);
     }));
-    for (const [address, size, batch] of [['127.0.0.1', 1, false], ['127.0.0.2', 2, true]]) {
-      const next = upload('b', address, size, batch);
-      next.req.end(Buffer.alloc(size));
-      const res = await next.done;
-      assert.equal(next.req.readableLength, size, 'refusal did not consume the body');
-      assert.equal(res.statusCode, 503);
-      assert.equal(res.getHeader('retry-after'), '1');
-    }
-    first.req.end('short');
-    assert.equal((await first.done).statusCode, 400);
+    req.write(sent);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return { req, done };
+  };
+  const first = await arriving('a', '127.0.0.1', 8, '');
+  try {
+    const same = upload('b', '127.0.0.1', 1);
+    same.req.end('1');
+    const refused = await same.done;
+    assert.equal(same.req.readableLength, 1, 'refusal did not consume the body');
+    assert.deepEqual([refused.statusCode, refused.getHeader('retry-after')], [503, '1'], 'one at a time for each address');
+    const other = upload('b', '127.0.0.2', 8);
+    other.req.end(Buffer.alloc(8));
+    assert.equal((await other.done).statusCode, 201, 'a length that is only declared takes no room');
+    assert.equal((await first.done).statusCode, 408, 'and an upload that sends nothing is given up');
+
+    const most = await arriving('a', '127.0.0.1', 8, '1234567');
+    const less = upload('a', '127.0.0.2', 2);
+    less.req.end('12');
+    assert.equal((await less.done).statusCode, 201);
+    assert.equal((await most.done).statusCode, 503, 'the address that holds the most gave way');
+    const little = await arriving('b', '127.0.0.1', 4, '123');
+    const more = upload('b', '127.0.0.2', 7);
+    more.req.end('1234567');
+    assert.equal((await more.done).statusCode, 503, 'the one that would hold the most is refused');
+    little.req.end('short');
+    assert.equal((await little.done).statusCode, 400);
     const b = await relay.slot('b');
     const put = b.putImmutable.bind(b);
     let entered, release;
@@ -106,7 +123,7 @@ test('body reservations span slots until the handler settles and release on fail
       duringStore.req.end('a');
       assert.equal((await duringStore.done).statusCode, 503);
     } finally { release(); }
-    assert.equal((await retry.done).statusCode, 201);
+    assert.equal((await retry.done).statusCode, 200, 'the same record again');
     const tooLarge = upload('b', '127.0.0.1', 9);
     tooLarge.req.end(Buffer.alloc(9));
     assert.equal((await tooLarge.done).statusCode, 413);

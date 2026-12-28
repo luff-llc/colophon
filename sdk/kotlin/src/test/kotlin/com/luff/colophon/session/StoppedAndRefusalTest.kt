@@ -5,6 +5,7 @@ import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountKeyId
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
@@ -216,7 +217,9 @@ class HomeRefusalTest {
         assertEquals("refused:closed", r.code); assertEquals(30, r.retryAfterSeconds)
         assertNull(HomeRefusal.of(410, listOf(), refusalBody("refused:<x>")), "an invalid result is not read")
         assertNull(HomeRefusal.of(200, listOf(), refusalBody("refused:closed")))
-        assertNull(HomeRefusal.of(429, listOf(Header("retry-after", "Tue, 1 Dec")), ByteArray(0)))
+        fun waits(status: Int, value: String) = HomeRefusal.of(status, listOf(Header("Retry-After", value)), ByteArray(0))?.retryAfterSeconds
+        assertEquals(listOf<Int?>(1, 30, 3_600, 3_600, 3_600), listOf("0", "30", "3600", "172800", "999999999999999999999").map { waits(403, it) })
+        assertEquals(listOf(null, 5, 5), listOf(403, 429, 503).map { waits(it, "Sun, 27 Dec 2026 12:00:00 GMT") })
     }
 
     /** One relay-backed device whose transport the test can make answer instead of the home. */
@@ -305,9 +308,85 @@ class HomeRefusalTest {
                     assertEquals(last, device.session.state.value.lastSyncedMs)
                     assertEquals(count + 1, w.sent.get(), "one request, no further contact before the retry deadline")
                 }
-                offset.addAndGet(60_000)
+                // A busy answer is waited out with up to a quarter more, spread per device.
+                offset.addAndGet(75_001)
             }
         } finally { device.close(); w.relay.stop() }
+    }
+
+    /** The exchange after a busy answer waits for the time the home named, and asks nothing before it. */
+    @Test fun aBusyHomeNamesTheTimeOfTheNextExchange() = runBlocking<Unit> {
+        val w = World()
+        val offset = AtomicLong()
+        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE,
+            now = { System.currentTimeMillis() + offset.get() })
+        try {
+            device.session.create()
+            assertTrue(device.session.syncNow(), device.describe())
+            // The sync itself lasts longer than the wait, which counts from the answer.
+            w.answer = { offset.addAndGet(300_000); HttpAnswer(503u, listOf(Header("Retry-After", "120")), ByteArray(0)) }
+            val first = device.session.syncPass() as JobNext.After
+            assertTrue(first.delayMs in 110_000..150_000, "$first")
+            val asked = w.sent.get()
+            repeat(3) {
+                val next = device.session.syncPass() as JobNext.After
+                assertTrue(next.delayMs in 110_000..150_000, "$next")
+            }
+            assertEquals(asked, w.sent.get())
+            // The engine alone knows it now. A pass that may ask nothing is no sync.
+            device.session.worker.forgetWaits()
+            assertFalse(device.session.syncNow(), device.describe())
+            assertEquals(asked, w.sent.get())
+            // A clock set back by a day doesn't make the wait a day longer.
+            offset.set(-86_400_000)
+            assertFalse(device.session.syncNow(), device.describe())
+            assertEquals(asked + 1, w.sent.get())
+        } finally { device.close(); w.relay.stop() }
+    }
+
+    /** One busy home does not slow the exchange with another: only a home that was asked and failed counts. */
+    @Test fun aHealthyHomeKeepsItsPaceBesideABusyOne() = runBlocking<Unit> {
+        val relays = listOf("one", "two").map { RelayHome("https://$it.test/v1/accounts/kotlin-busy") }
+        val sent = relays.map { AtomicInteger() }
+        var busy = false
+        val homes = relays.mapIndexed { i, relay ->
+            val inner = relay.transport()
+            HomeConfiguration("${relay.base}/", request = { account -> relay.start(account, relays - relay); relay.memberRequest(account) },
+                transport = HomeTransport { request ->
+                    sent[i].incrementAndGet()
+                    if (busy && i == 0) HttpAnswer(503u, listOf(Header("Retry-After", "3600")), ByteArray(0)) else inner.send(request)
+                })
+        }
+        val device = Device(homes = homes, createWithoutHome = false, history = HistoryAccess.EVERYONE, headQuorum = 1)
+        try {
+            device.session.create()
+            assertTrue((1..40).any { device.session.syncNow().also { ok -> if (!ok) delay(150) } }, device.describe())
+            busy = true
+            device.session.syncPass()
+            assertEquals(1, device.session.syncFailures)
+            repeat(3) {
+                val before = sent.map { it.get() }
+                val next = device.session.syncPass() as JobNext.After
+                assertEquals(before[0], sent[0].get())
+                assertTrue(sent[1].get() > before[1])
+                assertEquals(1, device.session.syncFailures)
+                assertTrue(next.delayMs <= device.session.duties.pollIntervalMs, "$next")
+            }
+        } finally { device.close(); relays.forEach { it.stop() } }
+    }
+
+    @Test fun theWaitAfterAFailureKeepsTheBackoffABusyHomesTimeAndTheOtherHomesPoll() {
+        fun wait(failures: Int, inMs: Long?, everyHome: Boolean = true, pollMs: Long = 60_000) =
+            ColophonSession.retrySync(failures, 1.0, inMs?.let { SessionWorker.HomeWait(1_000 + it, everyHome, true) }, 1_000, pollMs)
+        assertEquals(1_000, wait(1, null))
+        assertEquals(60_000, wait(20, null))
+        assertEquals(120_000, wait(1, 120_000))
+        assertEquals(60_000, wait(1, 120_000, everyHome = false))
+        assertEquals(32_000, wait(6, 2_000))
+        // However often the busy one failed, the other is asked at its poll.
+        assertEquals(20_000, wait(6, 2_000, everyHome = false, pollMs = 20_000))
+        assertEquals(20_000, wait(20, 2_000, everyHome = false, pollMs = 20_000))
+        assertEquals(2_000, wait(0, 2_000, everyHome = false))
     }
 
     /**

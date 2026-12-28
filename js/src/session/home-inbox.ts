@@ -5,6 +5,7 @@
  * (`listRequests`) and declines (`declineRequest`), each with a call signed for exactly that. Only bytes move here: the
  * home decides who may list and decline, and every bound.
  */
+import { retryAfterSeconds } from './transport.js';
 import type { HomeAnswer, HomeTransport } from './transport.js';
 
 /** How long a request waits at a home after it was made: seven days, as the core's `JOIN_REQUEST_LIFETIME_MS`, which it doesn't hand out. The one copy here. */
@@ -48,8 +49,7 @@ export function failure(answer: HomeAnswer): HomeInboxError {
   if (answer.status === 404 || answer.status === 405) return new HomeInboxError('notFound', answer.status);
   const { result } = fields(answer);
   const code = typeof result === 'string' && /^[a-zA-Z:]{1,64}$/.test(result) ? result : undefined;
-  const header = answer.headers.find(h => h.name.toLowerCase() === 'retry-after')?.value.trim() ?? '';
-  return new HomeInboxError('refused', answer.status, code, /^[0-9]{1,5}$/.test(header) ? Number(header) : undefined);
+  return new HomeInboxError('refused', answer.status, code, retryAfterSeconds(answer));
 }
 
 /** A moment a screen can show. */
