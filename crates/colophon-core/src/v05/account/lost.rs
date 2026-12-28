@@ -213,6 +213,14 @@ impl Account {
             })
     }
 
+    /// Whether `head` is one that `home`, a home of this library now, signed for it. What it covers is not looked at.
+    pub(crate) fn signed_by(&self, home: &str, head: &[u8]) -> bool {
+        let state = self.d.auth.state();
+        let mut homes = state.current_home_keys(self.now_ms);
+        homes.retain(|(id, _)| id == home);
+        crate::v05::heads::signed_by_one_of(head, state.account(), &homes)
+    }
+
     /// Whether anything is held as too late.
     pub(crate) fn has_late(&self) -> bool {
         self.persisted.has_late()
@@ -228,12 +236,21 @@ impl Account {
         self.persisted.note_recorded(seq);
     }
 
-    /// These files were opened without a saved state: anyone may have taken what they hold to the home before, and
-    /// nothing here says whether it was.
-    pub(crate) fn begin_recorded(&mut self) {
-        if self.persisted.recorded().is_none() {
-            self.persisted.note_recorded(self.head().0);
+    /// These files were opened without a saved state: anyone may have taken what they hold to the home before. Every
+    /// engine keeps the furthest `heads` of the home that decides beside them, so they say how far that home had it.
+    /// Where none does, nothing here says whether it was.
+    pub(crate) fn begin_recorded(&mut self, heads: &[Vec<u8>]) {
+        if self.persisted.recorded().is_some() {
+            return;
         }
+        let homes = self.authority_exchange_homes();
+        let said = heads.iter().filter_map(|head| {
+            crate::v05::heads::head_by(head).filter(|by| super::decides(&homes, by) && self.signed_by(by, head))?;
+            let (covers, _) = crate::v05::history::late::claims(head)?;
+            Some(self.d.verdict.branch.iter().position(|d| *d == covers)? as u64 + 1)
+        });
+        let seq = said.max().unwrap_or(self.head().0);
+        self.persisted.note_recorded(seq);
     }
 
     /// Whether an entry at `seq` is held that is not the one that stands.

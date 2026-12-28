@@ -850,7 +850,7 @@ impl<S: RecordSource> Engine<S> {
                 for late in account.proven_late(&heads) {
                     account.note_late(&late, true)?;
                 }
-                account.begin_recorded();
+                account.begin_recorded(&heads);
                 let held_receipts: BTreeSet<_> = account
                     .objects()
                     .pending

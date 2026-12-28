@@ -32,6 +32,14 @@ pub struct HeadContext<'a> {
     pub now_ms: i64,
 }
 
+/// Whether one of `homes` signed this head, for this account. It says nothing of what the head covers.
+pub(crate) fn signed_by_one_of(envelope: &[u8], account: &AccountId, homes: &[(String, Vec<u8>)]) -> bool {
+    RawEnvelope::parse(envelope, bounds::HEAD_BODY, false).is_ok_and(|env| {
+        env.value["account"] == account.as_str()
+            && homes.iter().any(|(id, key)| env.value["by"] == id.as_str() && env.verify(key).is_ok())
+    })
+}
+
 /// Verify a head envelope (§13.3): bounds and shape; `by` a current unexpired home whose key
 /// verifies the signature (else `badSignature`); `issued` at most 60 s ahead; and the held
 /// history contains `authority.seq` with that digest (different: `refused:fork`; not held:

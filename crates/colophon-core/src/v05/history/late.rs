@@ -5,8 +5,9 @@
 //! any more. No refusal proves either: it is not signed, and says nothing of which entry was refused.
 //!
 //! A head of that home that covers the entry says the opposite, and weighs more: then the home had it, and one that
-//! signs a shorter history later went back. (A home that saw an entry in time and could not read it yet takes it later
-//! than that. It doesn't call such an entry late, so nobody asks it for this proof.)
+//! signs a shorter history later went back. So does its receipt for the entry, or for one that goes on from it. (A home
+//! that saw an entry in time and could not read it yet takes it later than that. It doesn't call such an entry late, so
+//! nobody asks it for this proof.)
 use super::home::{verify_branch, WINDOW};
 use super::{parse_entry, verify_history, CombinedLibrary, Entry, Objects, Persisted, State, Verdict};
 use crate::v05::encoding::{bounds, parse_date};
@@ -48,7 +49,10 @@ pub(crate) fn late_by_heads(objects: &Objects, persisted: &Persisted, heads: &[V
         }
         for e in late {
             let said = || heads.iter().chain(&objects.heads);
-            if !out.iter().any(|l| l.digest == e.env.digest) && !said().any(|h| covers_entry(h, e, &by, &entries, &before, now_ms)) {
+            if !out.iter().any(|l| l.digest == e.env.digest)
+                && !said().any(|h| covers_entry(h, e, &by, &entries, &before, now_ms))
+                && !recorded_by(e, &by, &state, issued, &entries, objects)
+            {
                 out.push(Late { seq: e.seq, digest: e.env.digest.clone(), home: by.clone() });
             }
         }
@@ -67,14 +71,36 @@ fn signed_by_home(head: &[u8], state: &State, issued: i64, now_ms: i64) -> Optio
 /// Whether `head` is by `home` and covers `e`: that home had it.
 fn covers_entry(head: &[u8], e: &Entry, home: &str, entries: &[Entry], before: &Objects, now_ms: i64) -> bool {
     let Some((covers, issued)) = claims(head) else { return false };
-    let mut at = entries.iter().find(|x| x.env.digest == covers);
+    goes_on_from(&covers, e, entries)
+        && verify_branch(before, &Persisted::default(), &covers, now_ms)
+            .is_ok_and(|state| signed_by_home(head, &state, issued, now_ms).as_deref() == Some(home))
+}
+
+/// Whether `home` signed a receipt for `e` or for an entry that goes on from it.
+fn recorded_by(e: &Entry, home: &str, until: &State, issued: i64, entries: &[Entry], objects: &Objects) -> bool {
+    let homes = until.current_home_keys(issued);
+    let Some((_, key)) = homes.iter().find(|(id, _)| id == home) else { return false };
+    let carried = entries.iter().filter_map(Entry::carried);
+    carried.chain(objects.pending.iter().cloned()).any(|receipt| {
+        let Ok(env) = RawEnvelope::parse_bounded(&receipt, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true) else {
+            return false;
+        };
+        env.value["protocol"] == "colophon/receipt/5"
+            && env.value["account"] == until.account().as_str()
+            && env.value["by"] == home
+            && env.value["object"].as_str().is_some_and(|object| goes_on_from(object, e, entries))
+            && env.verify(key).is_ok()
+    })
+}
+
+/// Whether the entry `digest` is `e` or goes on from it.
+fn goes_on_from(digest: &str, e: &Entry, entries: &[Entry]) -> bool {
+    let mut at = entries.iter().find(|x| x.env.digest == digest);
     // Each step goes to a lower seq, so this ends.
     while let Some(x) = at.filter(|x| x.seq > e.seq) {
         at = entries.iter().find(|y| y.seq < x.seq && Some(&y.env.digest) == x.previous.as_ref());
     }
     at.is_some_and(|x| x.env.digest == e.env.digest)
-        && verify_branch(before, &Persisted::default(), &covers, now_ms)
-            .is_ok_and(|state| signed_by_home(head, &state, issued, now_ms).as_deref() == Some(home))
 }
 
 /// Whether a head issued at `issued` came after the last time a home takes `e`.
