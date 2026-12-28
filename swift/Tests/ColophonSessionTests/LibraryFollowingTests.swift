@@ -148,7 +148,7 @@ struct LibraryFollowingTests {
         #expect(flow.notice?.kind == .couldNotFinish)
     }
 
-    @MainActor private final class Parts { var first = 0, rest: [Set<String>] = [] }
+    @MainActor private final class Parts { var first = 0, rest: [Set<String>] = [], left: LibraryNotice? }
 
     /// Removing a device and then its key are two changes: the word for the second doesn't make the first again.
     @Test @MainActor func theWordForTheRestOfAChangeRunsOnlyTheRest() async throws {
@@ -196,6 +196,37 @@ struct LibraryFollowingTests {
         await flow.continueLeavingBehind()
         #expect(parts.rest.count == 4 && flow.leavingBehind == nil)
         flow.session = session
+
+        // What stays undone is said once the person keeps everyone, or does something else that says nothing itself; not
+        // once it is seen to, nor in another library.
+        let left = LibraryNotice(kind: .removedDeviceKeyStays(device: "iPad", key: "iPad", isLastOwner: false))
+        parts.left = left
+        func askLeaving() async {
+            await flow.manage { session in
+                try await flow.finish(in: session, undone: { _ in parts.left }) { _ in throw SessionError.leavesBehind([home]) }
+            }
+        }
+        await askLeaving()
+        #expect(flow.leavingBehind != nil && flow.notice == nil)
+        flow.keepEveryone()
+        #expect(flow.leavingBehind == nil && flow.notice == left)
+        await askLeaving()
+        await flow.manage { _ in }
+        #expect(flow.leavingBehind == nil && flow.notice == left)
+        await askLeaving()
+        await flow.manage { _ in parts.left = nil }
+        #expect(flow.leavingBehind == nil && flow.notice == nil)
+        parts.left = left
+        await askLeaving()
+        flow.session = elsewhere
+        flow.keepEveryone()
+        #expect(flow.notice == nil)
+        flow.session = session
+        // A failure says it too, instead of only that something failed.
+        await flow.manage { session in
+            try await flow.finish(in: session, undone: { _ in parts.left }) { _ in throw SessionError.notReady }
+        }
+        #expect(flow.leavingBehind == nil && flow.notice == left && flow.lastFailure != nil)
 
         // Any other failure is told as before.
         await flow.manage { session in try await flow.finish(in: session) { _ in throw SessionError.notReady } }

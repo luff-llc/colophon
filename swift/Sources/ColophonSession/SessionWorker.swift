@@ -203,6 +203,8 @@ actor SessionWorker {
     private let cache: CheckpointCache
     private var faults: [HomeFault] = []
     private var issues: [HomeIssue] = []
+    /// Up to where each home took the changes offered to it (`keep`): the engine that syncs learns it only with a sync.
+    private var tookOffer: (account: String, homes: [String: UInt64]) = ("", [:])
     /// Keep a home's Retry-After and the reason to show during the wait together.
     private var retry: [String: (until: Date, issue: HomeIssue, denied: Bool)] = [:]
     private func pause(_ issue: HomeIssue, seconds: Int, denied: Bool = false) {
@@ -509,7 +511,11 @@ actor SessionWorker {
     private func keep(_ stores: [Store], on owner: ColophonEngine, automatic: Bool = false) async throws {
         if let held = staging, held.owner === owner { staging?.stores += stores; return }
         do {
-            let known = try await engine?.run { try $0.homesHold() } ?? []
+            if tookOffer.account != owner.account { tookOffer = (owner.account, [:]) }
+            // The further of the two for each home: either one can be behind.
+            let synced = try await engine?.run { try $0.homesHold() } ?? []
+            let furthest = tookOffer.homes.merging(synced.map { ($0.home, $0.seq) }) { max($0, $1) }
+            let known = furthest.map { HomeHolds(home: $0.key, seq: $0.value) }
             let homes = try await owner.run { try $0.homes() }
             let offer = try await owner.run { try $0.offerChange(stores: stores, known: known) }
             let end = ContinuousClock.now + HomeLimits.offerTime
@@ -533,7 +539,8 @@ actor SessionWorker {
                     waits.append((HomeIssue(home: request.home, problem: problem), seconds))
                 }
                 if answer?.status == 200, let taken = KnownHead(sent: request.body) {
-                    // The home has it from here on, whatever it says before the next sync.
+                    // The home has it from here on, whatever it says before the next sync, and takes the next change after it.
+                    tookOffer.homes[request.home] = taken.seq
                     do { try deviceKeychain?.raiseHistoryMark(of: owner.account, to: taken) } catch { await DeviceLibraryFlow.trace(error) }
                 }
                 try offer.answered(answer: answer)
