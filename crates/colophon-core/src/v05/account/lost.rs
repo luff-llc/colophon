@@ -153,12 +153,7 @@ impl Account {
         if self.persisted.is_late(digest) == late {
             return Ok(None);
         }
-        let mut persisted = self.persisted.with_late(digest, late);
-        if late {
-            // The home never had this one, so what was supposed of it holds only for what is before it.
-            let entry = self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok()).find(|e| e.env.digest == digest);
-            persisted.suppose(entry.map_or(0, |e| persisted.supposed().min(e.seq.saturating_sub(1))));
-        }
+        let persisted = self.persisted.with_late(digest, late);
         let d = self.candidate(&self.objects, &self.records, &persisted, self.now_ms)?;
         let (objects, records) = (self.objects.clone(), self.records.clone());
         Ok(Some(self.commit(d, objects, records, persisted, self.now_ms)))

@@ -1185,6 +1185,102 @@ fn another_app_follows_when_the_maker_takes_its_change_back() {
     }
 }
 
+/// Answers each library change with `status` and `code` instead of taking it.
+struct NoChange<'a> {
+    inner: &'a mut SimHome,
+    says: Option<(u16, &'static str)>,
+}
+impl Wire for NoChange<'_> {
+    fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        match self.says {
+            Some((status, code)) if req.method == Method::Post && req.url.ends_with("/authority") => {
+                Response { status, headers: vec![], body: canonical(&json!({"result": code})).unwrap() }
+            }
+            _ => self.inner.call(host, req, now_ms),
+        }
+    }
+}
+
+/// Whatever keeps a removal from the home, nothing written under it goes there for a section the removed one reads: no
+/// record, no live copy and no part of a file. Once the home takes the removal, all of it goes.
+#[test]
+fn nothing_written_under_a_removal_goes_before_it() {
+    let answers = [
+        Some((403, "refused:early")),
+        Some((403, "refused:proposerFull")),
+        Some((421, "primaryRequired")),
+        Some((429, "refused:window")),
+        Some((500, "error")),
+        Some((503, "unavailable")),
+        None,
+    ];
+    for says in answers {
+        let mut w = world();
+        w.s.sim.up_to_date = true;
+        let (home, d, laptop, phone) = (w.s.home.clone(), w.s.f.d.clone(), w.laptop_id.clone(), w.phone_id.clone());
+        let src = device_source(&w.s);
+        let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+        let removal = owner.account().begin_end_member(&phone, std::slice::from_ref(&d)).unwrap();
+        engine_finish(&mut owner, &w.host, &src, removal);
+        let mut now = NOW + 20_000;
+        let mut app = member_engine(&w.s.f, &w.host, &src, &laptop, now);
+        engine_write(&mut app, &mut w.host, &src, LISTEN, "queue", json!({"episodes": ["under"]}));
+        engine_live(&mut app, &mut w.host, &src, json!({"id": "e1", "show": "show", "seconds": 7.0}));
+        engine_blob(&mut app, &mut w.host, &src, LISTEN, "text/plain", b"under", "f", false);
+        let there = |sim: &SimHome| {
+            let of = |top: &str, by: &str| sim.files.keys().filter(|p| p.starts_with(top) && p.contains(by)).count();
+            (of("ops/", &laptop), of("state/", &laptop), of("blobs/", ""))
+        };
+        let before = there(&w.s.sim);
+        for says in [says, says, None] {
+            now += 1_000;
+            let faults = sync_pass(&mut app, &src, &home, &mut NoChange { inner: &mut w.s.sim, says }, &w.host, now);
+            if says.is_some() {
+                assert!(!faults.is_empty(), "{says:?}");
+                assert_eq!(there(&w.s.sim), before, "{says:?}: {faults:?}");
+            }
+        }
+        // The file's record and the queue's, the live copy, and the file.
+        let after = there(&w.s.sim);
+        assert_eq!((after.0 - before.0, after.1 - before.1, after.2 - before.2), (2, 1, 1), "{says:?}: once it is there");
+    }
+}
+
+/// An app opened anew supposes that the home had what another key made. Where a change from elsewhere takes the place of
+/// that, it supposes nothing of what stands now, so its own change that comes too late is taken back like any other.
+#[test]
+fn what_was_supposed_of_changes_that_lost_says_nothing_of_the_next() {
+    for unsent in [1, 2, 3] {
+        let mut w = world();
+        let (home, d, p) = (w.s.home.clone(), w.s.f.d.clone(), w.s.f.p.clone());
+        let (src, elsewhere) = (device_source(&w.s), device_source(&w.s));
+        let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+        let rekey = |e: &mut Engine<MemSource>, src: &MemSource, key: &String, host: &mut Host| {
+            let made = e.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(key), host.fresh()).unwrap();
+            engine_finish(e, host, src, made);
+        };
+        for _ in 0..unsent {
+            rekey(&mut owner, &src, &d, &mut w.host);
+        }
+        let mut now = NOW + 600_000;
+        let mut other = controller_engine(&w.s.f, &w.host, &src, &p, now);
+        let mut other_owner = controller_engine(&w.s.f, &w.host, &elsewhere, &d, now);
+        rekey(&mut other_owner, &elsewhere, &d, &mut w.host);
+        assert_eq!(sync_pass(&mut other_owner, &elsewhere, &home, &mut w.s.sim, &w.host, now), []);
+        for _ in 0..2 {
+            now += 1_000;
+            sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now);
+        }
+        let stands = other_owner.account().head();
+        assert_eq!(other.account().head(), stands, "{unsent}");
+        rekey(&mut other, &src, &p, &mut w.host);
+        now += 600_000;
+        sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, now);
+        assert_eq!((other.account().head(), other.late_changes().len()), (stands, 1), "{unsent}");
+    }
+}
+
 /// The owner removed someone while offline, and another app on these files, opened anew, reaches the home first. The removed
 /// one still reads there, so nothing written under the removal goes to the home for a section they read. All else does.
 /// It ends when the owner's app comes back, or when the library changes at the home in any other way. Then the person is

@@ -428,8 +428,6 @@ struct Home {
     /// The home took another history of the library in this pass (409). What stands isn't known here until the
     /// next, so nothing citing an entry the home has not acknowledged goes before that.
     authority_conflict: bool,
-    /// The home called a change of the library too late in this pass.
-    authority_late: bool,
     /// Whether this pass asked for the history though the home's head covers nothing new.
     asked_past_head: bool,
     /// The request being answered.
@@ -533,7 +531,6 @@ impl Default for Home {
             deferred_authority: None,
             authority_refused: false,
             authority_conflict: false,
-            authority_late: false,
             asked_past_head: false,
             inflight: None,
             stalls: 0,
@@ -1095,7 +1092,6 @@ impl<S: RecordSource> Engine<S> {
                 h.refreshed_for_call = false;
                 h.authority_refused = false;
                 h.authority_conflict = false;
-                h.authority_late = false;
                 h.asked_past_head = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
@@ -2293,12 +2289,13 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// What isn't sent to `home` for who could read it there: what waits for the person's answer to a change that came
-    /// second, and what was written under a change that this home calls too late. That one may never happen, and until the
-    /// device that made it takes it back, whoever it removed is still in at the home.
+    /// second, and what was written under a change that this home doesn't have. Whatever the reason, whoever that change
+    /// removed is still in there, and it may never happen.
     fn held_records(&self, home: &str) -> HeldRecords {
         let mut held = self.account.held_records();
-        if self.exchange.homes[home].authority_late {
-            if let Some(there) = self.refused_authority_prefix(home) {
+        let acked = self.exchange.homes[home].acked;
+        if acked < self.account.head().0 {
+            if let Some(there) = self.account.authority_prefix(acked) {
                 self.account.hold_for_those_still_in(&there, &mut held);
             }
         }
@@ -3945,7 +3942,6 @@ impl<S: RecordSource> Engine<S> {
                     return Ok(());
                 }
                 let late = code == "refused:late";
-                self.home_mut(home).authority_late = late;
                 // Of a late one the home may have taken those before it, so only its own word says which it is.
                 let entry = self.refused_authority(home, r).filter(|(_, named)| *named || !late).map(|(entry, _)| entry);
                 if late {
