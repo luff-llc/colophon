@@ -847,28 +847,37 @@ public enum SuggestionAnswer: Sendable, Equatable {
 
 /// What an earlier key of this device wrote and the library never got (`LibraryFlow.unsent`).
 public struct LibraryUnsent: Sendable, Equatable {
-    /// An earlier key of this device that the library still lets in: its row in Devices, by ID, and how many changes wait
-    /// on it. Whoever has the key may still send them, so they can't be written again. Removing that device here
-    /// (`removeDevice`) sends them first.
+    /// A key that this device noted as its own earlier one, and that the library still lets in: its row in Devices, by ID,
+    /// and how many changes here wait on it. Whoever has the key may still send them, so they can't be written again. It may
+    /// be another device by now, as when a backup came back on a second one: ask, don't tell. Removing that device here
+    /// (`removeDevice`) sends what it can first.
     public struct Waiting: Sendable, Equatable, Identifiable {
         public let id: String
         public let name: String
         public let count: Int
-        public init(id: String, name: String, count: Int) { self.id = id; self.name = name; self.count = count }
+        public let added: Date?
+        public let lastSeen: Date?
+        /// Whether this device can remove it now: not where the library's changes wait, nor when its access has ended.
+        public let canRemoveHere: Bool
+        public init(id: String, name: String, count: Int, added: Date? = nil, lastSeen: Date? = nil, canRemoveHere: Bool = true) {
+            self.id = id; self.name = name; self.count = count; self.added = added; self.lastSeen = lastSeen; self.canRemoveHere = canRemoveHere
+        }
     }
     public var waiting: [Waiting]
     /// How many changes of keys that were removed the person can pick from (`ColophonSession.unsentChanges`).
     public var count: Int
     /// How many more of those this device can't show now.
     public var hidden: Int
-    public init(waiting: [Waiting] = [], count: Int = 0, hidden: Int = 0) {
-        self.waiting = waiting; self.count = count; self.hidden = hidden
+    /// How many more a home got too late, or may still take: they can't be picked.
+    public var unsettled: Int
+    public init(waiting: [Waiting] = [], count: Int = 0, hidden: Int = 0, unsettled: Int = 0) {
+        self.waiting = waiting; self.count = count; self.hidden = hidden; self.unsettled = unsettled
     }
     /// Nil when nothing is left.
-    init?(_ changes: UnsentChanges, name: (String) -> String) {
-        self.init(waiting: changes.waiting.filter { $0.value > 0 }.sorted { $0.key < $1.key }.map { Waiting(id: $0.key, name: name($0.key), count: $0.value) },
-                  count: changes.changes.count, hidden: changes.unreadable.values.reduce(0, +))
-        if waiting.isEmpty, count == 0, hidden == 0 { return nil }
+    init?(_ changes: UnsentChanges, waiting row: (String, Int) -> Waiting) {
+        self.init(waiting: changes.waiting.filter { $0.value > 0 }.sorted { $0.key < $1.key }.map { row($0.key, $0.value) },
+                  count: changes.changes.count, hidden: changes.unreadable.values.reduce(0, +), unsettled: changes.unsettled.values.reduce(0, +))
+        if waiting.isEmpty, count == 0, hidden == 0, unsettled == 0 { return nil }
     }
 }
 

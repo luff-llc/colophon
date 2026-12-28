@@ -333,8 +333,8 @@ import Testing
         sentences += [LetInProblem.comparingAnother, .tooManyTries, .notPlain].map { words.letInProblem($0) }
         sentences += words.accessLines(access) + [words.letIn(asking).title] + words.letIn(asking).lines
         sentences += words.howItWorks.flatMap { [$0.title, $0.line] }
-        let unsent = words.unsent(LibraryUnsent(waiting: [LibraryUnsent.Waiting(id: "a", name: "iPad", count: 1), LibraryUnsent.Waiting(id: "b", name: "", count: 2)], count: 1, hidden: 2))
-        #expect(unsent.lines.count == 4)
+        let unsent = words.unsent(LibraryUnsent(waiting: [LibraryUnsent.Waiting(id: "a", name: "iPad", count: 1), LibraryUnsent.Waiting(id: "b", name: "", count: 2, canRemoveHere: false)], count: 1, hidden: 2, unsettled: 1))
+        #expect(unsent.lines.count == 5)
         sentences += [unsent.title] + unsent.lines
         sentences += [words.setAsideConfirmation(unsent: 2).title, words.setAsideConfirmation(unsent: 2).message,
                       words.leaveConfirmation.title, words.leaveConfirmation.message, words.leaveConfirmation(unsent: 2).message,

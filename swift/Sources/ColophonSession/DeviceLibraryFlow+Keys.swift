@@ -208,11 +208,12 @@ extension DeviceLibraryFlow {
                 guard let self, let session = self.session, session === watched else { return }
                 // A locked library answers nothing: its watch ends, and the next open starts a new one.
                 guard session.phase != .locked else { return }
-                let seen = session.revision, synced = session.lastSynced
                 await self.refreshDates(session)
                 await self.adoptDeviceKey(session)
                 await self.keepEverydayUse(session)
                 self.reloadPendingKey()
+                // Read before the look: a sync that ends meanwhile is looked at again. The look itself starts none.
+                let seen = session.revision, synced = session.lastSynced
                 await self.refreshUnsent(session)
                 // Nothing is counted before a home said what it holds, and a later sync may bring what is left: neither
                 // changes the devices or keys. A device that always had one key has nothing to look for.

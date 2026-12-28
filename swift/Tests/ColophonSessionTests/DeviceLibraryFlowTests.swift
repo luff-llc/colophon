@@ -3192,7 +3192,15 @@ import ColophonHosts
         let waits = try #require(flow.unsent)
         #expect(waits.waiting.map(\.id) == [old] && waits.waiting.map(\.count) == [2] && waits.count == 0 && waits.hidden == 0, "\(waits)")
         #expect(flow.devices.contains { $0.id == old && $0.name == waits.waiting.first?.name })
-        #expect(words.unsent(waits).lines == ["2 changes made here before this iPhone got a new key haven’t reached your library. They wait on “Test device” in Devices, which may still send them. If you no longer use that device, remove it here: this iPhone sends them first."])
+        #expect(waits.waiting.first?.canRemoveHere == true)
+        let line = try #require(words.unsent(waits).lines.first)
+        #expect(line.hasPrefix("2 changes on this iPhone were written with the key of “Test device” (added today") && line.contains("haven’t reached your library. That may be this iPhone before it got a new key, or a device still in use"), "\(line)")
+        let row = try #require(flow.devices.first { $0.id == old })
+        #expect(words.removeDeviceConfirmation(row, waiting: waits.waiting.first).message.hasPrefix("2 changes written with its key are on this iPhone, which sends what it can first. If “Test device” is still in use, it sends its own: don’t remove it."))
+        // Watching what is left asks the home for nothing by itself.
+        let asked = home.requestLog.count
+        try await Task.sleep(for: .seconds(1))
+        #expect(home.requestLog.count - asked < 10, "\(home.requestLog.count - asked) requests in a second")
         #expect(await owner.syncNow())
         try await owner.revoke(memberID: old, publish: true)
         #expect(await session.syncNow())
@@ -3236,6 +3244,7 @@ import ColophonHosts
         // It is said without being asked for.
         for _ in 0..<100 where flow.unsent == nil { try await Task.sleep(for: .milliseconds(50)) }
         #expect(flow.unsent?.waiting.map(\.count) == [2], "\(String(describing: flow.unsent))")
+        #expect(flow.unsent?.waiting.first?.canRemoveHere == true)
         #expect(home.holds(prefix: "ops/\(old)/reading.saved/").isEmpty)
         let row = try #require(flow.devices.first { $0.id == old })
         #expect(row.makesThisDeviceAKey)
@@ -3246,6 +3255,28 @@ import ColophonHosts
         for _ in 0..<100 where flow.unsent != nil { try await Task.sleep(for: .milliseconds(50)) }
         #expect(flow.unsent == nil, "\(String(describing: flow.unsent))")
         #expect(try await session.unsentChanges() == UnsentChanges())
+        await session.lock()
+    }
+
+    /// Where the library's changes wait, the restored phone can't remove its old key by itself, and doesn't offer it.
+    @Test func whereChangesWaitTheRestoredPhoneOffersNoRemoval() async throws {
+        let (fixture, phone, ceremonies, _, owner, old) = try await phoneWithUnsentChanges()
+        try await makeChangesWait(owner, owner: ceremonies.passkey)
+        #expect(await owner.syncNow())
+        await owner.lock()
+        var app = phone
+        app.keychain = fixture.keychain(MemoryKeychainItems())
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        await flow.checkUnsent()
+        for _ in 0..<100 where flow.unsent?.waiting.first?.canRemoveHere != false { try await Task.sleep(for: .milliseconds(50)) }
+        let waits = try #require(flow.unsent)
+        #expect(waits.waiting.map(\.id) == [old] && waits.waiting.first?.canRemoveHere == false, "\(waits)")
+        let words = LibraryFlowWords(appName: "Phone", collection: "list", items: "items", device: "iPhone")
+        #expect(words.unsent(waits).lines.first?.contains("remove it on a device that can change your library’s devices") == true)
         await session.lock()
     }
 

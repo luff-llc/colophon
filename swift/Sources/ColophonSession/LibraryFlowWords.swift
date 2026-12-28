@@ -294,15 +294,17 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return ("Set aside \(count(unsent))?", message)
     }
     /// What an earlier key of this device left unsent. `lines`: what to do about each part. Offer Remove Device on the row
-    /// of each `waiting` device, and the list to pick from when `count` isn't 0.
-    public func unsent(_ unsent: LibraryUnsent) -> (title: String, lines: [String]) {
+    /// of each `waiting` device with `canRemoveHere`, and the list to pick from when `count` isn't 0.
+    public func unsent(_ unsent: LibraryUnsent, now: Date = Date()) -> (title: String, lines: [String]) {
         func changes(_ n: Int) -> String { n == 1 ? "1 change" : "\(n) changes" }
         var lines = unsent.waiting.map { waiting in
             let one = waiting.count == 1
-            let name = waiting.name.isEmpty ? "the device it was before" : "“\(waiting.name)”"
-            return "\(changes(waiting.count)) made here before \(thisDevice) got a new key \(one ? "hasn’t" : "haven’t") reached your library. "
-                + "\(one ? "It waits" : "They wait") on \(name) in Devices, which may still send \(one ? "it" : "them"). "
-                + "If you no longer use that device, remove it here: \(thisDevice) sends \(one ? "it" : "them") first."
+            let name = waiting.name.isEmpty ? "an earlier device" : "“\(waiting.name)”"
+            let days = [waiting.added.map { "added \(Self.onDay($0, now: now))" }, waiting.lastSeen.map { "last seen \(Self.onDay($0, now: now))" }].compactMap { $0 }
+            return "\(changes(waiting.count)) on \(thisDevice) \(one ? "was" : "were") written with the key of \(name)\(days.isEmpty ? "" : " (\(days.joined(separator: ", ")))"), and \(one ? "hasn’t" : "haven’t") reached your library. "
+                + "That may be \(thisDevice) before it got a new key, or a device still in use, which sends its own changes. "
+                + (waiting.canRemoveHere ? "If you no longer use it, remove it here: \(thisDevice) sends what it can first, then shows what is left."
+                    : "If you no longer use it, remove it on a device that can change your library’s devices. Then choose here what to add.")
         }
         if unsent.count > 0 {
             let one = unsent.count == 1
@@ -311,6 +313,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         if unsent.hidden > 0 {
             lines.append("\(changes(unsent.hidden)) from before can’t be shown here now.")
+        }
+        if unsent.unsettled > 0 {
+            lines.append("\(changes(unsent.unsettled)) from before reached a home too late, or may still be taken. \(unsent.unsettled == 1 ? "It" : "They") can’t be added from here now.")
         }
         return ("Not in your library yet", lines)
     }
@@ -745,12 +750,17 @@ public struct LibraryFlowWords: Sendable, Equatable {
         it ? "To do this, \(thisDevice) becomes a key of your library, and stays one. It can then let devices in and change your library’s keys without your passkey. " : ""
     }
     /// Says what becomes of the device's key of the library too, and when this device becomes one.
-    public func removeDeviceConfirmation(_ device: LibraryDevice) -> (title: String, message: String) {
+    /// `waiting`: its row in `LibraryFlow.unsent`, if it has one.
+    public func removeDeviceConfirmation(_ device: LibraryDevice, waiting: LibraryUnsent.Waiting? = nil) -> (title: String, message: String) {
+        let first = waiting.map { waiting in
+            "\(waiting.count == 1 ? "1 change" : "\(waiting.count) changes") written with its key \(waiting.count == 1 ? "is" : "are") on \(thisDevice), which sends what it can first. "
+                + "If “\(device.name)” is still in use, it sends its own: don’t remove it. "
+        } ?? ""
         let its = device.keyID == nil ? "" : " It is also a key of your library: its key is removed too, so it can’t change your library’s keys."
         let key = its + (!device.mayHoldKey ? "" : device.keyID != nil ? " It may also hold an older key of your library, which stays. Look in Keys afterwards, and remove it there if it is this device’s."
             : " It may also hold the key named “\(device.name)” in Keys, which stays. If that key is this device’s, remove it there too, or the device can still change your library.")
         return ("Remove “\(device.name)”?",
-                makesKey(device.makesThisDeviceAKey) + "Once removal syncs, it can’t receive updates or change your library.\(key) Files it already downloaded stay on it.")
+                first + makesKey(device.makesThisDeviceAKey) + "Once removal syncs, it can’t receive updates or change your library.\(key) Files it already downloaded stay on it.")
     }
 
     private static func suggestionLine(_ namespaces: [String]) -> String {
