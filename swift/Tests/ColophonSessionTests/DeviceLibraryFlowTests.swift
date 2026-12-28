@@ -2871,7 +2871,7 @@ import ColophonHosts
         let words = LibraryFlowWords(appName: "Phone", collection: "list", items: "items", device: "iPhone")
         let shown = try #require(flow.devices.first { $0.id == first })
         #expect(shown.makesThisDeviceAKey && !flow.devices.contains { $0.isThisDevice && $0.makesThisDeviceAKey })
-        #expect(words.removeDeviceConfirmation(shown).message.hasPrefix("To do this, this iPhone becomes a key of your library, and stays one."))
+        #expect(words.removeDeviceConfirmation(shown, unsent: flow.unsent).message.hasPrefix("To do this, this iPhone becomes a key of your library, and stays one."))
         // One who wasn't told isn't made one.
         var older = shown
         older.makesThisDeviceAKey = false
@@ -3251,7 +3251,7 @@ import ColophonHosts
         let line = try #require(words.unsent(waits).lines.first)
         #expect(line.hasPrefix("2 changes on this iPhone were written with the key of “Test device” (added today") && line.contains("haven’t reached your library. That may be this iPhone before it got a new key, or a device still in use"), "\(line)")
         let row = try #require(flow.devices.first { $0.id == old })
-        #expect(words.removeDeviceConfirmation(row, waiting: waits.waiting.first).message.hasPrefix("2 changes written with its key are on this iPhone, which sends what it can first. If “Test device” is still in use, it sends its own: don’t remove it."))
+        #expect(words.removeDeviceConfirmation(row, unsent: waits).message.hasPrefix("2 changes written with its key are on this iPhone, which sends what it can first. If “Test device” is still in use, it sends its own: don’t remove it."))
         // Watching what is left asks the home for nothing by itself.
         let asked = home.requestLog.count
         try await Task.sleep(for: .seconds(1))
@@ -3543,7 +3543,7 @@ import ColophonHosts
         #expect(flow.devices.filter { $0.mayHoldKey }.count == (older ? 1 : 0))
         let shown = try #require(flow.keys.first { $0.id == made.id })
         #expect(shown.name == maker.label, "\(shown.name)")
-        let question = words.removeDeviceConfirmation(lost).message
+        let question = words.removeDeviceConfirmation(lost, unsent: flow.unsent).message
         #expect(question.contains(older ? "the key named “\(lost.name)” in Keys, which stays" : "its key is removed too"), "\(question)")
 
         await flow.removeDevice(lost)
@@ -3605,7 +3605,7 @@ import ColophonHosts
         #expect(flow.notice != nil && flow.devices.contains { $0.id == phone })
         flow.dismissNotice()
         #expect(words.deviceLine(doubted).localizedCaseInsensitiveContains("may hold a key of your library"))
-        #expect(words.removeDeviceConfirmation(doubted).message.contains("It may also hold the key named “Sam’s iPhone”"))
+        #expect(words.removeDeviceConfirmation(doubted, unsent: flow.unsent).message.contains("It may also hold the key named “Sam’s iPhone”"))
         await flow.removeDevice(doubted)
         #expect(!flow.devices.contains { $0.id == phone } && session.libraryKeys.contains { $0.id == phoneKey })
         #expect(flow.notice?.kind == .deviceMayHoldKey(name: "Sam’s iPhone"), "\(String(describing: flow.notice))")

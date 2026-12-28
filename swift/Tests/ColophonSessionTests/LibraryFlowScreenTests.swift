@@ -292,7 +292,7 @@ import Testing
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")
         #expect(mac.nudgeTitle == "Your library lives on this Mac only")
         #expect(mac.rowStatus(.deviceOnly, home: nil) == "On this Mac only")
-        #expect(mac.removeDeviceConfirmation(LibraryDevice(id: "a", name: "Sam’s iPhone", isThisDevice: false, added: nil, lastSeen: nil)).message
+        #expect(mac.removeDeviceConfirmation(LibraryDevice(id: "a", name: "Sam’s iPhone", isThisDevice: false, added: nil, lastSeen: nil), unsent: nil).message
                 == "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
     }
 
@@ -341,7 +341,7 @@ import Testing
                       words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation(access).message]
         access.makesThisDeviceAKey = true
         device.makesThisDeviceAKey = true
-        sentences += [words.removeAccessConfirmation(access).message, words.removeDeviceConfirmation(device).message]
+        sentences += [words.removeAccessConfirmation(access).message, words.removeDeviceConfirmation(device, unsent: nil).message]
         for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
                                          .needsHomeFirst, .notAvailableYet, .keyPending, .passkeyCancelledMadeLibrary,
                                          .passkeyLibraryNotReached, .homeRefusedChanges(.homeFull),

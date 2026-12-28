@@ -213,20 +213,20 @@ extension DeviceLibraryFlow {
                 await self.keepEverydayUse(session)
                 self.reloadPendingKey()
                 // Read before the look: a sync that ends meanwhile is looked at again. The look itself starts none.
-                let seen = session.revision, synced = session.lastSynced
+                let synced = session.lastSynced
                 await self.refreshUnsent(session)
                 // Nothing is counted before a home said what it holds, and a later sync may bring what is left: neither
-                // changes the devices or keys. A device that always had one key has nothing to look for.
-                let watchesRecords = session.worker.configuration.earlierMembers?.isEmpty != true
+                // changes the devices or keys. What the person writes here changes nothing of it.
+                // A device that always had one key has nothing to look for.
+                let watchesSync = session.worker.configuration.earlierMembers?.isEmpty != true
                     && (self.unsent != nil || self.unsentUnread || session.lastSynced == nil)
-                if watchesRecords, session.revision != seen || session.lastSynced != synced { continue }
+                if watchesSync, session.lastSynced != synced { continue }
                 self.tellCutShort(session)
                 let tells = self.cutShort != nil
                 // A new delay alone changes neither the keys nor the members.
-                let followsSync = tells || self.changesWait || self.becomesKeyToEndAccess(in: session)
+                let followsSync = watchesSync || tells || self.changesWait || self.becomesKeyToEndAccess(in: session)
                 await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
                     withObservationTracking {
-                        if watchesRecords { _ = session.revision; _ = session.phase; _ = session.lastSynced }
                         _ = session.libraryKeys
                         _ = session.members
                         _ = session.notices

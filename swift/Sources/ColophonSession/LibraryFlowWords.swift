@@ -750,9 +750,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         it ? "To do this, \(thisDevice) becomes a key of your library, and stays one. It can then let devices in and change your library’s keys without your passkey. " : ""
     }
     /// Says what becomes of the device's key of the library too, and when this device becomes one.
-    /// `waiting`: its row in `LibraryFlow.unsent`, if it has one.
-    public func removeDeviceConfirmation(_ device: LibraryDevice, waiting: LibraryUnsent.Waiting? = nil) -> (title: String, message: String) {
-        let first = waiting.map { waiting in
+    /// `unsent`: `LibraryFlow.unsent`, from which it says what waits on this device's key.
+    public func removeDeviceConfirmation(_ device: LibraryDevice, unsent: LibraryUnsent?) -> (title: String, message: String) {
+        let first = unsent?.waiting.first { $0.id == device.id }.map { waiting in
             "\(waiting.count == 1 ? "1 change" : "\(waiting.count) changes") written with its key \(waiting.count == 1 ? "is" : "are") on \(thisDevice), which sends what it can first. "
                 + "If “\(device.name)” is still in use, it sends its own: don’t remove it. "
         } ?? ""
