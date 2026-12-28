@@ -3505,20 +3505,127 @@ import ColophonHosts
         await session.lock()
     }
 
-    /// Where the library's changes wait already, a restored phone signs in with the passkey.
-    @Test func aRestoredPhoneSignsInWhereChangesWait() async throws {
-        let (fixture, phone, ceremonies, _, owner, _) = try await phoneWithUnsentChanges()
-        try await makeChangesWait(owner, owner: ceremonies.passkey)
-        #expect(await owner.syncNow())
+    /// A library at a home, open where it was made, whose changes wait `seconds`; its passkey can let devices in.
+    private func libraryWhereChangesWait(seconds: Int) async throws -> (fixture: Fixture, owner: ColophonSession, ceremonies: FlowPasskey, home: SimHome) {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let app = fixture.app("Owner")
+        let owner = try await ColophonDevice.create(app, home: nil, owner: app.keychain.ownerKeys)
+        let account = try #require(owner.libraryID)
+        let endpoint = fixture.homeBase.appendingPathComponent(account)
+        let home = SimHome(base: endpoint.absoluteString)
+        let configuration = HomeConfiguration(endpoint: endpoint, request: { account in
+            home.setAccount(account)
+            return try home.memberRequest(account: account, createdMs: home.now())
+        }, transport: home)
+        let appointed = try await owner.appointHomes([configuration],
+            adding: (key: passkey, label: "LUFF library December 2026", roles: [.approve, .control, .recover]))
+        #expect(appointed == .done)
+        try await makeChangesWait(owner, owner: app.keychain.ownerKeys, seconds: seconds)
+        try await syncs(owner)
+        return (fixture, owner, FlowPasskey(passkey: passkey, handle: Data(account.utf8)), home)
+    }
+
+    /// Until when the sign-in that just ended waits.
+    private func waitsUntil(_ flow: DeviceLibraryFlow) throws -> Date {
+        guard case .waitsToBeLetIn(let until)? = flow.notice?.kind else {
+            Issue.record("\(String(describing: flow.notice)) \(String(describing: flow.lastFailure)) \(flow.state)")
+            throw SessionError.notReady
+        }
+        return try #require(until)
+    }
+
+    /// The library's changes wait: so does letting a device in, also by the passkey. The app hears until when, also from
+    /// the launch's quiet request, signs it only once, and is let in by the first sign-in after the wait. Until its
+    /// library can open, the one the app made meanwhile stays.
+    @Test(.timeLimit(.minutes(5))) func whereChangesWaitASignInAfterTheWaitLetsTheDeviceIn() async throws {
+        let (fixture, owner, ceremonies, home) = try await libraryWhereChangesWait(seconds: 30)
+        let library = try #require(owner.libraryID)
+        let app = fixture.app("Phone", items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        #expect(flow.state == .open(.created))
+        let until = try waitsUntil(flow)
+        #expect(until > .now)
+        let own = try #require(flow.session?.libraryID)
+        #expect(own != library)
+        try await syncs(owner)
+        let id = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(owner.notices.waiting.map { $0.admits.map(\.id) } == [[id]])
+
+        // Again too early: nothing more is signed.
+        await flow.signInWithPasskey()
+        // The home's own time by now: it recorded the change a moment later.
+        let again = try waitsUntil(flow)
+        #expect(again >= until && again < until.addingTimeInterval(10))
+        #expect(flow.session?.libraryID == own)
+        try await syncs(owner)
+        #expect(owner.notices.waiting.count == 1)
+
+        try await Task.sleep(for: .seconds(max(0, again.timeIntervalSinceNow) + 1.5))
+        await flow.signInWithPasskey()
+        // It is in, and a passkey hands out none of the library's keys: a device with its own key does.
+        #expect(flow.notice?.kind == .opensWithAnotherDevice, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(flow.session?.libraryID == own)
+        try await syncs(owner)
+        for _ in 0..<50 where !owner.notices.owed.isEmpty { try await Task.sleep(for: .milliseconds(100)); await owner.syncNow() }
+        #expect(owner.notices.waiting.isEmpty)
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(session.libraryID == library && session.memberID == id, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(flow.notice == nil)
+        _ = try await session.perform(try .saveLink(url: try #require(URL(string: "https://example.org/after")), title: "After the wait"),
+                                      observed: session.observedRevision)
+        try await syncs(session)
+        #expect(!home.holds(prefix: "ops/\(id)/reading.saved/").isEmpty)
+        await session.lock()
         await owner.lock()
+    }
+
+    /// Another device stops it while it waits: the device isn't in after the wait, and asks anew.
+    @Test(.timeLimit(.minutes(5))) func aSignInStoppedWhileItWaitsLetsNobodyIn() async throws {
+        let (fixture, owner, ceremonies, home) = try await libraryWhereChangesWait(seconds: 20)
+        let app = fixture.app("Phone", items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        let until = try waitsUntil(flow)
+        #expect(flow.session == nil)
+        try await syncs(owner)
+        let stopped = try await owner.cancelChanges(only: owner.notices.waiting.map(\.id))
+        #expect(stopped.isPlain)
+        try await syncs(owner)
+        try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 1.5))
+        await flow.signInWithPasskey()
+        let anew = try waitsUntil(flow)
+        #expect(anew > until)
+        try await syncs(owner)
+        let id = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(!owner.members.contains { $0.id == id && !$0.provisional })
+        await owner.lock()
+    }
+
+    /// Where the library's changes wait already, a restored phone signs in with the passkey: it keeps its records and is
+    /// let in after the wait. The library's other device came by the passkey too, so nobody here can hand it the keys.
+    @Test(.timeLimit(.minutes(5))) func aRestoredPhoneSignsInWhereChangesWait() async throws {
+        let (fixture, phone, ceremonies, _, owner, _) = try await phoneWithUnsentChanges()
+        try await makeChangesWait(owner, owner: ceremonies.passkey, seconds: 20)
+        try await syncs(owner)
         var app = phone
         app.keychain = fixture.keychain(MemoryKeychainItems())
         let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
         await flow.start()
+        let before = flow.state
         await flow.signInWithPasskey()
-        let opened = flow.session != nil
-        withKnownIssue("Letting a device in waits there too, and the sign-in doesn't go on after the wait") { #expect(opened) }
-        await flow.session?.lock()
+        let until = try waitsUntil(flow)
+        #expect(flow.state == before)
+        try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 1.5))
+        await flow.signInWithPasskey()
+        #expect(flow.notice?.kind == .opensWithAnotherDevice, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(flow.state == before && flow.session == nil)
+        try await syncs(owner)
+        let id = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(owner.members.contains { $0.id == id && !$0.provisional })
+        await owner.lock()
     }
 
     /// The note names a key that was never this device's. What the device holds of that key is at most shown, and only
