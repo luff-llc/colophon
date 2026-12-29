@@ -87,8 +87,11 @@ class ComeBackTest {
         var beforeNextReplace: ((DeviceNoteStore) -> Unit)? = null
         /** The note of a sign-in with the passkey can't be written. */
         var noNotes = false
+        /** The app's own files can't be read. */
+        var unreadable = false
         private val file = FileDeviceNote(File(dir, "note.json"))
         private val note = object : DeviceNoteStore by file {
+            override fun read(): DeviceNote? = if (unreadable) throw StorageException.Unavailable("test") else file.read()
             override fun write(note: DeviceNote) {
                 if (note.signsWithPasskey && noNotes) throw java.io.IOException("the disk is full")
                 file.write(note)
@@ -240,6 +243,16 @@ class ComeBackTest {
         settled(library)
         asker.open().syncNow()
         asker.flow.askToBeLetInAgain()
+        // Over its records it waits to be let in: that screen stays too when a try can't read the app's files.
+        asker.restart()
+        val asked = assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}").code
+        asker.unreadable = true
+        for (again in listOf<suspend () -> Unit>({ asker.flow.wake() }, { asker.flow.foreground() })) {
+            again()
+            assertEquals(asked, assertIs<LibraryFlowState.Waiting>(asker.flow.state.value).code)
+        }
+        assertIs<DeviceMachine.Trigger.AtOrNetwork>(asker.flow.wakeTrigger.value)
+        asker.unreadable = false
         val before = asker.medium.snapshot()
         letIn()
         settled(library)
@@ -252,8 +265,20 @@ class ComeBackTest {
 
         asker.online = false
         asker.restart()
-        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+        val found = assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
         asker.online = true
+        // A try that can't read the app's files leaves the screen as it was, and names the next one.
+        asker.unreadable = true
+        asker.flow.wake()
+        assertEquals(found.library, assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value).library)
+        assertNull(asker.flow.notice.value)
+        assertIs<DeviceMachine.Trigger.AtOrNetwork>(asker.flow.wakeTrigger.value)
+        assertNull(asker.flow.reason.value)
+        // Whoever comes back to the app hears of it, over the same screen.
+        asker.flow.foreground()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        assertNotNull(asker.flow.reason.value)
+        asker.unreadable = false
         asker.device.scheduler.setMode(LibraryMode.BACKGROUND_IDLE)
         asker.device.scheduler.setMode(LibraryMode.FOREGROUND)
         withTimeout(60_000) { while (asker.flow.state.value !is LibraryFlowState.Open) delay(50) }

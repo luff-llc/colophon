@@ -342,7 +342,7 @@ import Testing
         access.makesThisDeviceAKey = true
         device.makesThisDeviceAKey = true
         sentences += [words.removeAccessConfirmation(access).message, words.removeDeviceConfirmation(device, unsent: nil).message]
-        for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
+        for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish, .deviceFull,
                                          .needsHomeFirst, .notAvailableYet, .keyPending, .passkeyCancelledMadeLibrary,
                                          .passkeyLibraryNotReached, .homeRefusedChanges(.homeFull),
                                          .homeRefusedChanges(.notPaidFor), .homeRefusedChanges(.accessEnded),

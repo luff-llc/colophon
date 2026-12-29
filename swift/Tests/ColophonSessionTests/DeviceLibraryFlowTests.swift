@@ -3615,6 +3615,57 @@ import ColophonHosts
         #expect(!hung.isWorking)
     }
 
+    /// The keys can't be read, as on a locked phone, when the launch tries again by itself: Found stays on the screen as it
+    /// was, and the library opens at a later try.
+    @Test func foundRecordsStayWhenATryBehindThemCannotReadTheKeys() async throws {
+        let (fixture, phone, ceremonies, home, owner, _) = try await phoneWithUnsentChanges()
+        await owner.lock()
+        let items = FaultyKeychainItems()
+        var first = fixture.app("First", folder: true, transport: home)
+        first.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: items)
+        let flow = fixture.flow(first, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        await session.lock()
+
+        var second = phone
+        second.keychain = first.keychain
+        second.scheduler = LibraryScheduler(allowance: .seconds(3_600))
+        home.online = false
+        let away = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
+        await away.start()
+        guard case .foundRecords(let before) = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
+        let said = LibraryNotice(kind: .waitsToBeLetIn(until: Date(timeIntervalSinceNow: 3_600), again: false))
+        away.notice = said
+        home.online = true
+        items.fail("owner", .unreadable)
+        try #require(await away.scheduler.isActive(away.launchJob))
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords(let after) = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(after.canUsePasskey == before.canUsePasskey)
+        #expect(away.notice == said)
+        // Whoever comes back to the app hears that it can't read its keys, over the same screen.
+        await away.scheduler.fire(away.launchJob, .foreground)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice != nil && away.notice != said)
+        // The device can be read again and the home doesn't answer: what was said before is said again.
+        items.mend()
+        home.online = false
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice == said)
+        home.online = true
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        let opened = try #require(away.session, "\(away.state) \(String(describing: away.lastFailure))")
+        await opened.lock()
+    }
+
     @Test func aSlowHomeIsWaitedForWhereTheRecordsOpenNothingYet() async throws {
         let (fixture, phone, ceremonies, home, owner, _) = try await phoneWithUnsentChanges()
         await owner.lock()
