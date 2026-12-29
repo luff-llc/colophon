@@ -12,6 +12,7 @@ import com.luff.colophon.session.SessionFailure
 import com.luff.colophon.session.SessionKeyFailure
 import com.luff.colophon.session.SessionPhase
 import com.luff.colophon.session.SoftwareKeys
+import com.luff.colophon.session.StorageException
 import com.luff.colophon.session.list
 import com.luff.colophon.session.obj
 import com.luff.colophon.session.string
@@ -147,6 +148,27 @@ class AndroidSessionTest {
             for (bad in listOf("", "../x", "colophon.", "colophon./x", "AB".repeat(32))) {
                 assertTrue(bad, runCatching { keys.key(bad) }.exceptionOrNull() is IllegalArgumentException)
             }
+        } finally { dir.deleteRecursively() }
+    }
+
+    /** Keystore can't open the key for a moment: the key stays, and so does what waits in the outbox under it. */
+    @Test fun aBusyKeystoreCostsNoKeyAndNothingThatWaits() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("colophon-android-busy-").toFile()
+        try {
+            val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+            val account = "ab".repeat(32)
+            fun outbox(wrapping: () -> javax.crypto.SecretKey) = LibraryOutbox(File(dir, "outbox"), KeystoreDeviceSecrets(File(dir, "keys"), wrapping))
+            outbox { aes }.add(DomainCommand("notes", "note.put", "{\"id\":\"a\",\"text\":\"a\"}"))
+            val one = KeystoreDeviceSecrets(File(dir, "keys")) { aes }.key(account).lend { it.copyOf() }
+            // The first call fails, and the ones after it don't: sealing a fresh key would work.
+            fun busyOnce(): () -> javax.crypto.SecretKey { var calls = 0; return { if (calls++ == 0) throw java.security.UnrecoverableKeyException("busy") else aes } }
+            val busy = KeystoreDeviceSecrets(File(dir, "keys"), busyOnce())
+            assertTrue(runCatching { busy.key(account) }.exceptionOrNull() is StorageException)
+            assertArrayEquals(one, busy.key(account).lend { it.copyOf() })
+            assertTrue(runCatching { outbox(busyOnce()).waitingCount() }.exceptionOrNull() is StorageException)
+            val after = outbox { aes }
+            assertEquals(1, after.waitingCount())
+            assertEquals(false, after.status.value.lost)
         } finally { dir.deleteRecursively() }
     }
 
