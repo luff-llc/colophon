@@ -3637,7 +3637,8 @@ import ColophonHosts
         let away = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
         await away.start()
         guard case .foundRecords(let before) = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
-        let said = away.notice
+        let said = LibraryNotice(kind: .waitsToBeLetIn(until: Date(timeIntervalSinceNow: 3_600), again: false))
+        away.notice = said
         home.online = true
         items.fail("owner", .unreadable)
         try #require(await away.scheduler.isActive(away.launchJob))
