@@ -617,7 +617,7 @@ object ColophonDevice {
         if (app.notes.read()?.account != note.account || (session.libraryId != null && session.libraryId != note.account)) {
             session.shutdown(); throw SessionError.DestinationChanged()
         }
-        if (session.phase is SessionPhase.Failed) { session.shutdown(); throw SessionError.NotReady() }
+        if (session.phase is SessionPhase.Failed) { session.shutdown(); throw session.deviceFault ?: SessionError.NotReady() }
         return session
     }
 
@@ -795,8 +795,10 @@ object DeviceAuthority {
     internal fun localLibrary(medium: RecordMedium, nowMs: Long): String? {
         if (!ColophonDevice.hasAuthority(medium)) return null
         val genesis = "authority/00000001.json"
-        return verify(mapOf(genesis to medium.read(genesis)), nowMs)
-            ?: throw StorageException.Unavailable("This device could not verify the local library.")
+        val report = accountVerifyHistory(AuthorityObjects(listOf(ByteString(medium.read(genesis))), listOf(), listOf()), nowMs)
+        return report.account ?: throw if (report.kind == com.luff.colophon.StatusKind.NEWER_FORMAT)
+            com.luff.colophon.AccountException.NewerFormat(report.code, report.detail ?: "")
+            else com.luff.colophon.AccountException.Malformed(report.code, "This device could not verify the local library.")
     }
 
     /**

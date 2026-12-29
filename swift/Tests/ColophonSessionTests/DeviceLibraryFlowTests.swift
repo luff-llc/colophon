@@ -3570,6 +3570,9 @@ import ColophonHosts
         away.isWorking = true
         let next = await away.launchPass(.time)
         #expect(next == .after(.seconds(30), inBackground: true))
+        // Any other reason to try takes the time's place, and stands for it.
+        let instead = await away.launchPass(.networkChange)
+        #expect(instead == .after(.seconds(30), inBackground: true))
         away.isWorking = false
         guard case .foundRecords = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
         try #require(await away.scheduler.isActive(away.launchJob))
@@ -3615,6 +3618,35 @@ import ColophonHosts
         #expect(!hung.isWorking)
     }
 
+    /// The key stops being readable somewhere in an open, as on a phone that is locked meanwhile: that is what the open says,
+    /// never that something unexpected happened.
+    @Test func anOpenThatCannotReadItsKeySaysSoWhereverItStops() async throws {
+        let fixture = try Fixture()
+        let items = FaultyKeychainItems()
+        var app = fixture.app("Player")
+        app.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: items)
+        let player = fixture.flow(app, named: "Player")
+        await player.start()
+        let made = try #require(player.session)
+        await made.lock()
+        var refusedInside = 0
+        for reads in 0..<200 {
+            items.fail("member", .unreadable, after: reads)
+            do {
+                if case .opened(let session) = try await ColophonDevice.open(app, owner: app.keychain.ownerKeys) { await session.lock() }
+            } catch {
+                // Only the restore's own key use gives this one.
+                if error is SessionKeyFailure { refusedInside += 1 }
+                let fault = DeviceMachine.fault(for: error)
+                #expect(fault == .keysUnavailable, "after \(reads) reads: \(error)")
+            }
+            if !items.wasMet { break }
+        }
+        #expect(refusedInside > 0)
+        #expect(!items.wasMet)
+        items.mend()
+    }
+
     /// The keys can't be read, as on a locked phone, when the launch tries again by itself: Found stays on the screen as it
     /// was, and the library opens at a later try.
     @Test func foundRecordsStayWhenATryBehindThemCannotReadTheKeys() async throws {
@@ -3652,6 +3684,15 @@ import ColophonHosts
         await away.scheduler.settled(away.launchJob)
         guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
         #expect(away.notice != nil && away.notice != said)
+        // Closed, it stays closed at the tries that nobody asked for, and is said to whoever comes back again.
+        away.dismissNotice()
+        #expect(away.notice == said)
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        #expect(away.notice == said)
+        await away.scheduler.fire(away.launchJob, .foreground)
+        await away.scheduler.settled(away.launchJob)
+        #expect(away.notice != nil && away.notice != said)
         // The device can be read again and the home doesn't answer: what was said before is said again.
         items.mend()
         home.online = false
@@ -3660,6 +3701,17 @@ import ColophonHosts
         guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
         #expect(away.notice == said)
         home.online = true
+        // Read this far, the library's own copy can't be opened on the device: the same.
+        items.fail(try #require(session.libraryID), .unreadable)
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice == said)
+        await away.scheduler.fire(away.launchJob, .foreground)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice != nil && away.notice != said)
+        items.mend()
         await away.scheduler.fire(away.launchJob, .time)
         await away.scheduler.settled(away.launchJob)
         let opened = try #require(away.session, "\(away.state) \(String(describing: away.lastFailure))")

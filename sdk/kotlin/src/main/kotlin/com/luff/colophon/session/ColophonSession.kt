@@ -1055,6 +1055,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     private fun apply(s: SessionSnapshot) {
         val current = _state.value
         if (s.revision < current.revision) return
+        deviceFault = null
         if (homesConfigured && (s.revision != current.revision || s.phase != current.phase || s.head != head)) requestSync()
         head = s.head
         val lost = !s.usable
@@ -1085,7 +1086,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             else -> set { copy(lastError = e.message) }
         }
     }
+    /**
+     * What last failed the session, where that is this device's: its keys, or storage that can't answer now. The phase alone
+     * hides which. Gone once the library was read again. A record that differs or isn't a file is no fault of the device.
+     */
+    internal var deviceFault: Exception? = null
+        private set
     private fun fail(e: Exception) {
+        deviceFault = e.takeIf { it is SessionKeyFailure || it is KeyCustodyException || it is StorageException.Unavailable }
         // A stopped account refuses every write (`newerFormat`) and every call (`unavailable`): that is the stopped phase the
         // person already sees, not a new fault, so the phase and the readable content stay.
         if (phase.isStopped && (e is AccountException.NewerFormat || e is AccountException.Unavailable)) return

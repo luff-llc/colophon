@@ -374,6 +374,8 @@ extension DeviceMachine {
             return .storageUnavailable
         case StorageError.downloading, StorageError.suspended, StorageError.busy:
             return .storageUnavailable
+        case let colophon as ColophonError where colophon.isStorageSuspended:
+            return .storageUnavailable
         case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused:
             return .libraryChanged
         case let refused as HomeProvisioning.Refused:

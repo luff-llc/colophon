@@ -432,7 +432,8 @@ import os
     func launchPass(_ trigger: JobTrigger) async -> JobNext {
         guard allowsDeviceLibraryActions else { return .idle }
         // The machine's own time came while something else runs: later, or nothing would try again.
-        guard !isWorking, downloading == nil else { return trigger == .time ? .after(.seconds(30), inBackground: true) : .idle }
+        // Any other reason took that time's place, so it stands for it too.
+        guard !isWorking, downloading == nil else { return trigger == .time || wakesByItself ? .after(.seconds(30), inBackground: true) : .idle }
         // iCloud had stopped sending the library's files: coming back to the app asks again, as Try Again does.
         if trigger == .foreground, iCloudStopped {
             await performLaunch(quietPasskey: false)
@@ -450,6 +451,9 @@ import os
         // Found records stay in front of the person, with what was said over them, unless the launch ends elsewhere.
         if case .foundRecords = state { launchChecking = state }
         defer { launchChecking = nil }
+        wakesByItself = false
+        // Whoever comes back hears again what is wrong with the device, also after closing it.
+        if trigger == .foreground, notice != behindFound?.machine { behindFound = nil }
         await drive(trigger == .foreground ? .foreground : .wake)
         return .idle
     }
@@ -2841,7 +2845,10 @@ import os
         if case .open = state { state = .open(.returning) }
     }
 
-    public func dismissNotice() { notice = nil }
+    public func dismissNotice() {
+        // What the device's fault took the place of was not what the person closed.
+        if let behindFound, notice == behindFound.machine { notice = behindFound.before } else { notice = nil }
+    }
 
     /// Found records this device can't open (`.foundRecords`): moves them aside and opens the device's library.
     /// Another library's records (`.otherLibrary`) are never set aside from here: the journey decides for them, and
@@ -3083,6 +3090,15 @@ import os
             return LibraryNotice(kind: kind == .passkeyLibraryNotReached ? quietPasskeyWaits ?? kind : kind)
         }
         switch step.state {
+        case .foundRecords, .starting, .signingIn: break
+        default: behindFound = nil
+        }
+        switch step.state {
+        // Nothing is left to try, and the machine names no time from here.
+        case .open, .removed: wakesByItself = false
+        default: break
+        }
+        switch step.state {
         case .starting:
             // Never over the journey's screens: the machine knows nothing of them.
             if case .otherLibrary = state { return }
@@ -3122,8 +3138,12 @@ import os
                 await foundRecords(records)
             }
             if case .foundRecords? = launchChecking {
+                // The try only begins: what is wrong with the device is known once it was read.
+                if step.effects.contains(where: { if case .gatherFacts = $0 { true } else { false } }) { return }
                 if let shown {
                     // Only until a try can read the device again: what it takes the place of comes back then.
+                    // Said once: the next tries say it again only to someone who came back to the app.
+                    if behindFound?.machine.kind == shown.kind { return }
                     if behindFound == nil || notice != behindFound?.machine { behindFound = (notice, shown) }
                     behindFound?.machine = shown
                 } else {
@@ -3177,7 +3197,7 @@ import os
                 notice = LibraryNotice(kind: .homeBusy(retryAt: at))
             default:
                 var problem = Self.problem(for: reason)
-                if let unreadChoice, [.other, .updateRequired, .keysUnavailable].contains(problem) { problem = .choiceUnread(unreadChoice) }
+                if let unreadChoice, [.other, .updateRequired, .keysUnavailable, .deviceFull].contains(problem) { problem = .choiceUnread(unreadChoice) }
                 state = .cannotOpen(problem)
                 // A problem with no screen of its own (an unexpected fault) also says that nothing was changed and
                 // it can be tried again; the others' screens say it themselves.
@@ -3483,6 +3503,12 @@ import os
             }
             // An app whose own access ended still opens: the open library is where it says so and can give it back.
             let opens = usable || candidate.ownAccess != nil
+            // It opens nothing because the device couldn't be read: that is why, and not anything about the library.
+            if !opens, removed == nil, candidate.combinedInto == nil, let fault = candidate.deviceFault {
+                pendingCandidate = nil
+                await candidate.lock()
+                throw fault
+            }
             let firstOpenHere = !(launchRecords?.hasRecords ?? false) && !note.apps.contains(settings.appName)
             // A test library's end is read from the loaded library: with the load deferred, after it (`open`).
             let ends = deferred ? nil : await candidate.testLibraryEnd()
@@ -3618,10 +3644,14 @@ import os
     }
 
     /// A wake the machine asked for, on the one scheduler: never a fixed period.
+    /// The machine named a time to try again, and no try began since.
+    @ObservationIgnored private var wakesByItself = false
     private func wake(on trigger: DeviceMachine.Trigger) async {
         let job = launchJob, scheduler = self.scheduler
+        wakesByItself = false
         switch trigger {
         case .atOrNetwork(let atMs):
+            wakesByItself = true
             // The network coming back fires the job too (it listens for `.networkChange`).
             let seconds = max(0, Double(atMs) / 1000 - settings.now().timeIntervalSince1970)
             await scheduler.wake(job, after: .milliseconds(Int64(seconds * 1000)), inBackground: true)
@@ -4816,7 +4846,7 @@ import os
 
     static func cause(of error: any Error) -> LibraryNotice.Cause? {
         switch error {
-        case SessionError.notReady, is NoAccessToEarlier: .libraryDidNotOpen
+        case SessionError.notReady, is NoAccessToEarlier, is SessionKeyFailure, is KeyCustodyError: .libraryDidNotOpen
         case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused: .changedMeanwhile
         case StorageError.downloading: .iCloudStopped
         case is EarlierHomeUnreachable: .earlierHomeUnreachable

@@ -284,7 +284,8 @@ class DeviceLibraryFlow(
     private val _reason = MutableStateFlow<LibraryReason?>(null)
     /**
      * Why the library can't open, or a reason over an open one (Not Syncing), from the core's closed list: words through
-     * [LibraryFlowWords.reason]. [notice] keeps the words of the Library page's own actions.
+     * [LibraryFlowWords.reason]. [notice] keeps the words of the Library page's own actions. Over found records it is what
+     * is wrong with this device, for whoever came back to the app: show it there too.
      */
     val reason: StateFlow<LibraryReason?> = _reason.asStateFlow()
     private val _wake = MutableStateFlow<DeviceMachine.Trigger?>(null)
@@ -643,7 +644,8 @@ class DeviceLibraryFlow(
         // A step a screen started is under way, or nothing waits: an open library has nothing to open again.
         if (state.value is LibraryFlowState.Open && _wake.value == null) return JobNext.Idle
         // The machine's own time came while something else runs: later, or nothing would try again.
-        if (lock.isLocked) return if (trigger == JobTrigger.TIME) JobNext.After(30_000) else JobNext.Idle
+        // Any other reason took that time's place, so it stands for it too.
+        if (lock.isLocked) return if (trigger == JobTrigger.TIME || _wake.value is DeviceMachine.Trigger.AtOrNetwork) JobNext.After(30_000) else JobNext.Idle
         if (state.value is LibraryFlowState.Starting || state.value is LibraryFlowState.OtherLibrary) return JobNext.Idle
         // A request past its end stops being checked.
         if ((state.value as? LibraryFlowState.Waiting)?.hasEnded(settings.now()) == true) return JobNext.Idle
@@ -702,8 +704,14 @@ class DeviceLibraryFlow(
                 }
                 else -> {}
             }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {} // Only words: the state stands.
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            // Only words: the state stands, and what it waits for too, where that was read before.
+            if (state.value is LibraryFlowState.FoundRecords) stillWaits()
+        }
     }
+
+    /** What this app was said to wait for stands until it can be read again. */
+    private fun stillWaits() { (saidBefore as? LibraryFlowNotice.WaitsToBeLetIn)?.let { _notice.value = it } }
 
     /** Does one effect; the event it answers, if any. [over]: where the machine stands meanwhile. */
     private suspend fun perform(effect: DeviceMachine.Effect, over: DeviceMachine.State): Map<String, Any?>? = when (effect) {
@@ -726,7 +734,14 @@ class DeviceLibraryFlow(
                 is OwnOpening.Opened -> {
                     candidate?.takeIf { it !== opening.session }?.shutdown()
                     candidate = opening.session
-                    DeviceMachine.Events.opened(openedFacts(opening.session, effect.syncBrieflyMs))
+                    try { DeviceMachine.Events.opened(openedFacts(opening.session, effect.syncBrieflyMs)) } catch (e: Exception) {
+                        // Behind found records nobody sees it, and the next try opens another.
+                        if (state.value is LibraryFlowState.FoundRecords || state.value is LibraryFlowState.Waiting) {
+                            candidate = null
+                            withContext(NonCancellable) { opening.session.shutdown() }
+                        }
+                        throw e
+                    }
                 }
                 is OwnOpening.NotLetIn -> {
                     app.notes.read()?.asked?.let { wasLetIn(it.code, opening.letIn) }
@@ -753,7 +768,11 @@ class DeviceLibraryFlow(
         // this device, so a fault with no name of its own is the device's too.
         DeviceMachine.Effect.GatherFacts -> try { DeviceMachine.Events.launch(gather()) } catch (e: CancellationException) { throw e } catch (e: Exception) {
             if (over != DeviceMachine.State.FoundRecords) throw e
-            DeviceMachine.Events.failed(DeviceMachine.fault(e).takeIf { it !is DeviceMachine.Fault.Unexpected } ?: DeviceMachine.Fault.StorageUnavailable)
+            // One that names the library or its records is said. The engine's passing ones, which a session tries again, aren't.
+            val passes = e is com.luff.colophon.AccountException.Host || e is com.luff.colophon.AccountException.Unavailable ||
+                e is com.luff.colophon.AccountException.Reentered
+            val named = !passes && (e is com.luff.colophon.AccountException || e is SessionError || e is StorageException)
+            DeviceMachine.Events.failed(DeviceMachine.fault(e).takeIf { named || it !is DeviceMachine.Fault.Unexpected } ?: DeviceMachine.Fault.StorageUnavailable)
         }
         // The request goes to the home's inbox and its answer is read there, before the waiting screen shows.
         DeviceMachine.Effect.AskAtHome -> {
@@ -794,6 +813,8 @@ class DeviceLibraryFlow(
             val seq = session.state.value.members.firstOrNull { it.id == session.memberId }?.revokedAt?.toLong()
             DeviceMachine.Removal(seq?.let { _entryDates.value[it] })
         } else null
+        // It opens nothing because the device couldn't be read: that is why, and not anything about the library.
+        if (removed == null && session.combinedInto == null && !session.hasUsableContent && phase == "other") session.deviceFault?.let { throw it }
         val others = launchChoices.firstOrNull { it.note.account == library }?.apps ?: listOf()
         return DeviceMachine.Opened(library, session.memberId, session.hasUsableContent, phase, removed,
             combinedInto = session.combinedInto != null, testEndsMs = session.testLibraryEndMs(), sync = sync,
@@ -803,6 +824,8 @@ class DeviceLibraryFlow(
     /** Shows where the machine rests. */
     private suspend fun show(step: DeviceMachine.Step) {
         _reason.value = step.notice
+        // Nothing is left to try, and the machine names no time from here.
+        if (step.state is DeviceMachine.State.Open || step.state is DeviceMachine.State.Removed) _wake.value = null
         when (val state = step.state) {
             DeviceMachine.State.Starting, DeviceMachine.State.SigningIn -> _state.value = LibraryFlowState.Starting
             DeviceMachine.State.FirstOpen -> {
@@ -823,7 +846,7 @@ class DeviceLibraryFlow(
                 } catch (e: java.io.IOException) {
                     // What is on the screen, with the words over it, was read when it could be.
                     if (shown !is LibraryFlowState.FoundRecords && shown !is LibraryFlowState.Waiting) throw e
-                    _notice.value = saidBefore
+                    stillWaits()
                     shown
                 }
             }
@@ -870,7 +893,7 @@ class DeviceLibraryFlow(
     private suspend fun arrivedByPasskey(session: ColophonSession) {
         candidate = session
         drive(DeviceMachine.Events.passkeyDone("opened"))
-        drive(DeviceMachine.Events.opened(openedFacts(session, syncBrieflyMs = null)))
+        drive(attempt { DeviceMachine.Events.opened(openedFacts(session, syncBrieflyMs = null)) })
     }
 
     private suspend fun makeLibrary(evenIfAppsSilent: Boolean): ColophonSession {

@@ -252,7 +252,7 @@ public struct DeviceRequest: Sendable {
         }
         if case .failed = session.phase {
             session.stopSync()
-            throw SessionError.notReady
+            throw session.deviceFault ?? SessionError.notReady
         }
         // Let in and open: no waiting screen of another app here may still stop this join or ask again.
         let letIn = note.home != nil && session.hasUsableContent ? session.memberID : nil

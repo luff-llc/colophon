@@ -104,11 +104,19 @@ class ComeBackTest {
         var flow = made(); private set
         /** The app starts again. */
         suspend fun restart() { runCatching { flow.session?.shutdown() }; flow = made(); flow.start() }
+        /** The device can't open what seals the app's own copy, and why. */
+        var sealed: StorageException? = null
+        private fun secrets(): DeviceSecretStore {
+            val held = MemoryDeviceSecrets()
+            return object : DeviceSecretStore by held {
+                override fun key(account: String) = sealed?.let { throw it } ?: held.key(account)
+            }
+        }
         /** The app as a widget or a push finds it: without its screens. */
         lateinit var device: DeviceApp; private set
         private fun made() = DeviceLibraryFlow(
             DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = medium,
-                privateDirectory = File(dir, "session"), memberKeys = keys, deviceSecrets = MemoryDeviceSecrets(),
+                privateDirectory = File(dir, "session"), memberKeys = keys, deviceSecrets = secrets(),
                 notes = note, homeTransport = line).also { device = it },
             LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Test home",
                 homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }),
@@ -265,6 +273,31 @@ class ComeBackTest {
 
         asker.online = false
         asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+        // A record that isn't what it was is no fault of the device: that is said, also when nobody asked for the try.
+        asker.sealed = StorageException.Conflict("test")
+        asker.flow.wake()
+        assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
+        asker.sealed = null
+        // The same where the library's own first record is another, or no record.
+        val first = "authority/00000001.json"
+        val genesis = asker.medium.read(first)
+        // One founded with a kind of key that only a later version has isn't damaged.
+        val envelope = Json.obj(genesis.toString(Charsets.UTF_8))!!
+        val body = java.util.Base64.getDecoder().decode(envelope["body"] as String).toString(Charsets.UTF_8)
+        val laterBody = body.replace(Regex("\"form\":\"(raw|webauthn)\""), "\"form\":\"later\"")
+        assertTrue(laterBody != body)
+        val later = Json.write(envelope + ("body" to java.util.Base64.getEncoder().encodeToString(laterBody.toByteArray())))
+        for ((other, why) in listOf("{}" to "unexpected", "not a record" to "unexpected", later to "updateRequired")) {
+            asker.restart()
+            assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+            asker.medium.put(first, other.toByteArray())
+            asker.flow.wake()
+            assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
+            assertEquals(why, asker.flow.reason.value?.code)
+            asker.medium.put(first, genesis)
+        }
+        asker.restart()
         val found = assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
         asker.online = true
         // A try that can't read the app's files leaves the screen as it was, and names the next one.
@@ -279,6 +312,15 @@ class ComeBackTest {
         assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
         assertNotNull(asker.flow.reason.value)
         asker.unreadable = false
+        // Read this far, the library's own copy can't be opened on the device: the same.
+        asker.sealed = StorageException.Unavailable("busy")
+        asker.flow.wake()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        assertNull(asker.flow.reason.value)
+        asker.flow.foreground()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        assertEquals("storageUnavailable", asker.flow.reason.value?.code)
+        asker.sealed = null
         asker.device.scheduler.setMode(LibraryMode.BACKGROUND_IDLE)
         asker.device.scheduler.setMode(LibraryMode.FOREGROUND)
         withTimeout(60_000) { while (asker.flow.state.value !is LibraryFlowState.Open) delay(50) }
@@ -1205,6 +1247,12 @@ class ComeBackTest {
             fawn.restart()
             assertIs<LibraryFlowState.FoundRecords>(fawn.flow.state.value)
             assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
+            // A try that can't open the library's own copy says nothing else.
+            fawn.sealed = StorageException.Unavailable("busy")
+            fawn.flow.wake()
+            assertIs<LibraryFlowState.FoundRecords>(fawn.flow.state.value)
+            assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
+            fawn.sealed = null
             fawn.flow.signInWithPasskey(address)
             // The home's own time by now: it recorded the change a moment later.
             assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)

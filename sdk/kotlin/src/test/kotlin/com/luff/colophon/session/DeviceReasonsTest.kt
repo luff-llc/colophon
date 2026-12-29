@@ -50,6 +50,19 @@ class DeviceReasonsTest {
         assertTrue("Taupe tries again by itself at " in busy.line, busy.line)
     }
 
+    /** Only storage that can't answer is the device's fault, never a record that isn't what it was. */
+    @Test
+    fun aChangedRecordIsNoFaultOfTheDevice() {
+        assertEquals<DeviceMachine.Fault>(DeviceMachine.Fault.StorageUnavailable, DeviceMachine.fault(StorageException.Unavailable("busy")))
+        for (error in listOf(StorageException.Conflict("a"), StorageException.InvalidPath("a"), StorageException.LimitExceeded())) {
+            assertTrue(DeviceMachine.fault(error) is DeviceMachine.Fault.Unexpected, "$error")
+            // A change it holds up says so.
+            assertEquals("unexpected", LibraryOutbox.waitingReason(error)?.code, "$error")
+        }
+        assertEquals("storageUnavailable", LibraryOutbox.waitingReason(StorageException.Unavailable("busy"))?.code)
+        assertEquals(null, LibraryOutbox.waitingReason(java.net.ConnectException("offline")))
+    }
+
     @Test
     fun theWriteReasonsHaveWordsToo() {
         for (code in listOf("writeRefused", "changedSinceSeen", "forAnotherLibrary", "invalidChange", "tooManyWaiting")) {
