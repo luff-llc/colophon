@@ -3651,6 +3651,13 @@ import ColophonHosts
         others.append(try await OwnRequest.make(calls, keys: app.keychain.keys, account: library, nowMs: now))
         for other in others { #expect(change.ownRequest(of: member, like: other) == nil) }
         #expect(change.ownRequest(of: member, like: Data("{}".utf8)) == nil)
+        func envelope(_ body: String) -> Data { Data(#"{"body":"\#(Data(body.utf8).base64EncodedString())","signature":"x"}"#.utf8) }
+        let plain = envelope(#"{"created":"a","kind":"device","n":1}"#)
+        #expect(OwnRequest.saysTheSame(plain, envelope(#"{"kind":"device","n":1,"created":"b"}"#)))
+        for body in [#"{"created":"b","kind":"device","n":true}"#, #"{"created":"b","kind":"device"}"#, #"{"created":"b","kind":"device","n":1,"new":0}"#,
+                     #"{"created":1,"kind":"device","n":1}"#, #"{"kind":"device","n":1}"#] {
+            #expect(!OwnRequest.saysTheSame(plain, envelope(body)) && !OwnRequest.saysTheSame(envelope(body), plain), "\(body)")
+        }
         #expect(change.ownRequest(of: "another", like: first) == nil)
         #expect(try waiting(admits: [member, "another"]).ownRequest(of: member, like: first) == nil)
     }
