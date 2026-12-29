@@ -963,6 +963,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val pairing = withLedger(account) { AccountPairing.scanRequest(account, data, it, at) }
         ScannedRequest(request, pairing)
     }
+    /**
+     * This device's own request, for its library's key here to sign: there is no second device to pair with, so what other
+     * pairings failed doesn't count, and neither does a ledger whose key went when the app left the library.
+     */
+    suspend fun ownRequest(data: ByteArray): ScannedRequest = gated {
+        if (engine == null) reconcile()
+        val account = accountId ?: throw SessionError.NotReady()
+        ScannedRequest(accessRequest(accountRequestInfo(data)), AccountPairing.scanRequest(account, data, PairingFailureLimiter.fresh(), nowMs))
+    }
     /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
     suspend fun relayedRequest(data: ByteArray): RelayedRequest = gated {
         if (engine == null) reconcile()

@@ -1086,7 +1086,13 @@ class ComeBackTest {
             val until = assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs)
             val path = OwnRequest.path(fawn.keys.id)
             val first = fawn.medium.read(path)
+            // The passkey read the library at one home: asking at another would wait in the wrong place.
+            val noted = assertNotNull(fawn.device.notes.read())
+            fawn.flow.askAnotherDevice(LibraryAddress(library.libraryId!!, "https://elsewhere.test/v1").toString())
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.CouldNotFinish, fawn.flow.notice.value)
+            assertEquals(noted, fawn.device.notes.read())
             fawn.flow.askAnotherDevice(address)
+            assertEquals(noted, fawn.device.notes.read()?.copy(asked = null))
             val code = assertIs<LibraryFlowState.Waiting>(fawn.flow.state.value, "${fawn.flow.notice.value}").code
             delay(1_100)
             assertTrue(ColophonDevice.askAgain(fawn.device, code))
@@ -1095,6 +1101,8 @@ class ComeBackTest {
             // The passkey is the other way in once the person stops asking.
             fawn.flow.stopAsking()
             assertIs<LibraryFlowState.FoundRecords>(fawn.flow.state.value)
+            // What the passkey signed still waits, and the app still says so.
+            assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
             val signed = passkey.changeCount
             fawn.flow.signInWithPasskey(address)
             assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
@@ -1113,6 +1121,27 @@ class ComeBackTest {
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
     }
 
+    /** An app that let itself in with the passkey left, and was removed: the passkey lets its new key in at once, however often that goes. */
+    @Test(timeout = 300_000)
+    fun leavingNeverKeepsThePasskeyFromLettingTheAppIn() = inWorld {
+        val fawn = Phone("Fawn", relay, passkey, base)
+        try {
+            fawn.flow.start()
+            fawn.flow.signInWithPasskey(address)
+            settled(fawn.open()); settled(library)
+            repeat(2) {
+                val key = fawn.keys.id
+                fawn.flow.leave()
+                library.revoke(key); settled(library)
+                fawn.restart()
+                fawn.flow.signInWithPasskey(address)
+                assertEquals(library.libraryId, fawn.open().libraryId, "${fawn.flow.notice.value}")
+                assertNotEquals(key, fawn.keys.id)
+                settled(fawn.open()); settled(library)
+            }
+        } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
+    }
+
     /** A request is another one's when only the time differs, and nothing else. */
     @Test
     fun aRequestSaysTheSameOnlyWithTheSameTermsAndKeys() {
@@ -1120,6 +1149,7 @@ class ComeBackTest {
         val one = envelope("""{"created":"a","terms":{"records":["notes"]},"n":1}""")
         assertTrue(OwnRequest.saysTheSame(one, envelope("""{"terms":{"records":["notes"]},"n":1,"created":"b"}""")))
         for (body in listOf("""{"created":"b","terms":{"records":["notes","links"]},"n":1}""", """{"created":"b","terms":{"records":["notes"]},"n":true}""",
+            """{"created":"b","terms":{"records":["notes"]},"n":1.0}""", """{"created":"b","terms":{"records":["notes"],"created":"b"},"n":1}""", """{"created":1,"terms":{"records":["notes"]},"n":1}""",
             """{"created":"b","terms":{"records":["notes"]},"n":1,"new":0}""", """{"created":"b","terms":{"records":["notes"]}}""", """{"terms":{"records":["notes"]},"n":1}"""))
             assertFalse(OwnRequest.saysTheSame(one, envelope(body)) || OwnRequest.saysTheSame(envelope(body), one), body)
     }

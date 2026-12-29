@@ -645,12 +645,13 @@ object ColophonDevice {
         val here = hasAuthority(app.medium)
         if (here && DeviceAuthority.localLibrary(app.medium, app.now()) != address.libraryId) throw SessionError.DestinationChanged()
         // A passkey sign-in that waits left its note: another device may still let this app in sooner.
-        app.notes.read()?.let {
-            if (it.account != address.libraryId || it.asked != null || waitingAdmission(app) == null) throw SessionError.DestinationChanged()
-        }
+        // The passkey read the library at the home that note names, so it is asked there and nowhere else.
+        val left = app.notes.read()
+        if (left != null && (left.account != address.libraryId || left.home != address.home || left.asked != null || waitingAdmission(app) == null))
+            throw SessionError.DestinationChanged()
         val home = HomeConfiguration(address.home, "", transport = app.homeTransport)
         if (!home.isAllowed) throw SessionError.InsecureHome()
-        val note = DeviceNote(address.libraryId, address.home, "", null)
+        val note = left ?: DeviceNote(address.libraryId, address.home, "", null)
         // One an earlier try left counts while a device can still allow it; one for another library, or past its end, doesn't.
         val stored = try { app.medium.read(OwnRequest.path(app.memberKeyId())) } catch (_: StorageException) { null }
             ?.takeIf { raw -> OwnRequest.account(raw) == note.account && (DeviceLibraryFlow.requestEnd(raw) ?: 0) > app.now() }
@@ -664,17 +665,18 @@ object ColophonDevice {
 
     /**
      * The change that lets this app into the library its records are of by the request stored here, as the next sign-in
-     * takes it up, while that waits and as the history kept here says it. Nothing is asked or written.
+     * takes it up, while that waits and as the history kept here says it. Without a stored request, as after Stop Asking,
+     * one that lets in this app alone. Nothing is asked or written.
      */
     internal suspend fun waitingAdmission(app: DeviceApp): WaitingChange? {
         val library = DeviceAuthority.localLibrary(app.medium, app.now()) ?: return null
         val me = app.memberKeyId()
-        val request = try { app.medium.read(OwnRequest.path(me)) } catch (_: StorageException) { return null }
+        val request = try { app.medium.read(OwnRequest.path(me)) } catch (_: StorageException) { null }
         val engine = app.deviceSecrets.key(library).use { key ->
             ColophonEngine.open(source = MediumSource(app.medium), listing = app.medium.listing().map { ListedPath(it.path, it.version) },
                 identity = AccountIdentity(AccountIdentityKind.MEMBER, me), account = library, deviceKey = key, nowMs = app.now())
         }
-        try { return WaitingChange.list(engine.run { it.lawWaitingJson() }).filter { it.ownRequest(me, request) != null }.minByOrNull { it.dueMs } }
+        try { return WaitingChange.list(engine.run { it.lawWaitingJson() }).filter { if (request == null) it.letsInOnly != null && it.admits.singleOrNull()?.id == me else it.ownRequest(me, request) != null }.minByOrNull { it.dueMs } }
         finally { engine.lock() }
     }
 

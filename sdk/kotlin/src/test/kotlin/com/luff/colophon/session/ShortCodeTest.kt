@@ -72,6 +72,32 @@ class ShortCodeTest {
         } finally { phones.close() }
     }
 
+    /** While a passkey sign-in waits, a device of the library also answers the app's code, after a relaunch too. */
+    @Test(timeout = 300_000) fun whileASignInWaitsACodeAsksForTheSameLibrary() = runBlocking<Unit> {
+        val phones = PhonesAtAHome("waits")
+        try {
+            val old = phones.Phone("Old phone")
+            val address = phones.library(old)
+            old.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"${old.session.libraryKeys.first().id}"}}""")
+            repeat(20) { if (!old.session.syncNow()) phones.pass(1_000) }
+            assertTrue(old.session.syncNow(), "${old.session.homeFaults}")
+            val new = phones.Phone("New phone")
+            new.flow.start()
+            new.flow.signInWithPasskey(address)
+            assertIs<LibraryFlowNotice.WaitsToBeLetIn>(new.flow.notice.value)
+            new.launch().start()
+            assertIs<LibraryFlowState.FoundRecords>(new.flow.state.value)
+            new.flow.askAnotherDevice()
+            val code = assertNotNull(new.flow.anotherDevice.value, "${new.flow.notice.value}").code
+            val watch = launch { new.flow.watchAnotherDevice(1_000) }
+            val asking = assertNotNull(old.flow.letInByShortCode(code), "${old.flow.letInProblem.value}")
+            watch.join()
+            assertEquals(new.waiting.check, asking.check)
+            assertTrue(new.waiting.comparesCheck)
+            assertNull(new.flow.existingLibraryRequest.value)
+        } finally { phones.close() }
+    }
+
     /** A phone with a library of its own asks for the other one beside it; the code is answered once. */
     /** The place comes from the library's records and the home's answer, not from a person: it is asked as it stands. */
     @Test(timeout = 300_000) fun aLibraryAtAnUnusualPlaceIsJoinedAndOpensAgain() = runBlocking<Unit> {

@@ -400,7 +400,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (phase != SessionPhase.WaitingForApproval) throw SessionError.InvalidCommand()
         val raw = exportRequest()
         if (expected != null && !raw.contentEquals(expected)) throw SessionError.InvalidCommand()
-        val scanned = scanRequest(raw)
+        val scanned = facade { worker.ownRequest(raw) }
         if (scanned.request.id != member) throw SessionError.InvalidCommand()
         approve(scanned.request, scanned.pairing)
     }
