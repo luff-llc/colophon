@@ -641,7 +641,9 @@ class DeviceLibraryFlow(
     }
     private suspend fun launchPass(trigger: JobTrigger): JobNext {
         // A step a screen started is under way, or nothing waits: an open library has nothing to open again.
-        if (lock.isLocked || (state.value is LibraryFlowState.Open && _wake.value == null)) return JobNext.Idle
+        if (state.value is LibraryFlowState.Open && _wake.value == null) return JobNext.Idle
+        // The machine's own time came while something else runs: later, or nothing would try again.
+        if (lock.isLocked) return if (trigger == JobTrigger.TIME) JobNext.After(30_000) else JobNext.Idle
         if (state.value is LibraryFlowState.Starting || state.value is LibraryFlowState.OtherLibrary) return JobNext.Idle
         // A request past its end stops being checked.
         if ((state.value as? LibraryFlowState.Waiting)?.hasEnded(settings.now()) == true) return JobNext.Idle
@@ -669,7 +671,7 @@ class DeviceLibraryFlow(
         var step: DeviceMachine.Step? = null
         while (events.isNotEmpty()) {
             val next = machine.step(events.removeFirst(), settings.now())
-            for (effect in next.effects) perform(effect)?.let(events::addLast)
+            for (effect in next.effects) perform(effect, next.state)?.let(events::addLast)
             step = next
         }
         step?.let { show(it); sayWhatItWaitsFor() }
@@ -694,8 +696,8 @@ class DeviceLibraryFlow(
         } catch (e: CancellationException) { throw e } catch (_: Exception) {} // Only words: the state stands.
     }
 
-    /** Does one effect; the event it answers, if any. */
-    private suspend fun perform(effect: DeviceMachine.Effect): Map<String, Any?>? = when (effect) {
+    /** Does one effect; the event it answers, if any. [over]: where the machine stands meanwhile. */
+    private suspend fun perform(effect: DeviceMachine.Effect, over: DeviceMachine.State): Map<String, Any?>? = when (effect) {
         // Android has no quiet passkey check (the machine asks for none here); answered as no passkey offered.
         DeviceMachine.Effect.TryQuietPasskey -> DeviceMachine.Events.passkeyDone("noPasskey")
         is DeviceMachine.Effect.MakeLibrary -> attempt {
@@ -738,9 +740,12 @@ class DeviceLibraryFlow(
             }
             null
         }
-        // Behind found records nobody asked for this try: the machine hears that it failed, and tries again.
-        DeviceMachine.Effect.GatherFacts ->
-            if (state.value is LibraryFlowState.FoundRecords) attempt { DeviceMachine.Events.launch(gather()) } else DeviceMachine.Events.launch(gather())
+        // Behind found records nobody asked for this try: the machine hears that it failed, and tries again. It reads only
+        // this device, so a fault with no name of its own is the device's too.
+        DeviceMachine.Effect.GatherFacts -> try { DeviceMachine.Events.launch(gather()) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (over != DeviceMachine.State.FoundRecords) throw e
+            DeviceMachine.Events.failed(DeviceMachine.fault(e).takeIf { it !is DeviceMachine.Fault.Unexpected } ?: DeviceMachine.Fault.StorageUnavailable)
+        }
         // The request goes to the home's inbox and its answer is read there, before the waiting screen shows.
         DeviceMachine.Effect.AskAtHome -> {
             app.notes.read()?.let { askedFor(it.account) }?.let { requests.askAtHome(it.code, it.address) }
@@ -801,11 +806,17 @@ class DeviceLibraryFlow(
             }
             // Records of the library this app asks for are the ones it kept when it left: it goes on waiting.
             DeviceMachine.State.FoundRecords -> {
-                val shown = _state.value as? LibraryFlowState.FoundRecords
+                val shown = _state.value
                 _state.value = try {
                     app.notes.read()?.let { askedFor(it.account) }
-                        ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull() ?: shown?.library)
-                } catch (e: java.io.IOException) { shown ?: throw e } // What is on the screen was read when it could be.
+                        ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull()
+                            ?: (shown as? LibraryFlowState.FoundRecords)?.library)
+                } catch (e: java.io.IOException) {
+                    // What is on the screen, with the words over it, was read when it could be.
+                    if (shown !is LibraryFlowState.FoundRecords && shown !is LibraryFlowState.Waiting) throw e
+                    _notice.value = saidBefore
+                    shown
+                }
             }
             is DeviceMachine.State.OtherLibrary -> {
                 if (app.notes.read()?.account != state.kept) _state.value = LibraryFlowState.Unavailable
@@ -2467,8 +2478,11 @@ class DeviceLibraryFlow(
      * answer, else [LibraryFlowState.Unavailable]), and both have Try Again.
      */
     private suspend fun act(body: suspend () -> Unit) = act(body, body)
+    /** The words over the screen when the action under way began. */
+    private var saidBefore: LibraryFlowNotice? = null
     /** [held]: what to run again when the person chooses to leave someone behind. */
     private suspend fun act(held: suspend () -> Unit, body: suspend () -> Unit) = lock.withLock {
+        saidBefore = _notice.value
         _notice.value = null
         val before = state.value
         val ended = removalsEnded().map { it.id }

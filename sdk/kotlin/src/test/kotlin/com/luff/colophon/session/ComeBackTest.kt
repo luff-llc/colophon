@@ -230,6 +230,16 @@ class ComeBackTest {
         settled(library)
         asker.open().syncNow()
         asker.flow.askToBeLetInAgain()
+        // Over its records it waits to be let in: that screen stays too when a try can't read the app's files.
+        asker.restart()
+        val asked = assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}").code
+        asker.unreadable = true
+        for (again in listOf<suspend () -> Unit>({ asker.flow.wake() }, { asker.flow.foreground() })) {
+            again()
+            assertEquals(asked, assertIs<LibraryFlowState.Waiting>(asker.flow.state.value).code)
+        }
+        assertIs<DeviceMachine.Trigger.AtOrNetwork>(asker.flow.wakeTrigger.value)
+        asker.unreadable = false
         val before = asker.medium.snapshot()
         letIn()
         settled(library)
@@ -250,6 +260,11 @@ class ComeBackTest {
         assertEquals(found.library, assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value).library)
         assertNull(asker.flow.notice.value)
         assertIs<DeviceMachine.Trigger.AtOrNetwork>(asker.flow.wakeTrigger.value)
+        assertNull(asker.flow.reason.value)
+        // Whoever comes back to the app hears of it, over the same screen.
+        asker.flow.foreground()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        assertNotNull(asker.flow.reason.value)
         asker.unreadable = false
         asker.device.scheduler.setMode(LibraryMode.BACKGROUND_IDLE)
         asker.device.scheduler.setMode(LibraryMode.FOREGROUND)

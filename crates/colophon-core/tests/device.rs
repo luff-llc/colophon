@@ -723,6 +723,25 @@ fn found_records_stay_when_a_try_behind_them_cannot_read_the_device() {
         let s = failed(&mut m, &fault);
         assert!(matches!(s.state, DeviceState::CannotOpen { .. }), "{fault:?} {:?}", s.state);
     }
+    // The person who comes back hears what is wrong with the device, over the records; the network's part they see anyway.
+    for (fault, said) in [(Fault::StorageUnavailable, true), (Fault::KeysUnavailable, true), (Fault::Offline, false)] {
+        let mut m = found();
+        assert_eq!(m.step(DeviceEvent::Foreground, NOW).effects, vec![Effect::GatherFacts]);
+        let s = failed(&mut m, &fault);
+        assert_eq!((s.state, s.notice), (DeviceState::FoundRecords, said.then(|| fault.reason(None))), "{fault:?}");
+        assert!(matches!(s.effects[..], [Effect::Wake { .. }]));
+    }
+    // A try that came to rest elsewhere is over: the next launch, which the person asked for, says what stopped it.
+    for rests in [facts(Some("L"), None), facts(Some("X"), Some(note("L", true)))] {
+        let mut m = found();
+        m.step(DeviceEvent::Wake, NOW);
+        launch(&mut m, rests);
+        let s = launch(&mut m, facts(None, None));
+        assert!(!s.effects.is_empty());
+        let s = failed(&mut m, &Fault::DeviceFull);
+        assert!(matches!(s.state, DeviceState::CannotOpen { .. }), "{:?}", s.state);
+        assert!(s.effects.is_empty(), "{:?}", s.effects);
+    }
     // One that only the person can do something about is said also then.
     let mut m = found();
     m.step(DeviceEvent::Wake, NOW);

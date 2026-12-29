@@ -3637,6 +3637,7 @@ import ColophonHosts
         let away = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
         await away.start()
         guard case .foundRecords(let before) = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
+        let said = away.notice
         home.online = true
         items.fail("owner", .unreadable)
         try #require(await away.scheduler.isActive(away.launchJob))
@@ -3644,7 +3645,12 @@ import ColophonHosts
         await away.scheduler.settled(away.launchJob)
         guard case .foundRecords(let after) = away.state else { Issue.record("Found went away: \(away.state)"); return }
         #expect(after.canUsePasskey == before.canUsePasskey)
-        #expect(away.notice == nil)
+        #expect(away.notice == said)
+        // Whoever comes back to the app hears that it can't read its keys, over the same screen.
+        await away.scheduler.fire(away.launchJob, .foreground)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice != nil && away.notice != said)
         items.mend()
         await away.scheduler.fire(away.launchJob, .time)
         await away.scheduler.settled(away.launchJob)
