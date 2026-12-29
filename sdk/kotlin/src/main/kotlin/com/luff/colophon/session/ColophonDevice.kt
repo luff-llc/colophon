@@ -79,7 +79,9 @@ interface DeviceNoteStore {
 
 /** The note in one app-private file, replaced atomically. */
 class FileDeviceNote(private val file: File) : DeviceNoteStore {
-    @Synchronized override fun read(): DeviceNote? = if (file.isFile) DeviceNote.decode(file.readBytes()) else null
+    /** Null only where there is none: one that can't be read throws. */
+    @Synchronized override fun read(): DeviceNote? =
+        try { DeviceNote.decode(java.nio.file.Files.readAllBytes(file.toPath())) } catch (_: java.nio.file.NoSuchFileException) { null }
     @Synchronized override fun write(note: DeviceNote) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, ".${file.name}.tmp")
@@ -231,7 +233,9 @@ object ColophonDevice {
         val answers = answers(app)
         val choices = answers.libraries()
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
-        val member = attempt { app.memberKeyId() }
+        // A missing key is made at this call, so one that can't be read is there: with a note, the launch says so. Taken for
+        // none, it would have the note of this app's library, and what it asked, removed.
+        val member = if (saved == null) attempt { app.memberKeyId() } else app.memberKeyId()
         return LaunchFacts(DeviceMachine.Facts(
             recordsPresent = hasAuthority(app.medium),
             recordsLibrary = local,
