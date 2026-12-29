@@ -279,6 +279,17 @@ class ComeBackTest {
         asker.flow.wake()
         assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
         asker.sealed = null
+        // The same where the library's own first record is another, or no record.
+        val first = "authority/00000001.json"
+        val genesis = asker.medium.read(first)
+        for (other in listOf("{}", "not a record")) {
+            asker.restart()
+            assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+            asker.medium.put(first, other.toByteArray())
+            asker.flow.wake()
+            assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
+            asker.medium.put(first, genesis)
+        }
         asker.restart()
         val found = assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
         asker.online = true

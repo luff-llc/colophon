@@ -796,7 +796,7 @@ object DeviceAuthority {
         if (!ColophonDevice.hasAuthority(medium)) return null
         val genesis = "authority/00000001.json"
         return verify(mapOf(genesis to medium.read(genesis)), nowMs)
-            ?: throw StorageException.Unavailable("This device could not verify the local library.")
+            ?: throw com.luff.colophon.AccountException.Malformed("genesis", "This device could not verify the local library.")
     }
 
     /**

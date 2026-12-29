@@ -284,7 +284,10 @@ internal class DeviceMachine {
             }
             is SessionKeyFailure, is KeyCustodyException, is java.security.GeneralSecurityException -> Fault.KeysUnavailable
             is com.luff.colophon.AccountException.NewerFormat -> Fault.NewerFormat
-            // Storage errors are I/O errors too: named before the network's.
+            // Storage errors are I/O errors too: named before the network's. A record that differs, isn't a file or is too
+            // large says something of the records, not that the device can't be read.
+            is StorageException.Conflict, is StorageException.InvalidPath, is StorageException.LimitExceeded ->
+                Fault.Unexpected(error::class.qualifiedName ?: error::class.java.name)
             is StorageException, is java.nio.file.FileSystemException, is java.io.FileNotFoundException, is java.io.EOFException ->
                 if (isFull(error)) Fault.DeviceFull else Fault.StorageUnavailable
             is java.io.IOException -> if (isFull(error)) Fault.DeviceFull else Fault.Offline
