@@ -119,4 +119,26 @@ struct LibrarySchedulerTests {
         await runs.end(.idle)
         await scheduler.settled(job)
     }
+
+    /// A time that comes when the minute's CPU is spent runs once the minute has room, with nothing else to start it.
+    /// Takes the minute it is about.
+    @Test(.timeLimit(.minutes(3))) func aTimeThatComesPastTheBudgetRunsLater() async throws {
+        let scheduler = LibraryScheduler(allowance: .zero), runs = HeldRuns(), job = JobID("launch")
+        await scheduler.register(job, on: [.foreground], trigger: { trigger in
+            // Every run costs something, so the next one in the same minute is past the allowance.
+            let before = LibraryScheduler.processCPU()
+            while LibraryScheduler.processCPU() == before {}
+            return await runs.run(trigger)
+        })
+        await scheduler.fire(job, .foreground)
+        await runs.started(1)
+        await runs.end(.after(.milliseconds(1), inBackground: true))
+        await scheduler.settled(job)
+        try await Task.sleep(for: .seconds(1))
+        #expect(await runs.triggers == [.foreground], "the time came, and had to wait")
+        await runs.started(2)
+        #expect(await runs.triggers == [.foreground, .time])
+        await runs.end(.idle)
+        await scheduler.settled(job)
+    }
 }
