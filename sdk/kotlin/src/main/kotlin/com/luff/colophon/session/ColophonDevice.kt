@@ -557,6 +557,8 @@ object ColophonDevice {
         val key = app.own.memberKeyId(); val note = keyNote(app)
         val members = note.members ?: return
         if (note.current == key) return
+        // Keys only go forward: a store that lists its keys badly for a moment gives an earlier one, which this app never uses again.
+        if (key in members) throw SessionKeyFailure("The key read is an earlier one of this app")
         val unknown = note.unknown || note.current == null && hasAuthority(app.medium) && !DeviceAuthority.names(key, app.medium)
         noteKeys(app, (members - listOfNotNull(note.current).toSet() + listOfNotNull(note.current)) - key, unknown, key)
     }
@@ -587,6 +589,8 @@ object ColophonDevice {
                 if (app.notes.read()?.account == owed.account) leaveLibrary(app, endsPushes = false)
                 for (kept in listOf(PASSKEY_FILE, UNSURE_PASSKEY_FILE, WAITING_KEY_FILE, ENDING_ACCESS_FILE)) File(app.privateDirectory, kept).gone()
                 app.replaceMemberKey()
+                // The one that was removed is still what is read: the new key is owed until it is there.
+                if (app.memberKeyId() == owed.member) throw SessionKeyFailure("The removed key wasn't replaced")
             } else if (owed.member !in earlierMembers(app).orEmpty()) {
                 // It was lost before it could be replaced: this app's all the same.
                 noteKeys(app, earlierMembers(app).orEmpty() + owed.member, unknown = !knowsEarlierMembers(app), current = keyNote(app).current)

@@ -25,6 +25,7 @@ import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -79,9 +80,11 @@ class KeystoreDeviceSecrets(private val directory: File, private val wrappingKey
         val f = file(account)
         if (f.isFile) {
             val stored = f.readBytes()
-            val opened = try { open(stored) } catch (_: Exception) { null }
-            if (opened != null && opened.size == 32) return SecretBytes.adopt(opened)
-            opened?.fill(0)
+            // Only a file that is no sealed key, or was sealed with a wrapping key that is gone, gives way to a fresh one. Any other
+            // failure is Keystore's for now: what is sealed with the key here, unsent changes too, still opens with it.
+            val opened = if (stored.size != SEALED) null else try { open(stored) } catch (_: AEADBadTagException) { null
+            } catch (e: Exception) { throw StorageException.Unavailable("cannot open the device key: ${e.message}") }
+            if (opened != null) return SecretBytes.adopt(opened)
         }
         val fresh = ByteArray(32).also(SecureRandom()::nextBytes)
         try {
@@ -104,13 +107,15 @@ class KeystoreDeviceSecrets(private val directory: File, private val wrappingKey
         return cipher.iv + cipher.doFinal(key)
     }
     private fun open(stored: ByteArray): ByteArray {
-        require(stored.size == 12 + 32 + 16) { "not a sealed device key" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, wrappingKey(), GCMParameterSpec(128, stored.copyOfRange(0, 12)))
         return cipher.doFinal(stored.copyOfRange(12, stored.size))
     }
 
     companion object {
+        /** IV, key and tag. */
+        private const val SEALED = 12 + 32 + 16
+
         /** An AES-256-GCM key in Android Keystore under `alias`, created on first use (randomized IVs, no user authentication). */
         fun androidKeystoreKey(alias: String): () -> SecretKey = {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
