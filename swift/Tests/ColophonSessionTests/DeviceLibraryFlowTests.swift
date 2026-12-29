@@ -3696,7 +3696,7 @@ import ColophonHosts
     @Test(.timeLimit(.minutes(5))) func whereChangesWaitASignInAfterTheWaitLetsTheDeviceIn() async throws {
         let (fixture, owner, ceremonies, home) = try await libraryWhereChangesWait(seconds: 30)
         let library = try #require(owner.libraryID)
-        let app = fixture.app("Phone", items: MemoryKeychainItems(), transport: home)
+        let app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
         let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
         await flow.start()
         #expect(flow.state == .open(.created))
@@ -3784,6 +3784,8 @@ import ColophonHosts
                      #"{"created":1,"kind":"device","n":1}"#, #"{"kind":"device","n":1}"#] {
             #expect(!OwnRequest.saysTheSame(plain, envelope(body)) && !OwnRequest.saysTheSame(envelope(body), plain), "\(body)")
         }
+        // The same name to a reader, in other bytes.
+        #expect(!OwnRequest.saysTheSame(envelope("{\"created\":\"a\",\"label\":\"Caf\u{E9}\"}"), envelope("{\"created\":\"a\",\"label\":\"Cafe\u{301}\"}")))
         #expect(change.ownRequest(of: "another", like: first) == nil)
         #expect(try waiting(admits: [member, "another"]).ownRequest(of: member, like: first) == nil)
     }
