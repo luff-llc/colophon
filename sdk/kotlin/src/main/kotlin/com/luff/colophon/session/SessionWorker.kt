@@ -409,8 +409,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** Tells the engine which app it runs in, for the homes' notes of who follows the library. */
     private suspend fun named(engine: ColophonEngine) = engine.run {
         it.setApp(configuration.appName, configuration.appVersion)
-        // When the note of them can't be read, the engine keeps here what anyone who is out left unsent.
-        configuration.earlierMembers?.let { earlier -> it.keepUnsentOf(earlier) }
+        // When the note of them can't be read or lacks one, the engine keeps here what anyone who is out left unsent.
+        configuration.earlierMembers?.takeIf { configuration.knowsEarlierMembers }?.let { earlier -> it.keepUnsentOf(earlier) }
     }
 
     private suspend fun refreshEngine(entries: List<MediumEntry>) {
@@ -1810,6 +1810,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         loadJournal()
         engine?.lock(); engine = null
         journal.left = true; journal.setupPending = false; saveJournal()
+    }
+    /** The records count again as a library in use, as before [leave]: the next opening reads them. False when they were in use. */
+    suspend fun takeUp(): Boolean = gated {
+        loadJournal()
+        journal.left.also { if (it) { journal.left = false; saveJournal() } }
     }
     suspend fun rejoin(keys: AsyncKeyProvider): SessionSnapshot = gated {
         loadJournal()

@@ -434,7 +434,10 @@ JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its act
 * `setApp(app, version)`: call it once after the engine opens, so the home can name this app to the library's other devices.
 * `keepUnsentOf(earlier)`: call it once after the engine opens, with the member IDs this device had before, or an empty list. An engine
   opened as a key of the library hands in every record a home lacks, but not what those keys left unsent: the person picks from it
-  (`beginUnsent`). Without the call it sends no such record of anyone who is out.
+  (`beginUnsent`). Without the call, which nothing reports, it sends no
+  such record of anyone who is out, and what someone who is out left in a shared folder stays there. Leave the call out where an earlier
+  key may be missing from the list: Swift and Kotlin do where an app holds records with no note of
+  their key, and the history in them doesn't name the key the device has now.
 * `leftBehindJson(action)`: whom an action would leave behind. Ask it before finishing anything a person started, and show the
   names. One whose `follows` is true (`stillFollows` in Swift and Kotlin) gets everything else and only won't show what this change
   writes: say that, and never that it stops. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with

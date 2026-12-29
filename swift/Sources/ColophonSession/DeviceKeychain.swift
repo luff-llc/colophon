@@ -148,6 +148,15 @@ public struct DeviceKeychain: Sendable {
         KeychainItem(service: Self.earlierKeys, account: member, accessGroup: accessGroup)
     }
 
+    /// Records were found here that this device had no key for. An item of its own beside the note, because an app with an
+    /// earlier version writes the note without what it doesn't know. It says nothing of whose they are, so it stays.
+    private var foundWithoutKey: KeychainItem { KeychainItem(service: Self.service, account: "found-without-key", accessGroup: accessGroup) }
+    func noteFoundWithoutKey() throws {
+        let status = items.add(foundWithoutKey, secret: SecretBytes(copying: Data([1])), tag: nil)
+        guard status == errSecSuccess || status == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(status)") }
+    }
+    func hasFoundWithoutKey() throws -> Bool { try items.read(foundWithoutKey) != nil }
+
     /// The keys this device had before the one it has now.
     func earlierMembers() throws -> [String] { try readNote()?.earlierMembers ?? [] }
 
@@ -506,6 +515,7 @@ public struct DeviceKeychain: Sendable {
         guard status == errSecSuccess else { throw StorageError.unavailable("Keychain: \(status)") }
     }
 
+    /// `foundWithoutKey` stays: another app may still hold such records, and the item names nobody.
     public func forget() throws {
         // The keys go even when the switch can't be removed; that is reported once they are gone.
         let switched = Result { try items.remove(followAlongItem) }

@@ -2100,6 +2100,30 @@ import ColophonHosts
         await flow.session?.lock()
     }
 
+    /// Another device removes this one minutes after its last sync. The next launch opens from the copy and says so when its
+    /// sync ends; a later one says it with a home that never answers too.
+    @Test func aRemovalMinutesAfterASyncStillShows() async throws {
+        let (fixture, phone, ceremonies, home, owner, member) = try await phoneWithUnsentChanges()
+        let account = try #require(owner.libraryID)
+        try await owner.revoke(memberID: member, publish: true)
+
+        let flow = fixture.flow(phone, named: "Phone", ceremonies: ceremonies)
+        #expect(flow.recentlySynced(account))
+        await flow.start()
+        await flow.launchSyncSettled()
+        guard case .removed = flow.state else { Issue.record("expected the removal: \(flow.state)"); return }
+
+        var silent = phone
+        silent.homeTransport = SilentHome(answering: home)
+        let again = fixture.flow(silent, named: "Phone", ceremonies: ceremonies)
+        #expect(again.recentlySynced(account))
+        let started = ContinuousClock.now
+        await again.start()
+        guard case .removed = again.state else { Issue.record("expected the removal: \(again.state)"); return }
+        #expect(ContinuousClock.now - started < .seconds(5))
+        await owner.lock()
+    }
+
     /// The window is minutes: past it, or after a bring-in (which forgets the sync), the launch waits for the home again.
     @Test func aSyncOlderThanTheWindowOrForgottenMakesTheLaunchWait() async throws {
         let fixture = try Fixture()
@@ -3378,6 +3402,109 @@ import ColophonHosts
         let own = try #require(session.memberID)
         #expect(home.holds(prefix: "ops/\(own)/reading.saved/").count == 2)
         await session.lock()
+    }
+
+    /// The backup is from before devices noted their keys. The phone can't tell whose the records are, so what their key never
+    /// sent stays on it, also when the phone signs a change with a key of the library.
+    @Test func aPhoneThatCantNameItsOldKeySendsNothingOfIt() async throws {
+        let (fixture, phone, ceremonies, home, owner, old) = try await phoneWithUnsentChanges()
+        try FileManager.default.removeItem(at: phone.privateContainer.appendingPathComponent("own-keys"))
+        try await owner.revoke(memberID: old, publish: true)
+        var app = phone
+        app.keychain = fixture.keychain(MemoryKeychainItems())
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await !session.worker.configuration.knowsEarlierMembers)
+        #expect(await session.syncNow())
+
+        let other = try #require(owner.memberID)
+        await owner.lock()
+        await flow.removeDevice(try #require(flow.devices.first { $0.id == other }))
+        #expect(session.members.contains { $0.id == other && $0.revokedAt != nil }, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        #expect(home.holds(prefix: "ops/\(old)/reading.saved/").isEmpty, "no old signature leaves the device")
+        await session.lock()
+    }
+
+    /// Two apps of a restored phone, each with its records and no note of the key they are of. The first one takes the phone's new
+    /// key; the second finds that key there, and still doesn't take the records for its own.
+    @Test func theSecondAppOfARestoredPhoneCantNameTheOldKeyEither() async throws {
+        let (fixture, phone, ceremonies, home, owner, old) = try await phoneWithUnsentChanges()
+        try FileManager.default.removeItem(at: phone.privateContainer.appendingPathComponent("own-keys"))
+        await owner.lock()
+        let items = MemoryKeychainItems()
+        let second = fixture.app("Second", folder: true, items: items, transport: home)
+        let from = try phone.records.resolve(), to = try second.records.resolve()
+        try to.write(try from.listing().map { MediumWrite(path: $0.path, bytes: try from.read($0.path)) })
+        #expect(try to.listing(prefix: "ops/\(old)/").count == from.listing(prefix: "ops/\(old)/").count)
+
+        var first = phone
+        first.keychain = second.keychain
+        #expect(try !first.knowsEarlierMembers(), "records, and no key noted")
+        #expect(try !second.knowsEarlierMembers(), "records, and no key noted")
+        let flow = fixture.flow(first, named: "Phone", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await !session.worker.configuration.knowsEarlierMembers)
+        #expect(await session.syncNow())
+        await session.lock()
+
+        #expect(try !second.knowsEarlierMembers())
+        let other = fixture.flow(second, named: "Second", ceremonies: ceremonies)
+        await other.start()
+        let opened = try #require(other.session, "\(other.state) \(String(describing: other.lastFailure))")
+        #expect(await !opened.worker.configuration.knowsEarlierMembers)
+        // It has noted the new key by now, and the mark stays.
+        #expect(try !second.knowsEarlierMembers())
+        #expect(try second.earlierMembers().isEmpty)
+        await opened.lock()
+
+        // An app that holds no records has none of the old key.
+        let third = fixture.app("Third", folder: true, items: items, transport: home)
+        #expect(try third.knowsEarlierMembers())
+    }
+
+    /// The app that takes the phone's new key holds no records, so nothing tells it that an older key is gone. The one that
+    /// does finds that the history there never let this key in.
+    @Test func anAppWithRecordsCantNameTheOldKeyAfterOneWithoutAnyMadeTheNew() async throws {
+        let (fixture, phone, ceremonies, home, owner, _) = try await phoneWithUnsentChanges()
+        try FileManager.default.removeItem(at: phone.privateContainer.appendingPathComponent("own-keys"))
+        await owner.lock()
+        let first = fixture.app("First", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(first, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.worker.configuration.knowsEarlierMembers)
+        #expect(await session.syncNow())
+        await session.lock()
+
+        var second = phone
+        second.keychain = first.keychain
+        // It can't write that down: it doesn't open, as after a sync the history would name the new key.
+        let note = second.privateContainer.appendingPathComponent("own-keys")
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: second.privateContainer.path)
+        let closed = second
+        await #expect(throws: (any Error).self) { try await closed.noteOwnKey() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: second.privateContainer.path)
+        #expect(!FileManager.default.fileExists(atPath: note.path))
+        let other = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
+        await other.start()
+        let opened = try #require(other.session, "\(other.state) \(String(describing: other.lastFailure))")
+        #expect(await !opened.worker.configuration.knowsEarlierMembers)
+        #expect(await opened.syncNow())
+        await opened.lock()
+
+        // An app from before the note, whose records are of the key the device still has: that one is all there was.
+        try FileManager.default.removeItem(at: first.privateContainer.appendingPathComponent("own-keys"))
+        let again = fixture.flow(first, named: "First", ceremonies: ceremonies)
+        await again.start()
+        let updated = try #require(again.session, "\(again.state) \(String(describing: again.lastFailure))")
+        #expect(await updated.worker.configuration.knowsEarlierMembers)
+        await updated.lock()
     }
 
     /// Where the library's changes wait, the restored phone can't remove its old key by itself, and doesn't offer it.

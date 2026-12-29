@@ -34,6 +34,7 @@ public struct DeviceApp: Sendable {
         configuration.scheduler = scheduler
         configuration.appName = appName
         configuration.earlierMembers = try? earlierMembers()
+        configuration.knowsEarlierMembers = (try? knowsEarlierMembers()) ?? false
         return configuration
     }
 
@@ -43,14 +44,40 @@ public struct DeviceApp: Sendable {
         return try replaced + OwnKeys(in: privateContainer).earlier().filter { !replaced.contains($0) }
     }
 
-    /// Notes the key this device has now. An app that can't says no less than before, and does it at its next start.
-    func noteOwnKey() async {
-        do {
-            guard try keychain.hasMemberKey() else { return }
-            try OwnKeys(in: privateContainer).note(try await KeyCustody.keyID(of: keychain.keys))
-        } catch {
-            Logger(subsystem: "works.luff.colophon", category: "device").error("this device's key could not be noted")
-        }
+    /// Whether those are all of them, as far as this app knows. Not where it holds records and has noted no key.
+    func knowsEarlierMembers() throws -> Bool { try OwnKeys(in: privateContainer).namesAll() && !hasUnnotedRecords() }
+
+    private func hasUnnotedRecords() throws -> Bool {
+        guard try OwnKeys(in: privateContainer).isEmpty() else { return false }
+        return try !records.resolve().listing(prefix: "authority/").isEmpty
+    }
+    /// Whether the records here, which nobody noted the key of, may be of another key than `member`: an app of this device found
+    /// records that it had no key for, or the history here doesn't name `member`, as it does once that key was let in.
+    /// Every app that was there before the note asks this once. Where another app or device writes the same records, the new key
+    /// can be in them before this app looks: then the older one isn't missed.
+    private func mayBeOfAnotherKey(than member: String) throws -> Bool {
+        try keychain.hasFoundWithoutKey() || !LibraryRecords.names(member, in: records.resolve())
+    }
+
+    /// Found records are of a key nobody noted, unless this app's own note names one. Every app of this device hears it, as
+    /// the first one to go on makes a new key for all of them.
+    func noteUnknownKey() throws {
+        guard try !keychain.hasMemberKey() else { return }
+        try OwnKeys(in: privateContainer).noteUnknown()
+        try keychain.noteFoundWithoutKey()
+    }
+
+    /// Notes the key this device has now. It throws where doing it later would be too late: the records here may be of another
+    /// key, or that can't be told, and once this app syncs they name the new one. Only the key's own line can wait for the next
+    /// start.
+    func noteOwnKey() async throws {
+        guard try keychain.hasMemberKey() else { return }
+        let own = OwnKeys(in: privateContainer), member = try await KeyCustody.keyID(of: keychain.keys)
+        if try hasUnnotedRecords(), (try? mayBeOfAnotherKey(than: member)) ?? true { try own.noteUnknown() }
+        do { try own.note(member) } catch { Self.logNotNoted() }
+    }
+    static func logNotNoted() {
+        Logger(subsystem: "works.luff.colophon", category: "device").error("this device's key could not be noted")
     }
 }
 
@@ -64,10 +91,28 @@ struct OwnKeys {
     private let file: URL
     init(in privateContainer: URL) { file = privateContainer.appendingPathComponent("own-keys") }
 
-    private func read() throws -> [String] {
+    /// The line that says this device had a key which nobody noted.
+    private static let unknown = "unknown"
+
+    private func lines() throws -> [String] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         return String(decoding: try AtomicFile.read(file, maximumBytes: 1 << 20), as: UTF8.self).split(separator: "\n").map(String.init)
-            .filter { $0.count == 32 && $0.allSatisfy { "0123456789abcdef".contains($0) } }
+    }
+    private func read() throws -> [String] {
+        try lines().filter { $0.count == 32 && $0.allSatisfy { "0123456789abcdef".contains($0) } }
+    }
+
+    /// Whether every key this device had is named here, as far as it knows.
+    func namesAll() throws -> Bool { try !lines().contains(Self.unknown) }
+
+    /// Whether nothing is noted, neither a key nor that one is unknown.
+    func isEmpty() throws -> Bool { try read().isEmpty && namesAll() }
+
+    /// There are records here that this device has no key for, as when a backup came back that has no such note. What their
+    /// key left unsent then stays here, whoever's it is. Nothing to say where a key is noted: that is the one.
+    func noteUnknown() throws {
+        guard try read().isEmpty else { return }
+        try AtomicFile.write(Data(Self.unknown.utf8), to: file)
     }
 
     func earlier() throws -> [String] { try read().dropLast() }
@@ -75,7 +120,8 @@ struct OwnKeys {
     func note(_ id: String) throws {
         let noted = try read()
         guard noted.last != id else { return }
-        try AtomicFile.write(Data((noted.filter { $0 != id } + [id]).joined(separator: "\n").utf8), to: file)
+        let mark = try namesAll() ? [] : [Self.unknown]
+        try AtomicFile.write(Data((mark + noted.filter { $0 != id } + [id]).joined(separator: "\n").utf8), to: file)
     }
 }
 
@@ -108,7 +154,7 @@ public struct DeviceRequest: Sendable {
     static func open(_ app: DeviceApp, owner: any AsyncKeyProvider, listing: [MediumEntry]?) async throws -> DeviceOpening {
         try await app.keychain.finishReplacingKey()
         guard let note = try app.keychain.selected() else { return .noAccount }
-        await app.noteOwnKey()
+        try await app.noteOwnKey()
         let configuration = app.configuration(home: note.home.map { HomeConfiguration(endpoint: $0, label: note.homeLabel, transport: app.homeTransport) },
                                               owner: owner, keys: try app.keychain.keys(for: note))
         let medium = try app.records.resolve()
@@ -261,7 +307,8 @@ public struct DeviceRequest: Sendable {
                 note.history = try await session.worker.saveDeviceAuthority(to: app.keychain)
             }
             try app.keychain.setAccountForOpening(note)
-            await app.noteOwnKey()
+            // The library is made and selected: the next start notes the key.
+            do { try await app.noteOwnKey() } catch { DeviceApp.logNotNoted() }
             return session
         } catch {
             session.stopSync()
@@ -314,11 +361,13 @@ public struct DeviceRequest: Sendable {
             guard records.account == account, home != nil || records.localOnly else { throw SessionError.destinationChanged }
         }
 
+        // A new key over records that are here already: whose they were isn't known.
+        if hasAuthority { try app.noteUnknownKey() }
         let owner = app.keychain.ownerKeys
         let ownerID = try await KeyCustody.keyID(of: owner)
         let member = try await KeyCustody.keyID(of: app.keychain.keys)
         // Before the session is made, which goes by the note.
-        await app.noteOwnKey()
+        try await app.noteOwnKey()
         let configuration = app.configuration(home: destination, owner: owner)
         if let home {
             let join = ColophonJoin.recovery(configuration: configuration, account: account, home: home)

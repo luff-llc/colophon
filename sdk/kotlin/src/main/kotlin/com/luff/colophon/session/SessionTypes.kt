@@ -337,6 +337,8 @@ class SessionConfiguration(
     val libraryNamespaces: List<String> = libraryNamespaces ?: namespaces
     /** The keys this app had before the one it has now, from its own store: what they wrote is its own. */
     internal var earlierMembers: List<String>? = listOf()
+    /** Whether those are all it had. Until the kit has said so, the engine keeps here what anyone who is out left unsent. */
+    internal var knowsEarlierMembers = false
 }
 
 /**

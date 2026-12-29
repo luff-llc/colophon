@@ -3402,10 +3402,13 @@ import os
             // The library opens from this device's saved copy without loading it (`hasDeferredLoad`), and the pass
             // would load it first: waiting for it is waiting for the load. It runs behind the open library instead.
             let deferred = await candidate.worker.hasDeferredLoad
-            if syncBrieflyMs != nil, recentlySynced(library) || deferred {
+            // What this app synced minutes ago can be from before the device got the key it has now: then its copy opens
+            // nothing yet, and what the home has is waited for.
+            let recent = recentlySynced(library) && candidate.hasUsableContent
+            if syncBrieflyMs != nil, recent || deferred {
                 let waited = ContinuousClock.now
                 let pass = Task { await candidate.syncNow() }
-                if recentlySynced(library) {
+                if recent {
                     // This device finished a sync of this library minutes ago: its copy is what the home had. A removal
                     // or a refusal still shows when the pass ends (launchSyncFinished), with no notice meanwhile.
                     sync.finished = true
@@ -3745,6 +3748,8 @@ import os
     /// Offers "Use Passkey" only when this device's copy of the history names a passkey that could open the library:
     /// otherwise every passkey the system offers belongs elsewhere (another app's library) and can only fail.
     private func foundRecords(_ records: LibraryRecords) async {
+        do { try app.noteUnknownKey() }
+        catch { Self.log.error("the key of found records could not be noted as unknown") }
         var hasPasskey = false
         if records.account != nil, !records.localOnly {
             let credentials = await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())

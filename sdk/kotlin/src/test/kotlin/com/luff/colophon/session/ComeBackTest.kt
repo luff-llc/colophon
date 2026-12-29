@@ -2,6 +2,7 @@ package com.luff.colophon.session
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -38,16 +39,29 @@ class ComeBackTest {
         /** The person picks this one instead of the library's. */
         var picks: TestPasskey? = null
         var online = true
+        /** The requests that went out to the home. */
+        var sent = 0
+        /** The passkey's history was read, and the session over the records is about to be made. */
+        var onRestored: () -> Unit = {}
+        var beforeSend: (com.luff.colophon.HttpRequest) -> Unit = {}
         /** The home's answers are of no use, though it is there. */
         var garbled = false
         private val transport = relay.transport()
         /** The home went back: it has this many entries, with the head it had signed then. */
         var wentBack: Pair<Int, com.luff.colophon.HttpAnswer>? = null
+        /** The home gives a key it refuses the page it gave another one before. */
+        var replays = false
+        private var page: com.luff.colophon.HttpAnswer? = null
         private val line = object : HomeTransport by transport {
             override suspend fun send(request: com.luff.colophon.HttpRequest): com.luff.colophon.HttpAnswer {
+                beforeSend(request)
                 if (garbled) throw IllegalStateException("garbled")
                 if (!online) throw HomeTransportException.Offline("test")
-                val answer = transport.send(request)
+                sent++
+                var answer = transport.send(request)
+                if ("/authority?after=0&" in request.url) {
+                    if (answer.status == 200u) page = answer else if (replays && answer.status == 403u) answer = page ?: answer
+                }
                 val (count, head) = wentBack?.takeIf { answer.status == 200u } ?: return answer
                 if (request.url.endsWith("/head")) return head
                 if ("/authority?after=0&" !in request.url) return answer
@@ -58,7 +72,14 @@ class ComeBackTest {
         suspend fun head() = transport.send(com.luff.colophon.HttpRequest(0uL, "", com.luff.colophon.HttpMethod.GET, "$base/head", listOf(), ByteArray(0)))
         /** Something else here writes the note right before it is next replaced. */
         var beforeNextReplace: ((DeviceNoteStore) -> Unit)? = null
-        private val note = object : DeviceNoteStore by FileDeviceNote(File(dir, "note.json")) {
+        /** The note of a sign-in with the passkey can't be written. */
+        var noNotes = false
+        private val file = FileDeviceNote(File(dir, "note.json"))
+        private val note = object : DeviceNoteStore by file {
+            override fun write(note: DeviceNote) {
+                if (note.signsWithPasskey && noNotes) throw java.io.IOException("the disk is full")
+                file.write(note)
+            }
             override fun replace(expected: DeviceNote, new: DeviceNote?): Boolean {
                 beforeNextReplace?.let { beforeNextReplace = null; it(this) }
                 return super.replace(expected, new)
@@ -79,7 +100,7 @@ class ComeBackTest {
                 override suspend fun register(account: String, name: String) =
                     RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
                 override fun authenticator() = if (closes()) throw Closed() else (picks ?: passkey).authenticator()
-                override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+                override fun restore(descriptor: ByteArray): AsyncKeyProvider { onRestored(); return passkey }
                 override fun isCancellation(error: Throwable) = error is Closed
             }, SoftwareKeys())
         fun open(): ColophonSession = assertIs<LibraryFlowState.Open>(flow.state.value, "${flow.state.value} ${flow.notice.value}").session
@@ -765,7 +786,7 @@ class ComeBackTest {
         asker.keys.replace(); asker.device.notes.clear()
         File(asker.dir, "session").deleteRecursively()
         File(asker.dir, "session").mkdirs()
-        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":["$lost"]}""")
+        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":[],"current":"$lost"}""")
         asker.online = true
         asker.restart(); asker.flow.signInWithPasskey(address)
         val session = asker.open()
@@ -777,6 +798,245 @@ class ComeBackTest {
         settled(session); settled(library)
         assertEquals(UnsentChanges(), session.unsentChanges())
         for (id in listOf("one", "two", "three")) assertTrue("\"$id\"" in library.view("notes"), id)
+    }
+
+    /** No note says whose the records are: what their key never sent stays here, also when the app signs with a library key. */
+    @Test(timeout = 300_000)
+    fun whatAKeyNobodyNotedNeverSentStays() = inWorld {
+        val lost = asker.keys.id
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.online = false
+        for (id in listOf("one", "two")) note(asker.open(), id)
+        asker.open().shutdown()
+        asker.keys.replace(); asker.device.notes.clear()
+        File(asker.dir, "session").deleteRecursively()
+        File(asker.dir, "session").mkdirs()
+        library.revoke(lost); settled(library)
+        asker.online = true
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.signInWithPasskey(address)
+        val session = asker.open()
+        settled(session); settled(library)
+        val key = SoftwareKeys()
+        library.appointHomes(listOf(), AdditionalController(key, "Second key"))
+        settled(library); settled(session)
+        session.worker.useLibraryOwner(key)
+        fun there() = owner.medium.listing().map { it.path }.filter { it.startsWith("ops/$lost/") }
+        val before = there()
+        removesAnother()
+        assertEquals(before, there())
+    }
+
+    /** The app loses its key while its files stay, in the order a person can bring it about: the lost one is named all the same. */
+    @Test(timeout = 300_000)
+    fun aKeyThatIsLostWhileTheFilesStayIsNamed() = inWorld {
+        fun file() = Json.obj(File(asker.dir, "session/library-earlier-keys.json").readText())!!
+        val lost = asker.keys.id
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        assertEquals(lost to listOf<Any?>(), file()["current"] to file()["members"])
+        asker.online = false
+        note(asker.open(), "one")
+        asker.open().shutdown()
+        asker.keys.replace(); asker.device.notes.clear()
+        library.revoke(lost); settled(library)
+        asker.online = true
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.signInWithPasskey(address)
+        val session = asker.open()
+        assertEquals(asker.keys.id to listOf<Any?>(lost), file()["current"] to file()["members"])
+        assertTrue(file()["unknown"] != true && session.worker.configuration.knowsEarlierMembers)
+        settled(session); settled(library)
+        assertEquals(1, session.unsentChanges().changes.size)
+    }
+
+    /** A note made before it said which key the app has: found records are of a key nobody noted, though the note is there. */
+    @Test(timeout = 300_000)
+    fun anOlderNoteDoesNotNameTheKeyThatWasLost() = inWorld {
+        val lost = asker.keys.id
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.open().shutdown()
+        val before = "0".repeat(32)
+        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":["$before"]}""")
+        asker.keys.replace(); asker.device.notes.clear()
+        library.revoke(lost); settled(library)
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.signInWithPasskey(address)
+        val made = asker.open().worker.configuration
+        assertEquals(false to listOf<String>(before), made.knowsEarlierMembers to made.earlierMembers)
+    }
+
+    /** The same while the app's note of its library is still there: it isn't back at the start, and says no more than it knows. */
+    @Test(timeout = 300_000)
+    fun anOlderNoteDoesNotNameTheKeyThatWasLostInALibraryStillOpen() = inWorld {
+        val before = "0".repeat(32)
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.open().shutdown()
+        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":["$before"]}""")
+        asker.keys.replace()
+        asker.restart()
+        asker.flow.signInWithPasskey(address)
+        val made = asker.open().worker.configuration
+        assertEquals(false to listOf<String>(before), made.knowsEarlierMembers to made.earlierMembers)
+    }
+
+    /** An app from before the note, or one that left with it, still has the key its records are of: nothing is unknown. */
+    @Test(timeout = 300_000)
+    fun anOlderNoteWithTheKeyStillThereNamesThemAll() = inWorld {
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.open().shutdown()
+        val file = File(asker.dir, "session/library-earlier-keys.json")
+        assertTrue(file.delete())
+        asker.restart()
+        assertTrue(asker.open().worker.configuration.knowsEarlierMembers)
+        asker.open().shutdown()
+        asker.restart(); asker.flow.leave()
+        assertTrue(file.delete())
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.askAnotherDevice(address); asker.flow.checkAgain()
+        assertTrue(asker.open().worker.configuration.knowsEarlierMembers)
+        assertEquals(asker.keys.id, Json.obj(file.readText())!!["current"])
+    }
+
+    /** An app that left comes back with the passkey over the records it kept, with the key it still has. */
+    @Test(timeout = 300_000)
+    fun anAppThatLeftComesBackWithThePasskey() = inWorld {
+        val key = asker.keys.id
+        note(asker.open(), "before"); settled(asker.open()); settled(library)
+        asker.flow.leave()
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        asker.flow.signInWithPasskey(address)
+        assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
+        assertEquals(key, asker.keys.id)
+        assertTrue("\"before\"" in asker.open().view("notes"))
+        note(asker.open(), "after"); settled(asker.open()); settled(library)
+        assertTrue("\"after\"" in library.view("notes"))
+        asker.restart()
+        assertEquals(library.libraryId, asker.open().libraryId)
+        // One that was removed after it left comes back with a new key.
+        asker.flow.leave()
+        library.revoke(key); settled(library)
+        asker.restart()
+        asker.flow.signInWithPasskey(address)
+        assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
+        assertNotEquals(key, asker.keys.id)
+    }
+
+    /** The sign-in of [phone], which left, failed: the records are those of a library it left, now and at the next start. */
+    private suspend fun World.staysOut(phone: Phone, key: String = phone.keys.id) {
+        assertIs<LibraryFlowState.FoundRecords>(phone.flow.state.value, "${phone.flow.notice.value}")
+        assertNotNull(phone.flow.notice.value)
+        assertNull(phone.device.notes.read())
+        assertTrue(assertNotNull(SessionJournal.read(SessionJournal.file(phone.device.privateDirectory))).left)
+        phone.onRestored = {}; phone.online = true; phone.wentBack = null
+        val sent = phone.sent
+        delay(3_000)
+        assertEquals(sent, phone.sent, "nothing goes on syncing the records")
+        phone.restart()
+        assertIs<LibraryFlowState.FoundRecords>(phone.flow.state.value, "it doesn't open by itself")
+        assertEquals(key, phone.keys.id)
+    }
+
+    /** The home can't be reached any more, or went back, once the passkey read the history: for the app that made the library, and one that joined. */
+    @Test(timeout = 300_000)
+    fun aSignInThatFailsHalfwayLeavesTheRecordsAsTheyWere() = inWorld {
+        fun entries(medium: MemoryMedium) = medium.listing().count { it.path.startsWith("authority/") }
+        val back = asker.head(); val then = entries(owner.medium)
+        library.addController(SoftwareKeys(), "Tablet", listOf(com.luff.colophon.ControllerRole.APPROVE, com.luff.colophon.ControllerRole.CONTROL))
+        settled(library); settled(asker.open())
+        assertTrue(entries(asker.medium) > then)
+        val id = library.libraryId
+        for (phone in listOf(asker, owner)) {
+            phone.flow.leave()
+            phone.restart()
+            phone.onRestored = { phone.online = false }
+            phone.flow.signInWithPasskey(address)
+            staysOut(phone)
+            // An older history says nothing of this key that the app would believe.
+            phone.wentBack = then to back
+            phone.flow.signInWithPasskey(address)
+            staysOut(phone)
+            phone.flow.signInWithPasskey(address)
+            assertEquals(id, phone.open().libraryId, "${phone.flow.notice.value}")
+            settled(phone.open())
+        }
+    }
+
+    /** Its time ran out, and it wasn't removed: the passkey doesn't renew it, and the records stay as they were. */
+    @Test(timeout = 300_000)
+    fun aSignInOfAnAppWhoseTimeRanOutLeavesTheRecordsAsTheyWere() = inWorld {
+        val key = ranOut()
+        asker.flow.leave()
+        asker.flow.signInWithPasskey(address)
+        staysOut(asker, key)
+        // The home's word alone doesn't let it in.
+        asker.replays = true
+        asker.flow.signInWithPasskey(address)
+        staysOut(asker, key)
+    }
+
+    /** Removed after it left, on a device that can't make a new key: it stays as it was. */
+    @Test(timeout = 300_000)
+    fun aRemovedAppThatCantMakeAKeyStaysAsItWas() = inWorld {
+        val key = asker.keys.id
+        asker.flow.leave()
+        library.revoke(key); settled(library)
+        asker.restart()
+        asker.keys.noHardware = true
+        asker.flow.signInWithPasskey(address)
+        assertEquals(LibraryFlowNotice.NoSecureHardware, asker.flow.notice.value)
+        staysOut(asker, key)
+    }
+
+    /** Removed after it left, and the person closes the prompt that would let the new key in: the app waits, and says so. */
+    @Test(timeout = 300_000)
+    fun aRemovedAppWhosePromptIsClosedWaits() = inWorld {
+        val key = asker.keys.id
+        asker.flow.leave()
+        library.revoke(key); settled(library)
+        asker.restart()
+        asker.onRestored = { closesPrompts = true }
+        asker.flow.signInWithPasskey(address)
+        assertIs<LibraryFlowState.Waiting>(asker.flow.state.value)
+        assertEquals(LibraryFlowNotice.PasskeyCancelled, asker.flow.notice.value)
+        assertNotEquals(key, asker.keys.id)
+        letIn(); settled(library)
+        asker.flow.checkAgain()
+        assertEquals(library.libraryId, asker.open().libraryId)
+    }
+
+    /** The passkey let the app's new key in, and the home can't be told: the library opens, and tells it later. */
+    @Test(timeout = 300_000)
+    fun anAppLetInWhileItsHomeIsGoneOpens() = letInWhileItsHomeIsGone(noNotes = false)
+    /** The same, and this device can't write that down either: its note names the library and its home all the same. */
+    @Test(timeout = 300_000)
+    fun anAppLetInWhileItsHomeIsGoneOpensWithTheNoteItHas() = letInWhileItsHomeIsGone(noNotes = true)
+    private fun letInWhileItsHomeIsGone(noNotes: Boolean) = inWorld {
+        asker.noNotes = noNotes
+        library.revoke(asker.keys.id); settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.flow.leave()
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        var tried = 0
+        asker.onRestored = { asker.beforeSend = { if (it.method != com.luff.colophon.HttpMethod.GET && "/authority" in it.url) { tried++; asker.online = false } } }
+        asker.flow.signInWithPasskey(address)
+        assertTrue(tried > 0)
+        assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
+        val note = assertNotNull(asker.device.notes.read())
+        assertTrue(noNotes || note.passkey != null && note.signsWithPasskey, "as after any other sign-in with it")
+        assertNotNull(note.home)
+        asker.onRestored = {}; asker.beforeSend = {}; asker.online = true
+        // Nobody asks it to sync.
+        withTimeout(120_000) { while (library.state.value.members.none { it.id == asker.keys.id }) { delay(500); library.syncNow() } }
+        assertNull(member(asker.keys.id).revokedAt)
+        asker.restart()
+        assertEquals(library.libraryId, asker.open().libraryId)
+        settled(asker.open())
     }
 
     /** Another library's passkey doesn't let the app in: it goes on asking. */
