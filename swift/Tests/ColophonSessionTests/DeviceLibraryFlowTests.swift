@@ -3560,6 +3560,8 @@ import ColophonHosts
 
         var second = phone
         second.keychain = first.keychain
+        // What the launch does at its time, not what it may use: the tests beside it are charged to the same minute.
+        second.scheduler = LibraryScheduler(allowance: .seconds(3_600))
         home.online = false
         let away = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
         await away.start()
