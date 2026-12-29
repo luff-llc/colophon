@@ -640,12 +640,28 @@ fn records_from_before_the_devices_key_open_once_the_home_was_heard() {
         launch(&mut m, facts(Some("L"), Some(note("L", true))));
         let s = m.step(DeviceEvent::Opened { opened: unread() }, NOW);
         assert_eq!(s.state, DeviceState::FoundRecords);
-        assert!(matches!(s.effects[..], [Effect::Wake { .. }]), "{:?}", s.effects);
+        let at = |s: u64| vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: NOW + s * 1_000 } }];
+        assert_eq!(s.effects, at(30));
         let s = m.step(event, NOW);
         assert_eq!((s.state, s.effects), (DeviceState::FoundRecords, vec![Effect::GatherFacts]));
+        // Behind the found records it waits no longer than any other launch, and asks less and less often.
+        let s = launch(&mut m, facts(Some("L"), Some(note("L", true))));
+        assert!(matches!(s.effects[..], [Effect::OpenLibrary { sync_first_ms: Some(2_000), .. }]), "{:?}", s.effects);
+        assert_eq!(m.step(DeviceEvent::Opened { opened: unread() }, NOW).effects, at(60));
+        assert_eq!(m.step(DeviceEvent::Wake, NOW).effects, vec![Effect::GatherFacts]);
         launch(&mut m, facts(Some("L"), Some(note("L", true))));
         let s = m.step(DeviceEvent::Opened { opened: opened("L") }, NOW);
         assert!(matches!(s.state, DeviceState::Open { .. }), "{:?}", s.state);
+    }
+    // A home that answered and doesn't know the device isn't asked again by itself.
+    for sync in [
+        SyncResult { finished: true, ..Default::default() },
+        SyncResult { unauthorized: true, ..Default::default() },
+    ] {
+        let mut m = Device::default();
+        launch(&mut m, facts(Some("L"), Some(note("L", true))));
+        let s = m.step(DeviceEvent::Opened { opened: OpenedLibrary { sync, ..unread() } }, NOW);
+        assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::HomeEventOrForeground }]);
     }
     // A host that finds the device not let in yet says so without opening.
     let mut m = Device::default();

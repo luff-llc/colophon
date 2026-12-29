@@ -605,7 +605,7 @@ impl Device {
                     f.records.present && (kept.is_none() || kept != f.records.library.as_ref())
                 });
                 if found {
-                    self.found_records(&mut effects);
+                    self.found_records(None, &mut effects);
                 } else {
                     self.state = DeviceState::WaitingForDevice {
                         cannot_reach_home: false,
@@ -686,18 +686,30 @@ impl Device {
         }
     }
 
-    /// The app's own copy of its library opens nothing for this device yet. Its home may say otherwise later.
-    fn found_records(&mut self, effects: &mut Vec<Effect>) {
+    /// The app's own copy of its library opens nothing for this device yet. Its home may say otherwise later:
+    /// asked again at a return to the app, and by itself where `unanswered_at_ms` says it didn't answer now.
+    fn found_records(&mut self, unanswered_at_ms: Option<u64>, effects: &mut Vec<Effect>) {
         self.state = DeviceState::FoundRecords;
         self.found_wait_for_home = self.facts.as_ref().is_some_and(|f| {
             f.current_note()
                 .is_some_and(|n| n.has_home && f.records.library.as_ref() == Some(&n.library))
         });
         if self.found_wait_for_home {
-            effects.push(Effect::Wake {
-                trigger: Trigger::HomeEventOrForeground,
-            });
+            let trigger = match unanswered_at_ms {
+                Some(now_ms) => Trigger::AtOrNetwork {
+                    at_ms: self.next_retry(now_ms),
+                },
+                None => Trigger::HomeEventOrForeground,
+            };
+            effects.push(Effect::Wake { trigger });
         }
+    }
+
+    /// When to try again, each time twice as far off.
+    fn next_retry(&mut self, now_ms: u64) -> u64 {
+        let at = now_ms + self.retry_delay_s * 1_000;
+        self.retry_delay_s = (self.retry_delay_s * 2).min(LONGEST_RETRY_S);
+        at
     }
 
     fn found_waits(&self) -> bool {
@@ -787,7 +799,16 @@ impl Device {
                     });
                 }
             }
-            Some(note) => effects.push(open_effect(note, &facts, None)),
+            Some(note) => {
+                let mut open = open_effect(note, &facts, None);
+                if let (Some(DeviceState::FoundRecords), Effect::OpenLibrary { sync_first_ms, sync_briefly_ms, .. }) =
+                    (&self.before, &mut open)
+                {
+                    // The person has the found records in front of them: no longer than any other launch.
+                    *sync_first_ms = *sync_briefly_ms;
+                }
+                effects.push(open);
+            }
         }
         self.facts = Some(facts);
     }
@@ -855,7 +876,11 @@ impl Device {
         let member_ok = opened.member == facts.member_key || facts.member_key.is_none();
         if !(member_ok && opened.library == expected && opened.usable) {
             if opened.phase == OpenPhase::WaitingForApproval && facts.records.present {
-                self.found_records(effects);
+                // The home said nothing yet: ask again without waiting for the person.
+                let unanswered = !opened.sync.finished
+                    && !opened.sync.unauthorized
+                    && opened.sync.refused.is_none();
+                self.found_records(unanswered.then_some(now_ms), effects);
                 return;
             }
             let reason = match opened.phase {
@@ -950,8 +975,7 @@ impl Device {
         if fault.waits_for_network() && matches!(before, Some(DeviceState::WaitingForDevice { .. }))
         {
             // Still waiting: the code stays on screen, its line says the home can't be reached.
-            let at = now_ms + self.retry_delay_s * 1_000;
-            self.retry_delay_s = (self.retry_delay_s * 2).min(LONGEST_RETRY_S);
+            let at = self.next_retry(now_ms);
             effects.push(Effect::Wake {
                 trigger: Trigger::AtOrNetwork { at_ms: at },
             });
@@ -961,8 +985,7 @@ impl Device {
             return;
         }
         if fault.waits_for_network() {
-            let at = now_ms + self.retry_delay_s * 1_000;
-            self.retry_delay_s = (self.retry_delay_s * 2).min(LONGEST_RETRY_S);
+            let at = self.next_retry(now_ms);
             effects.push(Effect::Wake {
                 trigger: Trigger::AtOrNetwork { at_ms: at },
             });

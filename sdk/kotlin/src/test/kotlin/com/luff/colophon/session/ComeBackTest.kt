@@ -220,6 +220,33 @@ class ComeBackTest {
         assertEquals(library.libraryId, asker.open().libraryId)
     }
 
+    /** Its records are from before its key, as from a backup: unreached at the start, it opens on the return to the app. */
+    @Test(timeout = 300_000)
+    fun recordsFromBeforeTheKeyOpenOnTheReturn() = inWorld {
+        library.revoke(asker.keys.id)
+        settled(library)
+        asker.open().syncNow()
+        asker.flow.askToBeLetInAgain()
+        val before = asker.medium.snapshot()
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        settled(asker.open())
+        asker.open().shutdown()
+        for (path in asker.medium.snapshot().keys - before.keys) asker.medium.forget(path)
+        for ((path, bytes) in before) asker.medium.put(path, bytes)
+        assertNull(asker.device.notes.read()?.asked)
+
+        asker.online = false
+        asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+        asker.online = true
+        asker.device.scheduler.setMode(LibraryMode.BACKGROUND_IDLE)
+        asker.device.scheduler.setMode(LibraryMode.FOREGROUND)
+        withTimeout(60_000) { while (asker.flow.state.value !is LibraryFlowState.Open) delay(50) }
+        assertEquals(library.libraryId, asker.open().libraryId)
+    }
+
     /** The app has read its own removal, and asks from that screen. */
     @Test(timeout = 300_000)
     fun anAppThatReadItsRemovalAsksAgain() = inWorld {

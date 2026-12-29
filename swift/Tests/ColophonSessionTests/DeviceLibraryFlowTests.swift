@@ -3526,6 +3526,15 @@ import ColophonHosts
         let away = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
         await away.start()
         guard case .foundRecords = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
+        // A return that finds the home still away leaves the screen, and what it said, as they were.
+        let said = LibraryNotice(kind: .waitsToBeLetIn(until: Date(timeIntervalSinceNow: 3_600), again: false))
+        away.notice = said
+        try #require(await away.scheduler.isActive(away.launchJob))
+        await away.scheduler.setMode(.backgroundIdle)
+        await away.scheduler.setMode(.foreground)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
+        #expect(away.notice == said)
         home.online = true
         try #require(await away.scheduler.isActive(away.launchJob))
         await away.scheduler.setMode(.backgroundIdle)
@@ -3534,6 +3543,42 @@ import ColophonHosts
         let opened = try #require(away.session, "\(away.state) \(String(describing: away.lastFailure))")
         #expect(await opened.syncNow())
         await opened.lock()
+    }
+
+    /// A return to the app while the home hangs: Found stays on the screen the whole time, and not for long without its buttons.
+    @Test func foundRecordsStayWhileAReturnAsksAHomeThatHangs() async throws {
+        let (fixture, phone, ceremonies, home, owner, _) = try await phoneWithUnsentChanges()
+        await owner.lock()
+        let first = fixture.app("First", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(first, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        await session.lock()
+
+        var second = phone
+        second.keychain = first.keychain
+        let silent = SilentHome(answering: home)
+        second.homeTransport = silent
+        let hung = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
+        await hung.start()
+        guard case .foundRecords = hung.state else { Issue.record("expected records nothing opens: \(hung.state)"); return }
+        let asked = await silent.requests
+        let started = ContinuousClock.now
+        try #require(await hung.scheduler.isActive(hung.launchJob))
+        await hung.scheduler.setMode(.backgroundIdle)
+        await hung.scheduler.setMode(.foreground)
+        for _ in 0..<250 {
+            if await silent.requests > asked { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await silent.requests > asked, "the return asks the home")
+        guard case .foundRecords = hung.state else { Issue.record("Found went away meanwhile: \(hung.state)"); return }
+        await hung.scheduler.settled(hung.launchJob)
+        guard case .foundRecords = hung.state else { Issue.record("expected records nothing opens: \(hung.state)"); return }
+        #expect(ContinuousClock.now - started < .seconds(8))
+        #expect(!hung.isWorking)
     }
 
     @Test func aSlowHomeIsWaitedForWhereTheRecordsOpenNothingYet() async throws {

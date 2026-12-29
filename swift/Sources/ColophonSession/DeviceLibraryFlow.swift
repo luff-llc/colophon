@@ -445,6 +445,9 @@ import os
         }
         isWorking = true
         defer { isWorking = false }
+        // Found records stay in front of the person, with what was said over them, unless the launch ends elsewhere.
+        if case .foundRecords = state { launchChecking = state }
+        defer { launchChecking = nil }
         await drive(trigger == .foreground ? .foreground : .wake)
         return .idle
     }
@@ -3081,7 +3084,8 @@ import os
         case .starting:
             // Never over the journey's screens: the machine knows nothing of them.
             if case .otherLibrary = state { return }
-            if launchChecking == nil { state = .starting }
+            if launchChecking != nil { return }
+            state = .starting
         case .signingIn:
             state = .signingIn
         case .open(let library, let arrival):
@@ -3115,6 +3119,7 @@ import os
                                 memberID: note?.memberID)
                 await foundRecords(records)
             }
+            if shown == nil, case .foundRecords? = launchChecking { return }
         case .otherLibrary:
             // `arriveAtPair` showed the journey's screen.
             dropPendingCandidate()
