@@ -3392,7 +3392,7 @@ import ColophonHosts
         await flow.start()
         await flow.signInWithPasskey()
         let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
-        #expect(!session.worker.configuration.knowsEarlierMembers)
+        #expect(await !session.worker.configuration.knowsEarlierMembers)
         #expect(await session.syncNow())
 
         let other = try #require(owner.memberID)
@@ -3424,7 +3424,7 @@ import ColophonHosts
         await flow.start()
         await flow.signInWithPasskey()
         let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
-        #expect(!session.worker.configuration.knowsEarlierMembers)
+        #expect(await !session.worker.configuration.knowsEarlierMembers)
         #expect(await session.syncNow())
         await session.lock()
 
@@ -3432,7 +3432,7 @@ import ColophonHosts
         let other = fixture.flow(second, named: "Second", ceremonies: ceremonies)
         await other.start()
         let opened = try #require(other.session, "\(other.state) \(String(describing: other.lastFailure))")
-        #expect(!opened.worker.configuration.knowsEarlierMembers)
+        #expect(await !opened.worker.configuration.knowsEarlierMembers)
         // It has noted the new key by now, and the mark stays.
         #expect(try !second.knowsEarlierMembers())
         #expect(try second.earlierMembers().isEmpty)
@@ -3454,7 +3454,7 @@ import ColophonHosts
         await flow.start()
         await flow.signInWithPasskey()
         let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
-        #expect(session.worker.configuration.knowsEarlierMembers)
+        #expect(await session.worker.configuration.knowsEarlierMembers)
         #expect(await session.syncNow())
         await session.lock()
 
@@ -3470,7 +3470,7 @@ import ColophonHosts
         let other = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
         await other.start()
         let opened = try #require(other.session, "\(other.state) \(String(describing: other.lastFailure))")
-        #expect(!opened.worker.configuration.knowsEarlierMembers)
+        #expect(await !opened.worker.configuration.knowsEarlierMembers)
         #expect(await opened.syncNow())
         await opened.lock()
 
@@ -3479,7 +3479,7 @@ import ColophonHosts
         let again = fixture.flow(first, named: "First", ceremonies: ceremonies)
         await again.start()
         let updated = try #require(again.session, "\(again.state) \(String(describing: again.lastFailure))")
-        #expect(updated.worker.configuration.knowsEarlierMembers)
+        #expect(await updated.worker.configuration.knowsEarlierMembers)
         await updated.lock()
     }
 
