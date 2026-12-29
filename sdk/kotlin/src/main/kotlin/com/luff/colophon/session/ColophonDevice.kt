@@ -497,11 +497,8 @@ object ColophonDevice {
      * Forgets the device key for [library], and first the count of pairings sealed with it: without its key that would close
      * the first hour after the app came back. Whoever sits between two pairing devices can't make one of them leave.
      */
-    private fun forgetKey(app: DeviceApp, library: String) {
-        // The mark goes first: a count without one still opens, one that is missing beside it counts as spent.
-        for (part in listOf("generation", "bin")) java.nio.file.Files.deleteIfExists(PairingLedgerFile.of(app.privateDirectory, library, part).toPath())
-        app.deviceSecrets.remove(library)
-    }
+    private fun forgetKey(app: DeviceApp, library: String) =
+        PairingLedgerFiles.forget(app.privateDirectory, library) { app.deviceSecrets.remove(library) }
 
     // A library removed this app's key
 

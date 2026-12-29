@@ -182,8 +182,9 @@ it as removed, and Ask Again then replaces the key.
   * **One ceremony at a time, five failures an hour.** The core keeps the owner device's ledger: while one ceremony is live
     (not confirmed, rejected or abandoned, and younger than ten minutes) another start is refused (`pairing:busy`), and every
     start counts toward five an hour until it confirms (`pairing:limit`). A ceremony starts only when the person starts it;
-    traffic alone burns nothing. Each library has its own ledger, which stays when the device leaves
-    the library. The session keeps it sealed under the device key (`pairing-ledger-<library ID>.bin`, its generation in the
+    traffic alone burns nothing. Each library has its own ledger. On Android it goes when the app leaves
+    the library, with the device key that sealed it, and in Swift with `ColophonDevice.leave`; that is accepted, as the limit is
+    there against whoever carries a request between two devices, and they can't make a device leave. The session keeps it sealed under the device key (`pairing-ledger-<library ID>.bin`, its generation in the
     `.generation` file beside it) and persists it before the nonce exists: if it cannot, no nonce is produced. A missing,
     edited or older ledger, or one under another device key (the app forgot its keys and joined this library again), opens as a
     spent budget, which is kept and clears after an hour. Every session and process over the same private container takes one lock

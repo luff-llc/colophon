@@ -413,16 +413,6 @@ public struct DeviceRequest: Sendable {
         }
     }
 
-    /// The counts of pairings are sealed with the device keys that `forget()` removes: without those they would close the
-    /// first hour after the app came back. Whoever sits between two pairing devices can't make one of them leave.
-    private static func forgetPairingCounts(in container: URL) throws {
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: container.path)) ?? []).filter { $0.hasPrefix("pairing-ledger-") }
-        // The marks go first: a count without one still opens, one that is missing beside it counts as spent.
-        for part in [".generation", ".bin", ".run"] {
-            for name in names where name.hasSuffix(part) { try FileManager.default.removeItem(at: container.appendingPathComponent(name)) }
-        }
-    }
-
     public static func leave(_ app: DeviceApp) async throws {
         if let note = try app.keychain.selected(),
            try !app.records.resolve().listing(prefix: "authority/").isEmpty {
@@ -431,8 +421,9 @@ public struct DeviceRequest: Sendable {
                                           expectedAccount: note.account)
             try await session.leave()
         }
-        try forgetPairingCounts(in: app.privateContainer)
-        try app.keychain.forget()
+        // The counts of pairings are sealed with the keys that go here: without those they would close the first hour after the
+        // app came back. Whoever sits between two pairing devices can't make one of them leave.
+        try PairingLedgerFiles.forget(in: app.privateContainer) { try app.keychain.forget() }
     }
 }
 

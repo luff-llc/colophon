@@ -1161,7 +1161,13 @@ class ComeBackTest {
         try {
             letsIn("Fawn")
             settled(library)
+            // Also when the hour was closed: whoever closed it can't make the app leave.
+            repeat(5) { library.abandonApproval(library.beginApproval(ByteArray(32)).pairing) }
+            assertEquals("pairing:limit", assertFailsWith<com.luff.colophon.AccountException.Refused> { library.beginApproval(ByteArray(32)) }.code)
+            val counts = listOf("bin", "generation").map { File(owner.dir, "session/pairing-ledger-${library.libraryId}.$it") }
+            assertTrue(counts.all { it.exists() }, "$counts")
             owner.flow.leave()
+            assertTrue(counts.none { it.exists() }, "$counts")
             owner.restart()
             owner.flow.signInWithPasskey(address)
             assertEquals(address.substringBefore(' '), owner.open().libraryId, "${owner.flow.notice.value}")
