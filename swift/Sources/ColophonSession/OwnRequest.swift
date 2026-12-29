@@ -48,12 +48,12 @@ enum OwnRequest {
 
     /// Whether two requests ask for the same thing by the same keys: everything they sign is compared, but when they were made.
     static func saysTheSame(_ one: Data, _ other: Data) -> Bool {
-        func body(_ raw: Data) -> String? {
+        func body(_ raw: Data) -> Data? {
             guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
                   let bytes = Data(base64Encoded: text), let signed = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                   signed["created"] is String else { return nil }
-            // Written out again: a parsed `true` equals a parsed 1.
-            return SessionWorker.canonicalJSON(signed.filter { $0.key != "created" })
+            // Written out again, and compared byte for byte: a parsed `true` equals a parsed 1, and texts are equal in more than one spelling.
+            return SessionWorker.canonicalJSON(signed.filter { $0.key != "created" }).map { Data($0.utf8) }
         }
         if one == other { return true }
         guard let first = body(one), let second = body(other) else { return false }
