@@ -429,9 +429,9 @@ data class WaitingChange(
     /** The request (base64) of the one it lets in, when it does nothing beside that. */
     internal var letsInOnly: String? = null
         private set
-    /** It lets [member] in by [request] and does nothing beside it. */
-    internal fun letsIn(member: String, request: ByteArray) = letsInOnly != null && admits.singleOrNull()?.id == member &&
-        java.util.Base64.getDecoder().decode(letsInOnly).contentEquals(request)
+    /** The request by which it lets [member] in, when it does nothing beside it and that says the same as [request]: the app can have made another since. */
+    internal fun ownRequest(member: String, request: ByteArray): ByteArray? =
+        letsInOnly?.takeIf { admits.singleOrNull()?.id == member }?.let { java.util.Base64.getDecoder().decode(it) }?.takeIf { OwnRequest.saysTheSame(it, request) }
     internal companion object {
         /** `lawWaitingJson`'s rows. */
         @Suppress("UNCHECKED_CAST")

@@ -415,10 +415,14 @@ class DeviceLibraryFlow(
         }
     }
     /** Asks the library at [target]: as this app's first, or beside the one it has. [comparesCheck]: a home's meeting place named it, not the person's purchase. */
-    private suspend fun askFound(target: LibraryAddress, comparesCheck: Boolean = false) = when (state.value) {
+    private suspend fun askFound(target: LibraryAddress, comparesCheck: Boolean = false) = when (val current = state.value) {
         is LibraryFlowState.FirstOpen, is LibraryFlowState.AppsNotAnswering -> ask(target, comparesCheck)
-        else -> askBeside(secondLibrary(target.toString()) ?: throw SessionError.DestinationChanged(), comparesCheck)
+        // The library that the records found here are of: it is this app's own, not one beside it.
+        is LibraryFlowState.FoundRecords -> if (current.library == target.libraryId && !journeys.hasPair) ask(target, comparesCheck) else besideOwn(target, comparesCheck)
+        else -> besideOwn(target, comparesCheck)
     }
+    private suspend fun besideOwn(target: LibraryAddress, comparesCheck: Boolean) =
+        askBeside(secondLibrary(target.toString()) ?: throw SessionError.DestinationChanged(), comparesCheck)
 
     /** As [useExistingLibrary], by asking a device that has the library: [existingLibraryRequest] is what to show it. */
     suspend fun askForExistingLibrary(address: String) = act { secondLibrary(address)?.let { askBeside(it) } }

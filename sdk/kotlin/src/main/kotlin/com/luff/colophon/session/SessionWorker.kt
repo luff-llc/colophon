@@ -963,6 +963,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val pairing = withLedger(account) { AccountPairing.scanRequest(account, data, it, at) }
         ScannedRequest(request, pairing)
     }
+    /**
+     * This device's own request, for its library's key here to sign: there is no second device to pair with, so what other
+     * pairings failed doesn't count, and neither does a ledger whose key went when the app left the library.
+     */
+    suspend fun ownRequest(data: ByteArray): ScannedRequest = gated {
+        if (engine == null) reconcile()
+        val account = accountId ?: throw SessionError.NotReady()
+        val request = accessRequest(accountRequestInfo(data))
+        if (memberId == null || request.id != memberId) throw SessionError.InvalidCommand()
+        ScannedRequest(request, AccountPairing.scanRequest(account, data, PairingFailureLimiter.fresh(), nowMs))
+    }
     /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
     suspend fun relayedRequest(data: ByteArray): RelayedRequest = gated {
         if (engine == null) reconcile()
@@ -1144,10 +1155,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (custody.holds(key) && (!single || custody.provider(ownerId).form != SignForm.RAW)) return key
         return if (single) ownerId else null
     }
-    /** The waiting change [by] signed that lets [member] in by [request] and does nothing else, as this device holds it: also before it is let in. */
+    /** The waiting change [by] signed that lets [member] in by a request that says the same as [request] and does nothing else, as this device holds it: also before it is let in. */
     suspend fun waitingAdmission(member: String, by: String, request: ByteArray): WaitingChange? = gated {
         reconcile()
-        engine?.run(::waitingChanges).orEmpty().filter { it.by == by && it.letsIn(member, request) }.minByOrNull { it.dueMs }
+        engine?.run(::waitingChanges).orEmpty().filter { it.by == by && it.ownRequest(member, request) != null }.minByOrNull { it.dueMs }
     }
     /** Whether any change that waits, whoever signed it, lets [member] in. */
     suspend fun isAdmissionWaiting(member: String): Boolean = gated {

@@ -219,6 +219,25 @@ class ApprovalPairingTest {
         } finally { first.close(); second.close() }
     }
 
+    /** Approving this device's own request pairs with nobody: five failed pairings don't stop it, and it takes none of them back. */
+    @Test fun itsOwnRequestNeitherAsksTheCountNorChangesIt() = runBlocking<Unit> {
+        val (first, second) = world()
+        val own = Device(medium = first.medium.copy(), owner = first.owner)
+        try {
+            own.session.restore()
+            assertEquals(SessionPhase.WaitingForApproval, own.settledPhase())
+            repeat(5) { own.session.abandonApproval(own.session.beginApproval(commitment(second.session)).pairing) }
+            val other = second.session.exportRequest()
+            suspend fun closed() = assertEquals("pairing:limit", assertFailsWith<AccountException.Refused> { own.session.scanRequest(other) }.code)
+            closed()
+            val kept = listOf("bin", "generation").map { ledgerFile(own, it).readBytes() }
+            own.session.approveOwnRequest()
+            assertEquals(SessionPhase.Ready, own.settledPhase())
+            listOf("bin", "generation").zip(kept).forEach { (part, bytes) -> assertContentEquals(bytes, ledgerFile(own, part).readBytes(), part) }
+            closed()
+        } finally { own.close(); first.close(); second.close() }
+    }
+
     /** The count belongs to a library: a device that spent it in one still lets devices into the next, in the same private directory. */
     @Test fun eachLibraryHasItsOwnCount() = runBlocking<Unit> {
         val (first, second) = world()

@@ -43,6 +43,17 @@ internal object OwnRequest {
         medium.write(listOf(MediumWrite(path(memberId), raw)))
     }
 
+    /** Whether two requests ask for the same thing by the same keys: everything they sign is compared, but when they were made. */
+    fun saysTheSame(one: ByteArray, other: ByteArray): Boolean {
+        if (one.contentEquals(other)) return true
+        val first = signed(one) ?: return false
+        return first == signed(other)
+    }
+    private fun signed(raw: ByteArray): Map<String, Any?>? = try {
+        Json.obj(raw.toString(Charsets.UTF_8))?.string("body")?.let { Json.obj(java.util.Base64.getDecoder().decode(it).toString(Charsets.UTF_8)) }
+            ?.takeIf { it["created"] is String }?.filterKeys { it != "created" }
+    } catch (_: IllegalArgumentException) { null }
+
     /** The account a request envelope names (its body's `account`), or null when it does not parse. */
     fun account(raw: ByteArray): String? = try {
         val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body") ?: null

@@ -427,6 +427,9 @@ class ColophonJoin(
             mine() ?: throw JoinError.Waits(null, again)
         }
         if (!waiting.recorded || waiting.dueMs > now) throw JoinError.Waits(waiting.knownEnd(now), again)
+        // The home's history names the request it is let in by.
+        val own = waiting.ownRequest(member, request) ?: throw SessionError.DestinationChanged()
+        withContext(Dispatchers.IO) { OwnRequest.keep(own, configuration.medium, member) }
         session.enactChange(waiting.id, asSigned = true)
     }
 
