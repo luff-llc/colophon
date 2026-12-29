@@ -215,6 +215,22 @@ Measurement boundaries:
 cold 1.011 s < about 10 s; resumed 0.227 s < about 1 s; write 41.85 ms < about 100 ms;
 maximum RSS 113.5 MB < about 300 MB. No engine fixes were made.
 
+## Size of the Android library (27 December 2026)
+
+`scripts/build-android.sh` builds `libcolophon_ffi.so` with one codegen unit and without symbol names. An app
+can't count on Gradle for the second: it strips a library only where its own NDK is installed, and packages it
+as it is otherwise. Rust 1.100.1, NDK 30, bytes:
+
+| `libcolophon_ffi.so` | arm64-v8a | x86_64 |
+| --- | ---: | ---: |
+| Before | 34,990,968 | 37,751,576 |
+| `codegen-units = 1`, `strip = "symbols"` | 19,644,072 | 24,586,928 |
+
+`opt-level = "s"` as well takes arm64 to 17,004,720; left out, because its cost in time wasn't measured on a phone.
+On arm64 the names alone were 11 MB. Of the code, the access rules' engine (Cedar) is the largest dependency added lately, about 1.7 MB directly.
+x86_64 is for emulators: an app that ships only to phones can leave it out with `abiFilters`, and an app bundle
+delivers each phone only its own.
+
 ## Limits
 
 At 100,000 records, opens take tens of seconds, durable catch-up takes 13.1–14.6 minutes,

@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -76,6 +77,33 @@ class LibraryOutboxTest {
         } finally {
             device.close()
             folder.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun followingStartsOnlyOnceTheLibraryIsMade() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("colophon-library-").toFile()
+        val scheduler = LibraryScheduler()
+        val device = DeviceApp(appName = "Reader", deviceLabel = "Test phone", namespaces = listOf("notes"), medium = MemoryMedium(),
+            privateDirectory = File(dir, "session"), memberKeys = SoftwareKeys(), deviceSecrets = MemoryDeviceSecrets(),
+            notes = FileDeviceNote(File(dir, "note.json")), siblings = { listOf() }, scheduler = scheduler)
+        val settings = LibraryFlowSettings(appName = "Reader", relyingParty = "example.org", homeFor = { "https://home.example/" },
+            homeLabel = "Test home", homeRequest = { _, _ -> error("no home in this test") })
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String): RegisteredPasskey = error("Unexpected passkey registration")
+            override fun authenticator(): PasskeyAuthenticator = error("Unexpected passkey assertion")
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = error("Unexpected passkey restore")
+            override fun isCancellation(error: Throwable): Boolean = false
+        }
+        // Unconfined runs what the initializer launches at once, as a quick thread may.
+        val failures = mutableListOf<Throwable>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + CoroutineExceptionHandler { _, e -> synchronized(failures) { failures.add(e) } })
+        try {
+            Library(device, DeviceLibraryFlow(device, settings, passkeys, SoftwareKeys()), scope)
+            assertEquals(listOf<Throwable>(), synchronized(failures) { failures.toList() })
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
         }
     }
 
