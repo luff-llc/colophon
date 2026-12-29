@@ -357,6 +357,8 @@ public struct RemovedDevice: Sendable, Equatable {
 public struct LibraryNotice: Sendable, Equatable, Identifiable {
     public enum Kind: Sendable, Equatable {
         case notSyncing, passkeyNotHere, passkeyCancelled, homeBusy(retryAt: Date?), couldNotFinish
+        /// This device has no space left.
+        case deviceFull
         case suggestionUnconfirmed, suggestionChanged(accepted: Bool)
         /// The library shows opposite decisions for the app details and the default selection.
         case appChoiceSplit(detailsAccepted: Bool)

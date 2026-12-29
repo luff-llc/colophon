@@ -372,7 +372,7 @@ extension DeviceMachine {
             if DeviceLibraryFlow.isDiskFull(reason) { return .deviceFull }
             if reason.hasPrefix("Keychain") { return .keysUnavailable }
             return .storageUnavailable
-        case StorageError.downloading:
+        case StorageError.downloading, StorageError.suspended, StorageError.busy:
             return .storageUnavailable
         case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused:
             return .libraryChanged

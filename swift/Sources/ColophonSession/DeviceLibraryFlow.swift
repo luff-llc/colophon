@@ -3121,7 +3121,19 @@ import os
                                 memberID: note?.memberID)
                 await foundRecords(records)
             }
-            if shown == nil, case .foundRecords? = launchChecking { return }
+            if case .foundRecords? = launchChecking {
+                if let shown {
+                    // Only until a try can read the device again: what it takes the place of comes back then.
+                    if behindFound == nil || notice != behindFound?.machine { behindFound = (notice, shown) }
+                    behindFound?.machine = shown
+                } else {
+                    if let behindFound, notice == behindFound.machine { notice = behindFound.before }
+                    behindFound = nil
+                    return
+                }
+            } else {
+                behindFound = nil
+            }
         case .otherLibrary:
             // `arriveAtPair` showed the journey's screen.
             dropPendingCandidate()
@@ -3176,6 +3188,9 @@ import os
         if case .open = step.state { return }
         notice = shown
     }
+
+    /// What a try behind found records said over them, and what was said there before it.
+    @ObservationIgnored private var behindFound: (before: LibraryNotice?, machine: LibraryNotice)?
 
     /// The notice the machine last had for the open library. Any other is of something done in it.
     @ObservationIgnored private var machineNotice: LibraryNotice?
@@ -3270,6 +3285,8 @@ import os
             return nil
         } catch {
             recordFailure(error)
+            // The found records on the screen were read when they could be: they are shown as they are.
+            if case .foundRecords? = launchChecking { launchRecords = nil }
             return .failed(DeviceMachine.fault(for: error))
         }
     }
@@ -3657,6 +3674,7 @@ import os
         case .passkeyLibraryNotReached: .passkeyLibraryNotReached
         case .passkeyNotForLibrary: .passkeyNotForLibrary
         case .passkeyForAnotherLibrary: .passkeyForAnotherLibrary
+        case .deviceFull: .deviceFull
         default: .couldNotFinish
         }
     }

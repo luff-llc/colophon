@@ -381,6 +381,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose \(SignIn.askAnother) instead."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .deviceFull: return "\(capitalThisDevice) is full. Free up space in Settings > General > \(device) Storage. Nothing in your library is lost."
         case .openedWithout(let name): return "Opened without \(name), which couldn’t be read. Nothing in it was changed."
         case .suggestionUnconfirmed: return "Your choice was saved here. The library’s decision couldn’t be confirmed."
         case .suggestionChanged(true): return "A suggestion you declined now shows as accepted."

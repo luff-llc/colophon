@@ -531,6 +531,16 @@ pub struct Step {
     pub effects: Vec<Effect>,
 }
 
+/// What started a try behind found records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum BehindFound {
+    /// A timer or the network: maybe nobody is there, and the device is locked.
+    Wake,
+    /// The person came back to the app: they hear what is wrong with the device.
+    Return,
+}
+
 /// The launch machine. Hosts keep it as an opaque value between events.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -549,6 +559,9 @@ pub struct Device {
     /// this device is in: the launch tries again when that may have changed.
     #[serde(default)]
     found_wait_for_home: bool,
+    /// The machine tries again behind found records: nobody asked for it, so they stay in front of the person.
+    #[serde(default)]
+    behind_found: Option<BehindFound>,
     retry_delay_s: u64,
 }
 
@@ -562,6 +575,7 @@ impl Default for Device {
             quiet_passkey_tried: false,
             by_passkey: false,
             found_wait_for_home: false,
+            behind_found: None,
             retry_delay_s: FIRST_RETRY_S,
         }
     }
@@ -583,6 +597,13 @@ impl Device {
     /// Takes one event and returns what to show and do.
     pub fn step(&mut self, event: DeviceEvent, now_ms: u64) -> Step {
         let mut effects = Vec::new();
+        // The try behind found records is over with its answer; a failure looks at it itself.
+        if !matches!(
+            event,
+            DeviceEvent::Launch { .. } | DeviceEvent::Failed { .. }
+        ) {
+            self.behind_found = None;
+        }
         match event {
             DeviceEvent::Launch { facts } => self.launch(facts, &mut effects),
             DeviceEvent::PasskeyDone { outcome } => self.passkey_done(outcome, &mut effects),
@@ -629,7 +650,7 @@ impl Device {
                 ) || matches!(self.state, DeviceState::WaitingForDevice { .. })
                     || self.found_waits()
                 {
-                    self.relaunch(&mut effects);
+                    self.relaunch(BehindFound::Wake, &mut effects);
                 }
             }
             DeviceEvent::ChoseLibrary { library } => {
@@ -674,7 +695,7 @@ impl Device {
                     _ => self.found_waits(),
                 };
                 if again {
-                    self.relaunch(&mut effects);
+                    self.relaunch(BehindFound::Return, &mut effects);
                 }
             }
         }
@@ -718,15 +739,17 @@ impl Device {
 
     /// Asks the host for fresh facts; it answers with [`DeviceEvent::Launch`]. The screen stays as
     /// it is until the launch says otherwise.
-    fn relaunch(&mut self, effects: &mut Vec<Effect>) {
+    fn relaunch(&mut self, by: BehindFound, effects: &mut Vec<Effect>) {
+        self.behind_found = self.found_waits().then_some(by);
         self.before = Some(self.state.clone());
         self.facts = None;
         effects.push(Effect::GatherFacts);
     }
 
     fn launch(&mut self, facts: DeviceFacts, effects: &mut Vec<Effect>) {
-        // The machine's own try, behind found records: `relaunch` said what came before.
-        let behind_found = self.before == Some(DeviceState::FoundRecords);
+        // It goes on only with the open that such a try ends in: one that rests anywhere else is over, and so is one
+        // that a launch nobody asked the facts for comes after.
+        let behind_found = self.behind_found.take().filter(|_| self.facts.is_none());
         if self.before.is_none() {
             self.before = Some(self.state.clone());
         }
@@ -810,10 +833,11 @@ impl Device {
                 } = &mut open
                 {
                     // The person has the found records in front of them: no longer than any other launch.
-                    if behind_found {
+                    if behind_found.is_some() {
                         *sync_first_ms = *sync_briefly_ms;
                     }
                 }
+                self.behind_found = behind_found;
                 effects.push(open);
             }
         }
@@ -951,6 +975,7 @@ impl Device {
     fn failed(&mut self, fault: Fault, now_ms: u64, effects: &mut Vec<Effect>) {
         // Without a launch under way, what the screen shows now is what came before.
         let before = self.before.take().or_else(|| Some(self.state.clone()));
+        let behind_found = self.behind_found.take();
         if fault == Fault::PasskeyCancelled {
             // A cancel on a resting screen leaves it as it was; during a launch the machine makes a
             // library (handled in `passkey_done`), so a cancel here returns to where it started.
@@ -979,6 +1004,24 @@ impl Device {
         if let DeviceState::Open { .. } = self.state {
             // An open library stays open: a failure behind it is a notice.
             self.notice = Some(fault.reason(None));
+            return;
+        }
+        let of_the_device = matches!(
+            fault,
+            Fault::KeysUnavailable | Fault::DeviceFull | Fault::StorageUnavailable
+        );
+        if behind_found.is_some() && (fault.waits_for_network() || of_the_device) {
+            // Nobody asked for this try: what is on the screen stays, and it tries again. A device that can't be read with
+            // the person there is no locked one: that is said over it, as it may last. The facts may be missing here.
+            if behind_found == Some(BehindFound::Return) && of_the_device {
+                self.notice = Some(fault.reason(None));
+            }
+            let at = self.next_retry(now_ms);
+            effects.push(Effect::Wake {
+                trigger: Trigger::AtOrNetwork { at_ms: at },
+            });
+            self.state = DeviceState::FoundRecords;
+            self.found_wait_for_home = true;
             return;
         }
         if fault.waits_for_network() && matches!(before, Some(DeviceState::WaitingForDevice { .. }))
