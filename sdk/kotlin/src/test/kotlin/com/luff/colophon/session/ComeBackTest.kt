@@ -74,8 +74,11 @@ class ComeBackTest {
         var beforeNextReplace: ((DeviceNoteStore) -> Unit)? = null
         /** The note of a sign-in with the passkey can't be written. */
         var noNotes = false
+        /** The app's own files can't be read. */
+        var unreadable = false
         private val file = FileDeviceNote(File(dir, "note.json"))
         private val note = object : DeviceNoteStore by file {
+            override fun read(): DeviceNote? = if (unreadable) throw StorageException.Unavailable("test") else file.read()
             override fun write(note: DeviceNote) {
                 if (note.signsWithPasskey && noNotes) throw java.io.IOException("the disk is full")
                 file.write(note)
@@ -239,8 +242,15 @@ class ComeBackTest {
 
         asker.online = false
         asker.restart()
-        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+        val found = assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
         asker.online = true
+        // A try that can't read the app's files leaves the screen as it was, and names the next one.
+        asker.unreadable = true
+        asker.flow.wake()
+        assertEquals(found.library, assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value).library)
+        assertNull(asker.flow.notice.value)
+        assertIs<DeviceMachine.Trigger.AtOrNetwork>(asker.flow.wakeTrigger.value)
+        asker.unreadable = false
         asker.device.scheduler.setMode(LibraryMode.BACKGROUND_IDLE)
         asker.device.scheduler.setMode(LibraryMode.FOREGROUND)
         withTimeout(60_000) { while (asker.flow.state.value !is LibraryFlowState.Open) delay(50) }

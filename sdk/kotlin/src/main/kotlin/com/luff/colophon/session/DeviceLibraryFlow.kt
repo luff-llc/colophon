@@ -738,7 +738,9 @@ class DeviceLibraryFlow(
             }
             null
         }
-        DeviceMachine.Effect.GatherFacts -> DeviceMachine.Events.launch(gather())
+        // Behind found records nobody asked for this try: the machine hears that it failed, and tries again.
+        DeviceMachine.Effect.GatherFacts ->
+            if (state.value is LibraryFlowState.FoundRecords) attempt { DeviceMachine.Events.launch(gather()) } else DeviceMachine.Events.launch(gather())
         // The request goes to the home's inbox and its answer is read there, before the waiting screen shows.
         DeviceMachine.Effect.AskAtHome -> {
             app.notes.read()?.let { askedFor(it.account) }?.let { requests.askAtHome(it.code, it.address) }
@@ -799,8 +801,11 @@ class DeviceLibraryFlow(
             }
             // Records of the library this app asks for are the ones it kept when it left: it goes on waiting.
             DeviceMachine.State.FoundRecords -> {
-                _state.value = app.notes.read()?.let { askedFor(it.account) }
-                    ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull())
+                val shown = _state.value as? LibraryFlowState.FoundRecords
+                _state.value = try {
+                    app.notes.read()?.let { askedFor(it.account) }
+                        ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull() ?: shown?.library)
+                } catch (e: java.io.IOException) { shown ?: throw e } // What is on the screen was read when it could be.
             }
             is DeviceMachine.State.OtherLibrary -> {
                 if (app.notes.read()?.account != state.kept) _state.value = LibraryFlowState.Unavailable
