@@ -1090,6 +1090,21 @@ class ComeBackTest {
         assertEquals(asker.keys.id, Json.obj(file.readText())!!["current"])
     }
 
+    /** What the app knows of its keys is there and can't be read: that isn't an app that had no other. */
+    @Test(timeout = 300_000)
+    fun aKeyNoteThatCannotBeReadIsUnknown() = inWorld {
+        val file = File(asker.dir, "session/library-earlier-keys.json"); val aside = File(asker.dir, "aside")
+        asker.open().shutdown()
+        assertTrue(file.renameTo(aside) && file.mkdir())
+        asker.restart()
+        val made = asker.open().worker.configuration
+        assertEquals(false to null, made.knowsEarlierMembers to made.earlierMembers)
+        asker.open().shutdown()
+        assertTrue(file.delete() && aside.renameTo(file))
+        asker.restart()
+        assertTrue(asker.open().worker.configuration.knowsEarlierMembers)
+    }
+
     /** An app that left comes back with the passkey over the records it kept, with the key it still has. */
     @Test(timeout = 300_000)
     fun anAppThatLeftComesBackWithThePasskey() = inWorld {

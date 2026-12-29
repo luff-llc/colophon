@@ -16,6 +16,7 @@ import java.security.InvalidAlgorithmParameterException
 import java.security.Key
 import java.security.KeyPair
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.security.KeyStoreSpi
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
@@ -211,7 +212,7 @@ class KeystoreFallbackTest {
         override fun engineContainsAlias(alias: String) = !busy && alias in held
         override fun engineGetKey(alias: String, password: CharArray?): Key? =
             if (busy) throw UnrecoverableKeyException("busy") else held[alias]
-        override fun engineDeleteEntry(alias: String) { held.remove(alias) }
+        override fun engineDeleteEntry(alias: String) { if (busy) throw KeyStoreException("busy"); held.remove(alias) }
         override fun engineLoad(stream: InputStream?, password: CharArray?) {}
         override fun engineGetCertificateChain(alias: String): Array<Certificate>? = null
         override fun engineGetCertificate(alias: String): Certificate? = null
@@ -236,13 +237,14 @@ class KeystoreFallbackTest {
         spi.held["app.signing"] = P256.generate().private
         assertEquals(true, store.holds("app.signing"))
         spi.busy = true
-        for (step in listOf({ store.holds("app.signing") }, { store.deleteForSure("app.signing") })) {
-            try { step(); fail("said that it isn't there") } catch (_: UnrecoverableKeyException) {}
-        }
+        try { store.holds("app.signing"); fail("said that it isn't there") } catch (_: UnrecoverableKeyException) {}
+        try { store.deleteForSure("app.signing"); fail("said that it is gone") } catch (_: KeyStoreException) {}
         assertEquals(setOf("app.signing"), spi.held.keys)
         spi.busy = false
         store.deleteForSure("app.signing")
         assertEquals(0, spi.held.size)
+        // One that isn't there is gone too.
+        store.deleteForSure("app.signing")
     }
 
     /** Whether the pair is there can't be told: none is made over it. */
