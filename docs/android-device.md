@@ -11,6 +11,10 @@ publisher share, and a Keystore key cannot leave the app that made it, so on And
 - **The passkey lets each later app in, once.** An app installed later finds the library through the LUFF apps already
   installed and asks the passkey once; after that it opens alone. Until a passkey exists, a later app waits
   (`NO_PASSKEY_YET`) or is let in from another device.
+- **Where the library's changes wait, letting an app in waits too.** The passkey signs it once and `WaitsToBeLetIn` says until
+  when; the first sign-in after that lets the app in. It opens the library once another device with a key of its own was
+  online (`OpensWithAnotherDevice`): a passkey hands out none of the library's keys. An app with screens of its own shows both. After a relaunch
+  the flow says it again.
 - **Nothing secret passes between apps.** `DeviceLibraryProvider`, which this library's manifest adds to every app,
   answers only apps signed with every certificate the app is signed with. It gives the library ID, the home and the
   passkey's key ID, and, for a library without a home, the library's authority objects, which the receiver verifies

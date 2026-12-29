@@ -979,6 +979,109 @@ class ComeBackTest {
         staysOut(asker, key)
     }
 
+    /**
+     * The library's changes wait: so does letting an app in, also by the passkey. The app hears until when, signs it only
+     * once, and is let in by the first sign-in after the wait.
+     */
+    @Test(timeout = 300_000)
+    fun whereChangesWaitASignInAfterTheWaitLetsTheAppIn() = inWorld {
+        library.performAct("delay.set", """{"seconds":20,"veto":{"key":"${library.libraryKeys.first().id}"}}""")
+        settled(library)
+        val fawn = Phone("Fawn", relay, passkey, base)
+        try {
+            fawn.flow.start()
+            fawn.flow.signInWithPasskey(address)
+            val until = assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs)
+            assertTrue(until > System.currentTimeMillis())
+            assertIs<LibraryFlowState.FirstOpen>(fawn.flow.state.value)
+            settled(library)
+            assertEquals(listOf(fawn.keys.id), library.notices.waiting.single().admits.map { it.id })
+            // Again too early, also after a relaunch: nothing more is signed.
+            val signed = passkey.changeCount
+            fawn.restart()
+            assertIs<LibraryFlowState.FoundRecords>(fawn.flow.state.value)
+            assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
+            fawn.flow.signInWithPasskey(address)
+            // The home's own time by now: it recorded the change a moment later.
+            assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
+            settled(library)
+            assertEquals(1, library.notices.waiting.size)
+            assertEquals(signed, passkey.changeCount)
+
+            delay(until + 1_500 - System.currentTimeMillis())
+            fawn.flow.signInWithPasskey(address)
+            // It is in, and a passkey hands out none of the library's keys: a device with its own key does.
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(), fawn.flow.notice.value)
+            fawn.restart()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(), fawn.flow.notice.value)
+            settled(library); settled(library)
+            fawn.restart()
+            assertEquals(library.libraryId, fawn.open().libraryId)
+            assertNull(fawn.flow.notice.value)
+            settled(library)
+            assertFalse(member(fawn.keys.id).provisional)
+            assertTrue(library.notices.waiting.isEmpty())
+            note(fawn.open(), "after the wait")
+            settled(fawn.open())
+            settled(library)
+            assertTrue(owner.medium.listing().any { it.path.startsWith("ops/${fawn.keys.id}/notes/") }, "what it writes arrives")
+        } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
+    }
+
+    /** Only the passkey opens the library: nobody can hand its keys on, and the app doesn't promise that another device will. */
+    @Test(timeout = 300_000)
+    fun whereOnlyThePasskeyIsLeftItSaysThatNobodyCanOpenIt() = inWorld {
+        val own = library.libraryKeys.single { it.form != com.luff.colophon.SignForm.WEBAUTHN }.id
+        val sepia = Phone("Sepia", relay, passkey, base)
+        try {
+            sepia.flow.start()
+            sepia.flow.signInWithPasskey(address)
+            val open = sepia.open()
+            open.removeLibraryKey(own, listOf(passkey))
+            settled(open)
+            assertTrue(open.libraryKeys.none { it.id == own }, "the last key of a device is gone")
+            open.performAct("delay.set", """{"seconds":10,"veto":{"key":"${open.libraryKeys.single().id}"}}""")
+            settled(open)
+        } finally { runCatching { sepia.flow.session?.shutdown() }; sepia.dir.deleteRecursively() }
+        val fawn = Phone("Fawn", relay, passkey, base)
+        try {
+            fawn.flow.start()
+            fawn.flow.signInWithPasskey(address)
+            val until = assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs)
+            delay(until + 1_500 - System.currentTimeMillis())
+            fawn.flow.signInWithPasskey(address)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = false), fawn.flow.notice.value)
+            fawn.restart()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = false), fawn.flow.notice.value)
+            // A device can have become a key since: without the home the app doesn't say that there is none.
+            fawn.online = false
+            fawn.restart()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = true), fawn.flow.notice.value)
+        } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
+    }
+
+    /** Another device stops it while it waits: the app isn't in after the wait, and asks anew. */
+    @Test(timeout = 300_000)
+    fun aSignInStoppedWhileItWaitsLetsNobodyIn() = inWorld {
+        library.performAct("delay.set", """{"seconds":20,"veto":{"key":"${library.libraryKeys.first().id}"}}""")
+        settled(library)
+        val fawn = Phone("Fawn", relay, passkey, base)
+        try {
+            fawn.flow.start()
+            fawn.flow.signInWithPasskey(address)
+            val until = assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs)
+            settled(library)
+            library.cancelChanges()
+            settled(library)
+            delay(until + 1_500 - System.currentTimeMillis())
+            fawn.flow.signInWithPasskey(address)
+            val anew = assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value)
+            assertTrue(anew.again && assertNotNull(anew.untilMs) > until)
+            settled(library)
+            assertTrue(library.state.value.members.none { it.id == fawn.keys.id && !it.provisional })
+        } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
+    }
+
     /** Removed after it left, on a device that can't make a new key: it stays as it was. */
     @Test(timeout = 300_000)
     fun aRemovedAppThatCantMakeAKeyStaysAsItWas() = inWorld {

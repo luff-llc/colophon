@@ -1,9 +1,12 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.AccountIdentity
+import com.luff.colophon.AccountIdentityKind
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
 import com.luff.colophon.LibraryExpirySpec
+import com.luff.colophon.ListedPath
 import com.luff.colophon.accountCurrentWebauthnController
 import com.luff.colophon.accountReadsHeader
 import com.luff.colophon.accountRequestInfo
@@ -654,6 +657,22 @@ object ColophonDevice {
         // After the note: records that are in use again always have one that says for what. [openOwn] finishes this.
         if (here) onRecords(app, note) { app.rejoin(it) }
         return request
+    }
+
+    /**
+     * The change that lets this app into the library its records are of by the request stored here, as the next sign-in
+     * takes it up, while that waits and as the history kept here says it. Nothing is asked or written.
+     */
+    internal suspend fun waitingAdmission(app: DeviceApp): WaitingChange? {
+        val library = DeviceAuthority.localLibrary(app.medium, app.now()) ?: return null
+        val me = app.memberKeyId()
+        val request = try { app.medium.read(OwnRequest.path(me)) } catch (_: StorageException) { return null }
+        val engine = app.deviceSecrets.key(library).use { key ->
+            ColophonEngine.open(source = MediumSource(app.medium), listing = app.medium.listing().map { ListedPath(it.path, it.version) },
+                identity = AccountIdentity(AccountIdentityKind.MEMBER, me), account = library, deviceKey = key, nowMs = app.now())
+        }
+        try { return WaitingChange.list(engine.run { it.lawWaitingJson() }).filter { it.letsIn(me, request) }.minByOrNull { it.dueMs } }
+        finally { engine.lock() }
     }
 
     private suspend fun onRecords(app: DeviceApp, note: DeviceNote, body: suspend (ColophonSession) -> Unit) {

@@ -2859,6 +2859,31 @@ actor SessionWorker {
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {
         try WaitingChange.list(try engine.lawWaitingJson())
     }
+    /// The waiting change `owner` signed that lets `member` in by a request that says the same as `request` and does nothing
+    /// else, as this device holds it: also before it is let in, when `notices` says nothing yet.
+    func waitingAdmission(of member: String, by owner: String, request: Data) async throws -> WaitingChange? {
+        try await gated {
+            _ = try await reconcile()
+            let all = try await engine?.run { try Self.waitingChanges($0) } ?? []
+            return all.filter { $0.by == owner && $0.ownRequest(of: member, like: request) != nil }.min { $0.dueMs < $1.dueMs }
+        }
+    }
+    /// Whether any change that waits, whoever signed it, lets `member` in.
+    func isAdmissionWaiting(of member: String) async throws -> Bool {
+        try await gated {
+            _ = try await reconcile()
+            let all = try await engine?.run { try Self.waitingChanges($0) } ?? []
+            return all.contains { change in change.admits.contains { $0.id == member } }
+        }
+    }
+    /// Whether the library let this device in and nobody handed it its keys yet.
+    func isOwedKeys() async throws -> Bool {
+        let me = try await KeyCustody.keyID(of: configuration.keys)
+        return try await gated {
+            _ = try await reconcile()
+            return try await engine?.run { try $0.owedShares().contains { $0.member == me && !$0.provisional } } ?? false
+        }
+    }
     /// Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed.
     /// `keeping` are the library's other passkeys and security keys, asked for to rebuild their slots when it removes a key.
     /// It takes in what every home holds first, whatever the change looks like from here: it may take back what someone let

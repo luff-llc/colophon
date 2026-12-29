@@ -59,6 +59,15 @@ sealed class LibraryFlowNotice {
     data class KeyRemovalEnded(val name: String) : LibraryFlowNotice()
     /** The library's own rules make this change wait: a computer with its key proposes it, for [untilMs]. */
     data class ChangeNeedsProposal(val untilMs: Long?) : LibraryFlowNotice()
+    /** The passkey let this device in, and the library's own rules make that wait: signing in again after [untilMs], when known, opens it. */
+    data class WaitsToBeLetIn(val untilMs: Long?,
+                              /** It waited before: that was stopped, or another change to the library came first. */
+                              val again: Boolean = false) : LibraryFlowNotice()
+    /**
+     * This device was let in and has none of the library's keys yet: it opens once another device with a key of its own was
+     * online. [exists]: the library has such a key. A passkey hands on none, so where there is no other it stays closed.
+     */
+    data class OpensWithAnotherDevice(val exists: Boolean = true) : LibraryFlowNotice()
     /** A change to the library's homes waits out its delay: it takes effect at [untilMs], when known. */
     data class ChangeWaiting(val untilMs: Long?) : LibraryFlowNotice()
     /** Removing the key [name] is part of a change that does more: the person sees all of it in Waiting Changes and finishes it there. */

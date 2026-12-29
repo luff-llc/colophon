@@ -521,11 +521,21 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let homes: Bool
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
+    /// The request (base64) of the one it lets in, when it does nothing beside that.
+    let letsInOnly: String?
     public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [], endsWriting: Bool = false,
                 widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], addsLimited: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = []) {
         self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
         self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.addsLimited = addsLimited; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
         self.homeEndpoints = homeEndpoints
+        letsInOnly = nil
+    }
+    /// The request by which it lets `member` in, when it does nothing beside it and that says the same as `request`: a
+    /// sign-in with the passkey makes its request anew each time.
+    func ownRequest(of member: String, like request: Data) -> Data? {
+        guard let letsInOnly, admits.map(\.id) == [member], let own = Data(base64Encoded: letsInOnly),
+              OwnRequest.saysTheSame(own, request) else { return nil }
+        return own
     }
     /// `lawWaitingJson`'s rows.
     static func list(_ json: String) throws -> [WaitingChange] {

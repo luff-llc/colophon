@@ -58,6 +58,10 @@ public enum JoinError: Error, Equatable, Sendable {
     /// (`refused:revoked`) or expired (`refused:expired`), a grant of another request (`refused:conflict`), a history that
     /// does not reach the invite's head or a head that stayed behind (`unavailable`), or a page that is not one.
     case rejected(code: String, detail: String)
+    /// The passkey let this device in, and the library's own rules make that wait: until `until`, when known. The same
+    /// sign-in after that finishes it. `again`: it waited before, and that was stopped, or another change to the library
+    /// came first.
+    case waits(until: Date?, again: Bool)
     /// The request stored at `requests/<member ID>.json` names another account (an earlier join on this medium).
     case otherRequest(path: String)
 }
@@ -423,7 +427,7 @@ public struct ColophonJoin: Sendable {
         guard history.signerController.ownSlot else {
             throw JoinError.rejected(code: "refused:outOfScope", detail: "the passkey holds no slot of its own")
         }
-        let request = try await request()
+        var request = try await request()
         let member = try await memberID()
         try await Self.store(history.files, request: request, member: member, medium: try configuration.location.resolve())
         let session = try await open(history.signer)
@@ -446,8 +450,13 @@ public struct ColophonJoin: Sendable {
         let parent = sole == nil ? nil : try? await session.acceptedAuthorityHead()
         // A home that took another change first refuses the grant, and then nothing of it is kept here.
         var refused: (any Error)?
-        do { try await session.approveOwnRequest(expected: request) }
-        catch let error as SessionError {
+        do {
+            if try await session.worker.lawDelay() > 0 {
+                try await letInAfterTheWait(session, member: member, owner: owner, request: &request)
+            } else {
+                try await session.approveOwnRequest(expected: request)
+            }
+        } catch let error as SessionError {
             guard case .changeRefused = error, parent != nil else { throw error }
             refused = error
         }
@@ -473,6 +482,34 @@ public struct ColophonJoin: Sendable {
         }
         throw refused ?? JoinError.rejected(code: "unavailable",
                                             detail: "this device could not confirm its membership with the home")
+    }
+
+    /// Where the library's changes wait, letting this device in waits too: the passkey signs that once, and the first
+    /// sign-in after the wait puts it in force. Until then `JoinError.waits`. Anyone with a key of the library may stop it
+    /// meanwhile. An earlier sign-in made the request it is let in by, which `request` is then: the home's history names it.
+    @MainActor private func letInAfterTheWait(_ session: ColophonSession, member: String, owner: String, request: inout Data) async throws {
+        // Only one that does nothing else: it takes nothing from anyone, so what this device doesn't hold can't stop it.
+        let worker = session.worker
+        var found = try await worker.waitingAdmission(of: member, by: owner, request: request)
+        var again = false
+        if found == nil {
+            if try await !worker.isAdmissionWaiting(of: member) {
+                again = try LibraryRecords.names(member, in: worker.configuration.location.resolve())
+            }
+            try await session.approveOwnRequest(expected: request)
+        }
+        if found?.recorded != true {
+            await session.syncNow()
+            found = try await worker.waitingAdmission(of: member, by: owner, request: request)
+        }
+        guard let waiting = found else { throw JoinError.waits(until: nil, again: again) }
+        guard waiting.recorded, waiting.dueMs <= nowMs else {
+            let until = waiting.recorded || waiting.dueMs > nowMs ? DeviceLibraryFlow.date(waiting.dueMs) : nil
+            throw JoinError.waits(until: until, again: again)
+        }
+        guard let own = waiting.ownRequest(of: member, like: request) else { throw SessionError.invalidCommand }
+        request = own
+        try await session.enactChange(waiting.id, asSigned: true)
     }
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.

@@ -203,6 +203,8 @@ pub struct WaitingLaw {
     pub recovery: bool,
     /// The keys it lets in: `(ID, label)`.
     pub admits: Vec<(String, String)>,
+    /// The request of the one it lets in, as `member.add` of it would now and with nothing beside it (base64).
+    pub lets_in_only: Option<String>,
     /// The keys whose access it ends.
     pub removes: Vec<String>,
     /// It ends someone's writing, and names what is kept of it. What they wrote since is lost
@@ -1973,7 +1975,9 @@ impl Account {
                 widens.sort_unstable();
                 widens.dedup();
                 let recorded_ms = recorded.get(&id).copied();
+                let lets_in_only = if ends_writing || recovery { None } else { self.waiting_lets_in(&id) };
                 WaitingLaw {
+                    lets_in_only,
                     id,
                     by,
                     issued_ms,

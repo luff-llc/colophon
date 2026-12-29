@@ -426,6 +426,12 @@ data class WaitingChange(
     val homeEndpoints: List<String>,
 ) {
     data class Key(val id: String, val label: String)
+    /** The request (base64) of the one it lets in, when it does nothing beside that. */
+    internal var letsInOnly: String? = null
+        private set
+    /** It lets [member] in by [request] and does nothing beside it. */
+    internal fun letsIn(member: String, request: ByteArray) = letsInOnly != null && admits.singleOrNull()?.id == member &&
+        java.util.Base64.getDecoder().decode(letsInOnly).contentEquals(request)
     internal companion object {
         /** `lawWaitingJson`'s rows. */
         @Suppress("UNCHECKED_CAST")
@@ -434,7 +440,7 @@ data class WaitingChange(
             fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
             WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), m["recorded"] as Boolean, (m["due_ms"] as Number).toLong(),
                 m["recovery"] as Boolean, keys("admits"), texts("removes"), m["ends_writing"] as Boolean, texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("adds_limited"), texts("drops_keys"), m["removes_key_only"] as Boolean,
-                m["homes"] as Boolean, texts("home_endpoints"))
+                m["homes"] as Boolean, texts("home_endpoints")).apply { letsInOnly = m["lets_in_only"] as String? }
         }
     }
 }

@@ -437,6 +437,13 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case keyRemovalWaiting(name: String, until: Date?)
         /// The library's own rules make this change wait (a law with a delay): the computer proposes it for `until`.
         case changeNeedsProposal(until: Date?)
+        /// The passkey let this device in, and the library's own rules make that wait: signing in again after `until`, when
+        /// known, opens it. `again`: it waited before, and that was stopped, or another change to the library came first.
+        case waitsToBeLetIn(until: Date?, again: Bool)
+        /// This device was let in and has none of the library's keys yet: a passkey hands out none. Signing in again opens
+        /// it once another device with a key of its own was online. `exists`: the library has such a key. Where there is
+        /// none, it stays closed.
+        case opensWithAnotherDevice(exists: Bool)
         /// A change of access the library's rules hold: it takes effect at `until`, when known.
         case accessWaiting(name: String, until: Date?)
         /// This device became a key of the library (after Make This Device a Key).
