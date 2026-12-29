@@ -820,6 +820,8 @@ class DeviceLibraryFlow(
     /** Shows where the machine rests. */
     private suspend fun show(step: DeviceMachine.Step) {
         _reason.value = step.notice
+        // Nothing is left to try, and the machine names no time from here.
+        if (step.state is DeviceMachine.State.Open || step.state is DeviceMachine.State.Removed) _wake.value = null
         when (val state = step.state) {
             DeviceMachine.State.Starting, DeviceMachine.State.SigningIn -> _state.value = LibraryFlowState.Starting
             DeviceMachine.State.FirstOpen -> {

@@ -3629,19 +3629,20 @@ import ColophonHosts
         await player.start()
         let made = try #require(player.session)
         await made.lock()
-        var refused = 0
-        for reads in 0..<60 {
+        var refusedInside = 0
+        for reads in 0..<200 {
             items.fail("member", .unreadable, after: reads)
             do {
                 if case .opened(let session) = try await ColophonDevice.open(app, owner: app.keychain.ownerKeys) { await session.lock() }
             } catch {
-                refused += 1
+                // Only the restore's own key use gives this one.
+                if error is SessionKeyFailure { refusedInside += 1 }
                 let fault = DeviceMachine.fault(for: error)
                 #expect(fault == .keysUnavailable, "after \(reads) reads: \(error)")
             }
             if !items.wasMet { break }
         }
-        #expect(refused > 0)
+        #expect(refusedInside > 0)
         #expect(!items.wasMet)
         items.mend()
     }

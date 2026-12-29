@@ -3094,6 +3094,11 @@ import os
         default: behindFound = nil
         }
         switch step.state {
+        // Nothing is left to try, and the machine names no time from here.
+        case .open, .removed: wakesByItself = false
+        default: break
+        }
+        switch step.state {
         case .starting:
             // Never over the journey's screens: the machine knows nothing of them.
             if case .otherLibrary = state { return }
@@ -3133,6 +3138,8 @@ import os
                 await foundRecords(records)
             }
             if case .foundRecords? = launchChecking {
+                // The try only begins: what is wrong with the device is known once it was read.
+                if step.effects.contains(where: { if case .gatherFacts = $0 { true } else { false } }) { return }
                 if let shown {
                     // Only until a try can read the device again: what it takes the place of comes back then.
                     // Said once: the next tries say it again only to someone who came back to the app.
@@ -4839,7 +4846,7 @@ import os
 
     static func cause(of error: any Error) -> LibraryNotice.Cause? {
         switch error {
-        case SessionError.notReady, is NoAccessToEarlier: .libraryDidNotOpen
+        case SessionError.notReady, is NoAccessToEarlier, is SessionKeyFailure, is KeyCustodyError: .libraryDidNotOpen
         case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused: .changedMeanwhile
         case StorageError.downloading: .iCloudStopped
         case is EarlierHomeUnreachable: .earlierHomeUnreachable
