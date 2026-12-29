@@ -46,6 +46,20 @@ enum OwnRequest {
         if FileManager.default.fileExists(atPath: stored.path) { try FileManager.default.removeItem(at: stored) }
     }
 
+    /// Whether two requests ask for the same thing by the same keys: everything they sign is compared, but when they were made.
+    static func saysTheSame(_ one: Data, _ other: Data) -> Bool {
+        func body(_ raw: Data) -> String? {
+            guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
+                  let bytes = Data(base64Encoded: text), let signed = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  signed["created"] is String else { return nil }
+            // Written out again: a parsed `true` equals a parsed 1.
+            return SessionWorker.canonicalJSON(signed.filter { $0.key != "created" })
+        }
+        if one == other { return true }
+        guard let first = body(one), let second = body(other) else { return false }
+        return first == second
+    }
+
     /// The account a request envelope names (its body's `account`), or nil when it does not parse.
     static func account(_ raw: Data) -> String? {
         guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,

@@ -427,7 +427,7 @@ public struct ColophonJoin: Sendable {
         guard history.signerController.ownSlot else {
             throw JoinError.rejected(code: "refused:outOfScope", detail: "the passkey holds no slot of its own")
         }
-        let request = try await request()
+        var request = try await request()
         let member = try await memberID()
         try await Self.store(history.files, request: request, member: member, medium: try configuration.location.resolve())
         let session = try await open(history.signer)
@@ -452,7 +452,7 @@ public struct ColophonJoin: Sendable {
         var refused: (any Error)?
         do {
             if try await session.worker.lawDelay() > 0 {
-                try await letInAfterTheWait(session, member: member, owner: owner, request: request)
+                try await letInAfterTheWait(session, member: member, owner: owner, request: &request)
             } else {
                 try await session.approveOwnRequest(expected: request)
             }
@@ -486,8 +486,8 @@ public struct ColophonJoin: Sendable {
 
     /// Where the library's changes wait, letting this device in waits too: the passkey signs that once, and the first
     /// sign-in after the wait puts it in force. Until then `JoinError.waits`. Anyone with a key of the library may stop it
-    /// meanwhile.
-    @MainActor private func letInAfterTheWait(_ session: ColophonSession, member: String, owner: String, request: Data) async throws {
+    /// meanwhile. An earlier sign-in made the request it is let in by, which `request` is then: the home's history names it.
+    @MainActor private func letInAfterTheWait(_ session: ColophonSession, member: String, owner: String, request: inout Data) async throws {
         // Only one that does nothing else: it takes nothing from anyone, so what this device doesn't hold can't stop it.
         let worker = session.worker
         var found = try await worker.waitingAdmission(of: member, by: owner, request: request)
@@ -507,6 +507,8 @@ public struct ColophonJoin: Sendable {
             let until = waiting.recorded || waiting.dueMs > nowMs ? DeviceLibraryFlow.date(waiting.dueMs) : nil
             throw JoinError.waits(until: until, again: again)
         }
+        guard let own = waiting.ownRequest(of: member, like: request) else { throw SessionError.invalidCommand }
+        request = own
         try await session.enactChange(waiting.id, asSigned: true)
     }
 

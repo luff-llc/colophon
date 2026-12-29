@@ -2859,13 +2859,13 @@ actor SessionWorker {
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {
         try WaitingChange.list(try engine.lawWaitingJson())
     }
-    /// The waiting change `owner` signed that lets `member` in by `request` and does nothing else, as this device holds it:
-    /// also before it is let in, when `notices` says nothing yet.
+    /// The waiting change `owner` signed that lets `member` in by a request that says the same as `request` and does nothing
+    /// else, as this device holds it: also before it is let in, when `notices` says nothing yet.
     func waitingAdmission(of member: String, by owner: String, request: Data) async throws -> WaitingChange? {
         try await gated {
             _ = try await reconcile()
             let all = try await engine?.run { try Self.waitingChanges($0) } ?? []
-            return all.filter { $0.by == owner && $0.letsIn(member, by: request) }.min { $0.dueMs < $1.dueMs }
+            return all.filter { $0.by == owner && $0.ownRequest(of: member, like: request) != nil }.min { $0.dueMs < $1.dueMs }
         }
     }
     /// Whether any change that waits, whoever signed it, lets `member` in.
