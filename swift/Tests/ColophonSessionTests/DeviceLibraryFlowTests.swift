@@ -2100,6 +2100,30 @@ import ColophonHosts
         await flow.session?.lock()
     }
 
+    /// Another device removes this one minutes after its last sync. The next launch opens from the copy and says so when its
+    /// sync ends; a later one says it with a home that never answers too.
+    @Test func aRemovalMinutesAfterASyncStillShows() async throws {
+        let (fixture, phone, ceremonies, home, owner, member) = try await phoneWithUnsentChanges()
+        let account = try #require(owner.libraryID)
+        try await owner.revoke(memberID: member, publish: true)
+
+        let flow = fixture.flow(phone, named: "Phone", ceremonies: ceremonies)
+        #expect(flow.recentlySynced(account))
+        await flow.start()
+        await flow.launchSyncSettled()
+        guard case .removed = flow.state else { Issue.record("expected the removal: \(flow.state)"); return }
+
+        var silent = phone
+        silent.homeTransport = SilentHome(answering: home)
+        let again = fixture.flow(silent, named: "Phone", ceremonies: ceremonies)
+        #expect(again.recentlySynced(account))
+        let started = ContinuousClock.now
+        await again.start()
+        guard case .removed = again.state else { Issue.record("expected the removal: \(again.state)"); return }
+        #expect(ContinuousClock.now - started < .seconds(5))
+        await owner.lock()
+    }
+
     /// The window is minutes: past it, or after a bring-in (which forgets the sync), the launch waits for the home again.
     @Test func aSyncOlderThanTheWindowOrForgottenMakesTheLaunchWait() async throws {
         let fixture = try Fixture()
