@@ -742,6 +742,14 @@ fn found_records_stay_when_a_try_behind_them_cannot_read_the_device() {
         assert!(matches!(s.state, DeviceState::CannotOpen { .. }), "{:?}", s.state);
         assert!(s.effects.is_empty(), "{:?}", s.effects);
     }
+    // So is one whose open was never answered.
+    let mut m = found();
+    m.step(DeviceEvent::Wake, NOW);
+    launch(&mut m, known());
+    launch(&mut m, known());
+    let s = failed(&mut m, &Fault::DeviceFull);
+    assert!(matches!(s.state, DeviceState::CannotOpen { .. }), "{:?}", s.state);
+    assert!(s.effects.is_empty(), "{:?}", s.effects);
     // One that only the person can do something about is said also then.
     let mut m = found();
     m.step(DeviceEvent::Wake, NOW);

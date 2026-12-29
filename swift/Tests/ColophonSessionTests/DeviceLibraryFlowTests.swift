@@ -3651,7 +3651,14 @@ import ColophonHosts
         await away.scheduler.settled(away.launchJob)
         guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
         #expect(away.notice != nil && away.notice != said)
+        // The device can be read again and the home doesn't answer: what was said before is said again.
         items.mend()
+        home.online = false
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice == said)
+        home.online = true
         await away.scheduler.fire(away.launchJob, .time)
         await away.scheduler.settled(away.launchJob)
         let opened = try #require(away.session, "\(away.state) \(String(describing: away.lastFailure))")

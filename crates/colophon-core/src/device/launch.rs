@@ -747,8 +747,9 @@ impl Device {
     }
 
     fn launch(&mut self, facts: DeviceFacts, effects: &mut Vec<Effect>) {
-        // It goes on only with the open that such a try ends in: one that rests anywhere else is over.
-        let behind_found = self.behind_found.take();
+        // It goes on only with the open that such a try ends in: one that rests anywhere else is over, and so is one
+        // that a launch nobody asked the facts for comes after.
+        let behind_found = self.behind_found.take().filter(|_| self.facts.is_none());
         if self.before.is_none() {
             self.before = Some(self.state.clone());
         }
