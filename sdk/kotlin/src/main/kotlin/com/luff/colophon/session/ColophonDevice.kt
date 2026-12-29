@@ -647,7 +647,7 @@ object ColophonDevice {
         // A passkey sign-in that waits left its note: another device may still let this app in sooner.
         // The passkey read the library at the home that note names, so it is asked there and nowhere else.
         val left = app.notes.read()
-        if (left != null && (left.account != address.libraryId || left.home != address.home || left.asked != null || waitingAdmission(app) == null))
+        if (left != null && (left.account != address.libraryId || left.home?.let { LibraryAddress.samePlace(it, address.home) } != true || left.asked != null || waitingAdmission(app) == null))
             throw SessionError.DestinationChanged()
         val home = HomeConfiguration(address.home, "", transport = app.homeTransport)
         if (!home.isAllowed) throw SessionError.InsecureHome()
@@ -666,7 +666,7 @@ object ColophonDevice {
     /**
      * The change that lets this app into the library its records are of by the request stored here, as the next sign-in
      * takes it up, while that waits and as the history kept here says it. Without a stored request, as after Stop Asking,
-     * one that lets in this app alone. Nothing is asked or written.
+     * one that lets in this app alone. Nothing is asked, and no more is written than a device key for that library where there is none.
      */
     internal suspend fun waitingAdmission(app: DeviceApp): WaitingChange? {
         val library = DeviceAuthority.localLibrary(app.medium, app.now()) ?: return null

@@ -970,7 +970,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     suspend fun ownRequest(data: ByteArray): ScannedRequest = gated {
         if (engine == null) reconcile()
         val account = accountId ?: throw SessionError.NotReady()
-        ScannedRequest(accessRequest(accountRequestInfo(data)), AccountPairing.scanRequest(account, data, PairingFailureLimiter.fresh(), nowMs))
+        val request = accessRequest(accountRequestInfo(data))
+        if (memberId == null || request.id != memberId) throw SessionError.InvalidCommand()
+        ScannedRequest(request, AccountPairing.scanRequest(account, data, PairingFailureLimiter.fresh(), nowMs))
     }
     /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
     suspend fun relayedRequest(data: ByteArray): RelayedRequest = gated {

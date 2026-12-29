@@ -1091,8 +1091,11 @@ class ComeBackTest {
             fawn.flow.askAnotherDevice(LibraryAddress(library.libraryId!!, "https://elsewhere.test/v1").toString())
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.CouldNotFinish, fawn.flow.notice.value)
             assertEquals(noted, fawn.device.notes.read())
+            // The same home, written another way, is the one it read.
+            val spelled = noted.copy(home = noted.home!!.let { if (it.endsWith("/")) it.trimEnd('/') else "$it/" })
+            fawn.device.notes.write(spelled)
             fawn.flow.askAnotherDevice(address)
-            assertEquals(noted, fawn.device.notes.read()?.copy(asked = null))
+            assertEquals(spelled, fawn.device.notes.read()?.copy(asked = null))
             val code = assertIs<LibraryFlowState.Waiting>(fawn.flow.state.value, "${fawn.flow.notice.value}").code
             delay(1_100)
             assertTrue(ColophonDevice.askAgain(fawn.device, code))
