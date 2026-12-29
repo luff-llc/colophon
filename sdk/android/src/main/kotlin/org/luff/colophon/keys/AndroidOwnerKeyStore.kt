@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import org.luff.colophon.deleteForSure
+import org.luff.colophon.holds
 import org.luff.colophon.isDebuggable
 import java.security.InvalidAlgorithmParameterException
 import java.security.KeyFactory
@@ -26,7 +27,7 @@ class AndroidOwnerKeyStore(context: Context? = null) : OwnerKeyStore {
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     override fun load(alias: String): StoredOwnerKey? {
         val store = store()
-        if (!store.containsAlias(alias)) return null
+        if (!store.holds(alias)) return null
         val private = store.getKey(alias, null) as? PrivateKey
             ?: keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Missing owner private key")
         val public = store.getCertificate(alias)?.publicKey

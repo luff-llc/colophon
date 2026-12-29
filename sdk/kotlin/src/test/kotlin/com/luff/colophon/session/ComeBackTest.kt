@@ -14,7 +14,18 @@ class ComeBackTest {
 
     private class Keys(private var held: SoftwareKeys = SoftwareKeys()) : ReplaceableKeyProvider {
         val id: String get() = held.id
-        override suspend fun publicKeys() = held.publicKeys()
+        /** The device can't read its key now, as Keystore says it. */
+        var unreadable = false
+        /** The one before, which the device gives now: its list of keys came back short. */
+        var short = false
+        private var earlier: SoftwareKeys? = null
+        /** The next replacing changes nothing: with that list, the new one's name is one in use. */
+        var keepsNext = false
+        override suspend fun publicKeys() = when {
+            unreadable -> throw IllegalStateException("Keystore operation failed")
+            short -> earlier!!.publicKeys()
+            else -> held.publicKeys()
+        }
         override suspend fun sign(body: ByteArray) = held.sign(body)
         override suspend fun sharedSecret(peer: ByteArray) = held.sharedSecret(peer)
         /** The app is stopped here instead, this many times. */
@@ -25,6 +36,8 @@ class ComeBackTest {
         override suspend fun replace() {
             if (noHardware) throw KeyCustodyException.NoSecureHardware()
             if (stops > 0) { stops--; throw IllegalStateException("stopped") }
+            if (keepsNext) { keepsNext = false; return }
+            earlier = held
             held = SoftwareKeys()
         }
     }
@@ -270,6 +283,111 @@ class ComeBackTest {
         asker.device.scheduler.setMode(LibraryMode.FOREGROUND)
         withTimeout(60_000) { while (asker.flow.state.value !is LibraryFlowState.Open) delay(50) }
         assertEquals(library.libraryId, asker.open().libraryId)
+    }
+
+    /** A key that can't be read for a moment is no missing key: what the app asked, and the library it is in, stay. */
+    @Test(timeout = 300_000)
+    fun anAppThatCannotReadItsKeyForgetsNothing() = inWorld {
+        val other = Phone("Fawn", relay, passkey, base)
+        try {
+            other.flow.start()
+            other.flow.askAnotherDevice(address)
+            val asked = assertIs<LibraryFlowState.Waiting>(other.flow.state.value, "${other.flow.notice.value}")
+            val note = assertNotNull(other.device.notes.read())
+            other.keys.unreadable = true
+            other.restart()
+            assertEquals(note, other.device.notes.read())
+            assertIs<LibraryFlowState.Unavailable>(other.flow.state.value)
+            // Each return to the app tries again, and says so while it still can't.
+            repeat(2) {
+                other.flow.foreground()
+                assertIs<LibraryFlowState.Unavailable>(other.flow.state.value)
+                assertNotNull(other.flow.notice.value)
+            }
+            other.keys.unreadable = false
+            other.flow.foreground()
+            assertEquals(asked.code, assertIs<LibraryFlowState.Waiting>(other.flow.state.value, "${other.flow.notice.value}").code)
+        } finally { runCatching { other.flow.session?.shutdown() }; other.dir.deleteRecursively() }
+
+        val note = assertNotNull(asker.device.notes.read())
+        asker.keys.unreadable = true
+        asker.restart()
+        assertEquals(note, asker.device.notes.read())
+        assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
+        asker.keys.unreadable = false
+        asker.flow.start()
+        assertEquals(library.libraryId, asker.open().libraryId)
+    }
+
+    /** An app in no library starts while its key can't be read: it makes none, and writes nothing. */
+    @Test(timeout = 300_000)
+    fun aKeyThatCannotBeReadIsNotReplaced() = inWorld {
+        suspend fun same(phone: Phone, screen: suspend () -> Unit) {
+            fun files() = phone.dir.walk().filter { it.isFile }.associate { it.path to it.readBytes().toList() }
+            val key = phone.keys.id
+            val files = files()
+            val records = phone.medium.snapshot().mapValues { it.value.toList() }
+            phone.keys.unreadable = true
+            phone.restart()
+            screen()
+            phone.flow.foreground()
+            screen()
+            assertNull(phone.device.notes.read())
+            assertEquals(key, phone.keys.id)
+            assertEquals(files, files())
+            assertEquals(records, phone.medium.snapshot().mapValues { it.value.toList() })
+        }
+        val fresh = Phone("Fawn", relay, passkey, base)
+        try { same(fresh) { assertIs<LibraryFlowState.FirstOpen>(fresh.flow.state.value) } } finally { fresh.dir.deleteRecursively() }
+        // With the records it kept when it left.
+        asker.flow.leave()
+        same(asker) { assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value) }
+    }
+
+    /** The device gives an app the key it had before, or no new one: the app goes on with neither, and nothing it noted changes. */
+    @Test(timeout = 300_000)
+    fun anAppNeverGoesBackToAnEarlierKey() = inWorld {
+        val first = asker.keys.id
+        library.revoke(first)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.keys.keepsNext = true
+        asker.flow.askToBeLetInAgain()
+        assertEquals(first, asker.keys.id)
+        assertNull(asker.device.notes.read()?.asked, "asked with the removed key")
+        assertTrue(File(asker.dir, "session/library-key-removed.json").exists())
+        asker.restart()
+        val second = asker.keys.id
+        assertNotEquals(first, second)
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        settled(asker.open())
+
+        val noted = File(asker.dir, "session/library-earlier-keys.json").readText()
+        val note = assertNotNull(asker.device.notes.read())
+        asker.keys.short = true
+        asker.restart()
+        assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
+        assertEquals(note, asker.device.notes.read())
+        assertEquals(noted, File(asker.dir, "session/library-earlier-keys.json").readText())
+        asker.keys.short = false
+        asker.flow.foreground()
+        assertEquals(library.libraryId, asker.open().libraryId)
+        assertEquals(second, asker.open().memberId)
+        assertEquals(listOf(first), asker.flow.earlierMembers)
+    }
+
+    /** A library note that is there and can't be read is not taken for none. */
+    @Test
+    fun aNoteThatCannotBeReadIsNotMissing() {
+        val dir = Files.createTempDirectory("colophon-note-").toFile()
+        try {
+            assertNull(FileDeviceNote(File(dir, "note.json")).read())
+            val inTheWay = File(dir, "file").also { it.writeText("x") }
+            assertFailsWith<java.io.IOException> { FileDeviceNote(dir).read() }
+            assertFailsWith<java.io.IOException> { FileDeviceNote(File(inTheWay, "note.json")).read() }
+        } finally { dir.deleteRecursively() }
     }
 
     /** The app has read its own removal, and asks from that screen. */

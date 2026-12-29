@@ -28,6 +28,8 @@ internal class DeviceMachine {
 
     /** Forgets the machine: the next step starts from Starting. */
     fun reset() { machine = null }
+    /** No step was taken yet: it stands at Starting, where only a launch or its failure moves it. */
+    val isNew: Boolean get() = machine == null
 
     class Step(val state: State, val notice: LibraryReason?, val effects: List<Effect>)
 

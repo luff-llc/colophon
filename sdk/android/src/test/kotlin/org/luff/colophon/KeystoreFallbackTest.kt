@@ -10,9 +10,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.InputStream
+import java.io.OutputStream
 import java.security.InvalidAlgorithmParameterException
+import java.security.Key
 import java.security.KeyPair
+import java.security.KeyStore
+import java.security.KeyStoreSpi
 import java.security.ProviderException
+import java.security.UnrecoverableKeyException
+import java.security.cert.Certificate
+import java.util.Collections
+import java.util.Date
 
 class KeystoreFallbackTest {
     @Test
@@ -193,6 +202,64 @@ class KeystoreFallbackTest {
         KeystoreKeys.check(pairs, "app.check", softwareAllowed = false)
         assertEquals(setOf("app.signing", "app.agreement"), pairs.held.keys)
         assertArrayEquals(used, KeystoreKeys.over(pairs, "app", softwareAllowed = false).publicKeys().signing)
+    }
+
+    /** Keystore as Android has it: while it can't answer, `containsAlias` says no and `getKey` throws. */
+    private class Store : KeyStoreSpi() {
+        val held = mutableMapOf<String, Key>()
+        var busy = false
+        override fun engineContainsAlias(alias: String) = !busy && alias in held
+        override fun engineGetKey(alias: String, password: CharArray?): Key? =
+            if (busy) throw UnrecoverableKeyException("busy") else held[alias]
+        override fun engineDeleteEntry(alias: String) { held.remove(alias) }
+        override fun engineLoad(stream: InputStream?, password: CharArray?) {}
+        override fun engineGetCertificateChain(alias: String): Array<Certificate>? = null
+        override fun engineGetCertificate(alias: String): Certificate? = null
+        override fun engineGetCreationDate(alias: String): Date? = null
+        override fun engineSetKeyEntry(alias: String, key: Key, password: CharArray?, chain: Array<Certificate>?) = throw UnsupportedOperationException()
+        override fun engineSetKeyEntry(alias: String, key: ByteArray, chain: Array<Certificate>?) = throw UnsupportedOperationException()
+        override fun engineSetCertificateEntry(alias: String, cert: Certificate) = throw UnsupportedOperationException()
+        override fun engineAliases() = Collections.enumeration(if (busy) setOf() else held.keys)
+        override fun engineSize() = held.size
+        override fun engineIsKeyEntry(alias: String) = alias in held
+        override fun engineIsCertificateEntry(alias: String) = false
+        override fun engineGetCertificateAlias(cert: Certificate): String? = null
+        override fun engineStore(stream: OutputStream?, password: CharArray?) = throw UnsupportedOperationException()
+    }
+
+    /** A Keystore that can't answer is never taken for one without the key, nor a key for deleted. */
+    @Test
+    fun aBusyKeystoreIsNotAnEmptyOne() {
+        val spi = Store()
+        val store = object : KeyStore(spi, null, "test") {}.apply { load(null) }
+        assertFalse(store.holds("app.signing"))
+        spi.held["app.signing"] = P256.generate().private
+        assertEquals(true, store.holds("app.signing"))
+        spi.busy = true
+        for (step in listOf({ store.holds("app.signing") }, { store.deleteForSure("app.signing") })) {
+            try { step(); fail("said that it isn't there") } catch (_: UnrecoverableKeyException) {}
+        }
+        assertEquals(setOf("app.signing"), spi.held.keys)
+        spi.busy = false
+        store.deleteForSure("app.signing")
+        assertEquals(0, spi.held.size)
+    }
+
+    /** Whether the pair is there can't be told: none is made over it. */
+    @Test
+    fun noPairIsMadeWhereOneMayBe() = runBlocking {
+        val held = Pairs(KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT)
+        val used = KeystoreKeys.over(held, "app", softwareAllowed = false).publicKeys().signing
+        val before = held.held.toMap()
+        var busy = true
+        val pairs = object : KeystorePairs by held {
+            override fun contains(alias: String) = if (busy) throw UnrecoverableKeyException("busy") else held.contains(alias)
+        }
+        val keys = KeystoreKeys.over(pairs, "app", softwareAllowed = false)
+        try { keys.publicKeys(); fail("made") } catch (_: IllegalStateException) {}
+        assertEquals(before, held.held)
+        busy = false
+        assertArrayEquals(used, keys.publicKeys().signing)
     }
 
     /** Keys from before the mark have none. */

@@ -79,7 +79,9 @@ interface DeviceNoteStore {
 
 /** The note in one app-private file, replaced atomically. */
 class FileDeviceNote(private val file: File) : DeviceNoteStore {
-    @Synchronized override fun read(): DeviceNote? = if (file.isFile) DeviceNote.decode(file.readBytes()) else null
+    /** Null only where there is none: one that can't be read throws. */
+    @Synchronized override fun read(): DeviceNote? =
+        try { DeviceNote.decode(java.nio.file.Files.readAllBytes(file.toPath())) } catch (_: java.nio.file.NoSuchFileException) { null }
     @Synchronized override fun write(note: DeviceNote) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, ".${file.name}.tmp")
@@ -231,7 +233,10 @@ object ColophonDevice {
         val answers = answers(app)
         val choices = answers.libraries()
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
-        val member = attempt { app.memberKeyId() }
+        // A missing key is made at this call, so one that can't be read is there: with a note, the launch says so. Taken for
+        // none, it would have the note of this app's library, and what it asked, removed.
+        val member = if (saved == null) attempt { app.memberKeyId() } else try { app.memberKeyId() } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { throw e as? SessionKeyFailure ?: SessionKeyFailure(e.message ?: "The key can't be read", e) }
         return LaunchFacts(DeviceMachine.Facts(
             recordsPresent = hasAuthority(app.medium),
             recordsLibrary = local,
@@ -552,6 +557,8 @@ object ColophonDevice {
         val key = app.own.memberKeyId(); val note = keyNote(app)
         val members = note.members ?: return
         if (note.current == key) return
+        // Keys only go forward: a store that lists its keys badly for a moment gives an earlier one, which this app never uses again.
+        if (key in members) throw SessionKeyFailure("The key read is an earlier one of this app")
         val unknown = note.unknown || note.current == null && hasAuthority(app.medium) && !DeviceAuthority.names(key, app.medium)
         noteKeys(app, (members - listOfNotNull(note.current).toSet() + listOfNotNull(note.current)) - key, unknown, key)
     }
@@ -582,6 +589,8 @@ object ColophonDevice {
                 if (app.notes.read()?.account == owed.account) leaveLibrary(app, endsPushes = false)
                 for (kept in listOf(PASSKEY_FILE, UNSURE_PASSKEY_FILE, WAITING_KEY_FILE, ENDING_ACCESS_FILE)) File(app.privateDirectory, kept).gone()
                 app.replaceMemberKey()
+                // The one that was removed is still what is read: the new key is owed until it is there.
+                if (app.memberKeyId() == owed.member) throw SessionKeyFailure("The removed key wasn't replaced")
             } else if (owed.member !in earlierMembers(app).orEmpty()) {
                 // It was lost before it could be replaced: this app's all the same.
                 noteKeys(app, earlierMembers(app).orEmpty() + owed.member, unknown = !knowsEarlierMembers(app), current = keyNote(app).current)

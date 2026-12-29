@@ -182,14 +182,21 @@ internal fun isSecureHardware(level: Int): Boolean = level == KeyProperties.SECU
 
 private fun weaker(a: Int, b: Int): Int = if (isSecureHardware(a) == isSecureHardware(b)) minOf(a, b) else if (isSecureHardware(a)) b else a
 
+/**
+ * Whether Keystore holds the key [alias]; throws when it can't say. `containsAlias` alone answers false then too, and a
+ * key taken for missing would be made anew over the one that is there. `getKey` is null only for a key that isn't there.
+ */
+internal fun KeyStore.holds(alias: String): Boolean = containsAlias(alias) || getKey(alias, null) != null
+
 /** Throws unless [alias] is gone afterwards. */
 internal fun KeyStore.deleteForSure(alias: String) {
-    if (containsAlias(alias)) deleteEntry(alias)
-    check(!containsAlias(alias)) { "Keystore still holds $alias" }
+    if (holds(alias)) deleteEntry(alias)
+    check(!holds(alias)) { "Keystore still holds $alias" }
 }
 
 /** The key pairs Keystore holds for this app, by alias. */
 internal interface KeystorePairs {
+    /** Throws when Keystore can't say. */
     fun contains(alias: String): Boolean
     fun generate(alias: String, purpose: Int, strongBox: Boolean, presence: KeystorePresence?)
     fun load(alias: String): KeyPair
@@ -208,7 +215,7 @@ private object AndroidPairs : KeystorePairs {
         return KeyFactory.getInstance(key.algorithm, STORE).getKeySpec(key, KeyInfo::class.java)
     }
 
-    override fun contains(alias: String) = store().containsAlias(alias)
+    override fun contains(alias: String) = store().holds(alias)
 
     override fun generate(alias: String, purpose: Int, strongBox: Boolean, presence: KeystorePresence?) {
         val builder = KeyGenParameterSpec.Builder(alias, purpose)
