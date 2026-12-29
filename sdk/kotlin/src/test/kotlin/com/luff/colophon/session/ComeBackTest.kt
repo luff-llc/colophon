@@ -1074,6 +1074,56 @@ class ComeBackTest {
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
     }
 
+    /** While it waits it also asks another device, and its request is made anew: the change that waits is still its own. */
+    @Test(timeout = 300_000)
+    fun aRequestMadeAnewWhileItWaitsStartsNoSecondWait() = inWorld {
+        library.performAct("delay.set", """{"seconds":20,"veto":{"key":"${library.libraryKeys.first().id}"}}""")
+        settled(library)
+        val fawn = Phone("Fawn", relay, passkey, base)
+        try {
+            fawn.flow.start()
+            fawn.flow.signInWithPasskey(address)
+            val until = assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs)
+            val path = OwnRequest.path(fawn.keys.id)
+            val first = fawn.medium.read(path)
+            fawn.flow.askAnotherDevice(address)
+            val code = assertIs<LibraryFlowState.Waiting>(fawn.flow.state.value, "${fawn.flow.notice.value}").code
+            delay(1_100)
+            assertTrue(ColophonDevice.askAgain(fawn.device, code))
+            assertFalse(first.contentEquals(fawn.medium.read(path)))
+            fawn.restart()
+            // The passkey is the other way in once the person stops asking.
+            fawn.flow.stopAsking()
+            assertIs<LibraryFlowState.FoundRecords>(fawn.flow.state.value)
+            val signed = passkey.changeCount
+            fawn.flow.signInWithPasskey(address)
+            assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
+            assertEquals(signed, passkey.changeCount)
+            settled(library)
+            assertEquals(1, library.notices.waiting.size)
+
+            delay(until + 1_500 - System.currentTimeMillis())
+            fawn.flow.signInWithPasskey(address)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(), fawn.flow.notice.value)
+            assertTrue(first.contentEquals(fawn.medium.read(path)), "the request the library knows is the one that stays")
+            settled(library); settled(library)
+            assertTrue(library.notices.waiting.isEmpty())
+            fawn.restart()
+            assertEquals(library.libraryId, fawn.open().libraryId)
+        } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
+    }
+
+    /** A request is another one's when only the time differs, and nothing else. */
+    @Test
+    fun aRequestSaysTheSameOnlyWithTheSameTermsAndKeys() {
+        fun envelope(body: String) = """{"body":"${java.util.Base64.getEncoder().encodeToString(body.toByteArray())}","signature":"x"}""".toByteArray()
+        val one = envelope("""{"created":"a","terms":{"records":["notes"]},"n":1}""")
+        assertTrue(OwnRequest.saysTheSame(one, envelope("""{"terms":{"records":["notes"]},"n":1,"created":"b"}""")))
+        for (body in listOf("""{"created":"b","terms":{"records":["notes","links"]},"n":1}""", """{"created":"b","terms":{"records":["notes"]},"n":true}""",
+            """{"created":"b","terms":{"records":["notes"]},"n":1,"new":0}""", """{"created":"b","terms":{"records":["notes"]}}""", """{"terms":{"records":["notes"]},"n":1}"""))
+            assertFalse(OwnRequest.saysTheSame(one, envelope(body)) || OwnRequest.saysTheSame(envelope(body), one), body)
+    }
+
     /** Only the passkey opens the library: nobody can hand its keys on, and the app doesn't promise that another device will. */
     @Test(timeout = 300_000)
     fun whereOnlyThePasskeyIsLeftItSaysThatNobodyCanOpenIt() = inWorld {
