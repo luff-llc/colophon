@@ -617,7 +617,7 @@ object ColophonDevice {
         if (app.notes.read()?.account != note.account || (session.libraryId != null && session.libraryId != note.account)) {
             session.shutdown(); throw SessionError.DestinationChanged()
         }
-        if (session.phase is SessionPhase.Failed) { session.shutdown(); throw SessionError.NotReady() }
+        if (session.phase is SessionPhase.Failed) { session.shutdown(); throw session.deviceFault ?: SessionError.NotReady() }
         return session
     }
 

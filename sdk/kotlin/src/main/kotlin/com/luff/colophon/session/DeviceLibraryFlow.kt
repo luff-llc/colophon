@@ -794,6 +794,8 @@ class DeviceLibraryFlow(
             val seq = session.state.value.members.firstOrNull { it.id == session.memberId }?.revokedAt?.toLong()
             DeviceMachine.Removal(seq?.let { _entryDates.value[it] })
         } else null
+        // It opens nothing because the device couldn't be read: that is why, and not anything about the library.
+        if (removed == null && !session.hasUsableContent && phase == "other") session.deviceFault?.let { throw it }
         val others = launchChoices.firstOrNull { it.note.account == library }?.apps ?: listOf()
         return DeviceMachine.Opened(library, session.memberId, session.hasUsableContent, phase, removed,
             combinedInto = session.combinedInto != null, testEndsMs = session.testLibraryEndMs(), sync = sync,
@@ -870,7 +872,7 @@ class DeviceLibraryFlow(
     private suspend fun arrivedByPasskey(session: ColophonSession) {
         candidate = session
         drive(DeviceMachine.Events.passkeyDone("opened"))
-        drive(DeviceMachine.Events.opened(openedFacts(session, syncBrieflyMs = null)))
+        drive(attempt { DeviceMachine.Events.opened(openedFacts(session, syncBrieflyMs = null)) })
     }
 
     private suspend fun makeLibrary(evenIfAppsSilent: Boolean): ColophonSession {

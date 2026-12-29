@@ -104,11 +104,19 @@ class ComeBackTest {
         var flow = made(); private set
         /** The app starts again. */
         suspend fun restart() { runCatching { flow.session?.shutdown() }; flow = made(); flow.start() }
+        /** The device can't open what seals the app's own copy. */
+        var sealed = false
+        private fun secrets(): DeviceSecretStore {
+            val held = MemoryDeviceSecrets()
+            return object : DeviceSecretStore by held {
+                override fun key(account: String) = if (sealed) throw StorageException.Unavailable("busy") else held.key(account)
+            }
+        }
         /** The app as a widget or a push finds it: without its screens. */
         lateinit var device: DeviceApp; private set
         private fun made() = DeviceLibraryFlow(
             DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = medium,
-                privateDirectory = File(dir, "session"), memberKeys = keys, deviceSecrets = MemoryDeviceSecrets(),
+                privateDirectory = File(dir, "session"), memberKeys = keys, deviceSecrets = secrets(),
                 notes = note, homeTransport = line).also { device = it },
             LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Test home",
                 homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }),
@@ -279,6 +287,15 @@ class ComeBackTest {
         assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
         assertNotNull(asker.flow.reason.value)
         asker.unreadable = false
+        // Read this far, the library's own copy can't be opened on the device: the same.
+        asker.sealed = true
+        asker.flow.wake()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        assertNull(asker.flow.reason.value)
+        asker.flow.foreground()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+        assertEquals("storageUnavailable", asker.flow.reason.value?.code)
+        asker.sealed = false
         asker.device.scheduler.setMode(LibraryMode.BACKGROUND_IDLE)
         asker.device.scheduler.setMode(LibraryMode.FOREGROUND)
         withTimeout(60_000) { while (asker.flow.state.value !is LibraryFlowState.Open) delay(50) }

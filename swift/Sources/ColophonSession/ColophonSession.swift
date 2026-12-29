@@ -1802,6 +1802,14 @@ import Observation
     }
     /// What last failed the session, for a caller that opened it only to read: the phase alone hides the cause.
     private(set) var lastFailure: (any Error)?
+    /// That, where it is this device's (its keys or its storage) and still what the phase is of.
+    var deviceFault: (any Error)? {
+        switch phase {
+        case .failed(.keysUnavailable): lastFailure
+        case .retry: lastFailure is StorageError ? lastFailure : nil
+        default: nil
+        }
+    }
     private func fail(_ error: any Error) {
         if suspended || error is CancellationError { return }
         // The app was being suspended and refused the lock: nothing failed. The content stays and the work is done again.

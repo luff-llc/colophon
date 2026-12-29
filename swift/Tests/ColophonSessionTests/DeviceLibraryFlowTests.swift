@@ -3660,6 +3660,17 @@ import ColophonHosts
         guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
         #expect(away.notice == said)
         home.online = true
+        // Read this far, the library's own copy can't be opened on the device: the same.
+        items.fail(try #require(session.libraryID), .unreadable)
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice == said)
+        await away.scheduler.fire(away.launchJob, .foreground)
+        await away.scheduler.settled(away.launchJob)
+        guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice != nil && away.notice != said)
+        items.mend()
         await away.scheduler.fire(away.launchJob, .time)
         await away.scheduler.settled(away.launchJob)
         let opened = try #require(away.session, "\(away.state) \(String(describing: away.lastFailure))")

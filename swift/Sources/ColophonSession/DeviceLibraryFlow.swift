@@ -3483,6 +3483,12 @@ import os
             }
             // An app whose own access ended still opens: the open library is where it says so and can give it back.
             let opens = usable || candidate.ownAccess != nil
+            // It opens nothing because the device couldn't be read: that is why, and not anything about the library.
+            if !opens, removed == nil, let fault = candidate.deviceFault {
+                pendingCandidate = nil
+                await candidate.lock()
+                throw fault
+            }
             let firstOpenHere = !(launchRecords?.hasRecords ?? false) && !note.apps.contains(settings.appName)
             // A test library's end is read from the loaded library: with the load deferred, after it (`open`).
             let ends = deferred ? nil : await candidate.testLibraryEnd()

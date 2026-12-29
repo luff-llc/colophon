@@ -1085,7 +1085,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             else -> set { copy(lastError = e.message) }
         }
     }
+    /** What last failed the session, where that is this device's: its keys or its storage. The phase alone hides which. */
+    internal var deviceFault: Exception? = null
+        private set
     private fun fail(e: Exception) {
+        deviceFault = e.takeIf { it is SessionKeyFailure || it is KeyCustodyException || it is StorageException }
         // A stopped account refuses every write (`newerFormat`) and every call (`unavailable`): that is the stopped phase the
         // person already sees, not a new fault, so the phase and the readable content stay.
         if (phase.isStopped && (e is AccountException.NewerFormat || e is AccountException.Unavailable)) return
