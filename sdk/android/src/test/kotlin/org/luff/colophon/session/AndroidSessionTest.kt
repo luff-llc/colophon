@@ -169,6 +169,12 @@ class AndroidSessionTest {
             val after = outbox { aes }
             assertEquals(1, after.waitingCount())
             assertEquals(false, after.status.value.lost)
+            // A file that can't be read isn't one that isn't there.
+            val file = File(dir, "keys/$account.key"); val aside = File(dir, "aside")
+            assertTrue(file.renameTo(aside) && file.mkdir())
+            assertTrue(runCatching { KeystoreDeviceSecrets(File(dir, "keys")) { aes }.key(account) }.exceptionOrNull() is java.io.IOException)
+            assertTrue(file.delete() && aside.renameTo(file))
+            assertArrayEquals(one, KeystoreDeviceSecrets(File(dir, "keys")) { aes }.key(account).lend { it.copyOf() })
         } finally { dir.deleteRecursively() }
     }
 

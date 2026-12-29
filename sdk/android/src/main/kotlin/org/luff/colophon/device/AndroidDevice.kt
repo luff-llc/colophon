@@ -16,6 +16,7 @@ import com.luff.colophon.session.DeviceLibraryFlow
 import com.luff.colophon.session.LibraryFlowSettings
 import com.luff.colophon.session.ReplaceableKeyProvider
 import org.luff.colophon.KeystoreKeys
+import org.luff.colophon.holds
 import org.luff.colophon.keys.CredentialClient
 import com.luff.colophon.session.DeviceAuthority
 import com.luff.colophon.session.DeviceNote
@@ -66,16 +67,26 @@ object AndroidDevice {
     fun memberKeys(context: Context): MemberKeys = MemberKeys(context.applicationContext)
 
     /**
-     * The member key with the highest number in Keystore; the first has none. Keystore alone says which that is.
+     * The member key with the highest number in Keystore; the first has none. Keystore alone says which that is. Its list can
+     * come back short or empty while it is busy, with no error, so a pick is asked for by name before it counts, and this
+     * object never goes back to a lower one: every call throws instead.
      * [securityLevel] and [inSecureHardware] tell what keeps it, as in [KeystoreKeys]: not on the main thread.
      */
-    class MemberKeys internal constructor(private val context: Context) : ReplaceableKeyProvider {
+    class MemberKeys internal constructor(
+        private val aliases: () -> Set<String>,
+        /** Throws when Keystore can't say. */
+        private val holds: (alias: String) -> Boolean,
+        private val open: (prefix: String) -> KeystoreKeys,
+        private val checkNew: () -> Unit,
+    ) : ReplaceableKeyProvider {
+        internal constructor(context: Context) : this(
+            aliases = { store().aliases().toList().toSet() }, holds = { store().holds(it) },
+            open = { AndroidSession.memberKeys(context, it) }, checkNew = { KeystoreKeys.check(context, "$KEY_ALIAS.check") })
+
         private var opened: Pair<Int, KeystoreKeys>? = null
         val securityLevel: Int get() = current().securityLevel
         val inSecureHardware: Boolean get() = current().inSecureHardware
 
-        private fun aliases(): Set<String> =
-            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.aliases().toList().toSet()
         private fun prefix(number: Int) = if (number == 0) KEY_ALIAS else "$KEY_ALIAS.$number"
         private fun numbers(aliases: Set<String>): List<Int> =
             aliases.mapNotNull { NUMBERED.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
@@ -84,20 +95,39 @@ object AndroidDevice {
             val aliases = aliases()
             // A pair whose making was cut short is none, and so is one still marked as being made.
             val number = numbers(aliases).filter { n -> listOf("signing", "agreement").all { "${prefix(n)}.$it" in aliases } && "${prefix(n)}.making" !in aliases }.maxOrNull() ?: 0
-            opened?.takeIf { it.first == number }?.let { return it.second }
-            return AndroidSession.memberKeys(context, prefix(number)).also { opened = number to it }
+            opened?.let { (last, keys) ->
+                if (number == last) return keys
+                check(number > last) { "Keystore's list of keys is short" }
+            }
+            confirmNoneAfter(number, numbers(aliases).maxOrNull() ?: 0)
+            return open(prefix(number)).also { opened = number to it }
+        }
+        /** Throws where a pair after [number] can be used. Numbers leave no gap, so the first that Keystore holds nothing of ends them. */
+        private fun confirmNoneAfter(number: Int, listed: Int) {
+            var next = number + 1
+            while (true) {
+                val signing = holds("${prefix(next)}.signing"); val agreement = holds("${prefix(next)}.agreement"); val making = holds("${prefix(next)}.making")
+                check(!(signing && agreement && !making)) { "Keystore's list of keys is short" }
+                if (next > listed && !signing && !agreement && !making) return
+                next++
+            }
         }
         override suspend fun publicKeys() = withContext(Dispatchers.IO) { current() }.publicKeys()
         override suspend fun sign(body: ByteArray) = withContext(Dispatchers.IO) { current() }.sign(body)
         override suspend fun sharedSecret(peer: ByteArray) = withContext(Dispatchers.IO) { current() }.sharedSecret(peer)
         override suspend fun replace() {
             // The first use makes the pair, and from then on it is the highest.
-            withContext(Dispatchers.IO) { AndroidSession.memberKeys(context, prefix((numbers(aliases()).maxOrNull() ?: 0) + 1)) }.publicKeys()
+            withContext(Dispatchers.IO) {
+                var next = (numbers(aliases()).maxOrNull() ?: 0) + 1
+                while (holds("${prefix(next)}.signing") || holds("${prefix(next)}.agreement")) next++
+                open(prefix(next))
+            }.publicKeys()
         }
         // Its name has no number, so it is never taken for a member key.
-        override suspend fun checkReplace() = withContext(Dispatchers.IO) { KeystoreKeys.check(context, "$KEY_ALIAS.check") }
+        override suspend fun checkReplace() = withContext(Dispatchers.IO) { checkNew() }
 
         private companion object {
+            fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val NUMBERED = Regex(Regex.escape(KEY_ALIAS) + "\\.([0-9]+)\\.(?:signing|agreement)")
         }
     }
