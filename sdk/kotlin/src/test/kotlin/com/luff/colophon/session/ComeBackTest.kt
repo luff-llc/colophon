@@ -104,12 +104,12 @@ class ComeBackTest {
         var flow = made(); private set
         /** The app starts again. */
         suspend fun restart() { runCatching { flow.session?.shutdown() }; flow = made(); flow.start() }
-        /** The device can't open what seals the app's own copy. */
-        var sealed = false
+        /** The device can't open what seals the app's own copy, and why. */
+        var sealed: StorageException? = null
         private fun secrets(): DeviceSecretStore {
             val held = MemoryDeviceSecrets()
             return object : DeviceSecretStore by held {
-                override fun key(account: String) = if (sealed) throw StorageException.Unavailable("busy") else held.key(account)
+                override fun key(account: String) = sealed?.let { throw it } ?: held.key(account)
             }
         }
         /** The app as a widget or a push finds it: without its screens. */
@@ -273,6 +273,13 @@ class ComeBackTest {
 
         asker.online = false
         asker.restart()
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+        // A record that isn't what it was is no fault of the device: that is said, also when nobody asked for the try.
+        asker.sealed = StorageException.Conflict("test")
+        asker.flow.wake()
+        assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
+        asker.sealed = null
+        asker.restart()
         val found = assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
         asker.online = true
         // A try that can't read the app's files leaves the screen as it was, and names the next one.
@@ -288,14 +295,14 @@ class ComeBackTest {
         assertNotNull(asker.flow.reason.value)
         asker.unreadable = false
         // Read this far, the library's own copy can't be opened on the device: the same.
-        asker.sealed = true
+        asker.sealed = StorageException.Unavailable("busy")
         asker.flow.wake()
         assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
         assertNull(asker.flow.reason.value)
         asker.flow.foreground()
         assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
         assertEquals("storageUnavailable", asker.flow.reason.value?.code)
-        asker.sealed = false
+        asker.sealed = null
         asker.device.scheduler.setMode(LibraryMode.BACKGROUND_IDLE)
         asker.device.scheduler.setMode(LibraryMode.FOREGROUND)
         withTimeout(60_000) { while (asker.flow.state.value !is LibraryFlowState.Open) delay(50) }

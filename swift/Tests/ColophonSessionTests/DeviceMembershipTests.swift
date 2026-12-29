@@ -58,12 +58,26 @@ final class FaultyKeychainItems: KeychainItemStore, @unchecked Sendable {
     private let inner = MemoryKeychainItems()
     private let lock = NSLock()
     private var fault: (account: String, kind: Fault)?
+    private var readsLeft = 0
+    private var reached = false
+    /// Something met the fault since it was set.
+    var wasMet: Bool { lock.withLock { reached } }
 
-    func fail(_ account: String, _ kind: Fault) { lock.withLock { fault = (account, kind) } }
+    /// `after`: so many reads of it still work.
+    func fail(_ account: String, _ kind: Fault, after reads: Int = 0) {
+        lock.withLock { fault = (account, kind); readsLeft = reads; reached = false }
+    }
     func mend() { lock.withLock { fault = nil } }
     private func fault(of item: KeychainItem) -> Fault? { lock.withLock { fault?.account == item.account ? fault?.kind : nil } }
 
     func read(_ item: KeychainItem) throws -> SecretBytes? {
+        let worksStill = lock.withLock {
+            guard fault?.account == item.account else { return false }
+            if readsLeft > 0 { readsLeft -= 1; return true }
+            reached = true
+            return false
+        }
+        if worksStill { return try inner.read(item) }
         switch fault(of: item) {
         case .unreadable: throw StorageError.unavailable("Keychain: \(errSecInteractionNotAllowed)")
         case .gone: return nil

@@ -3615,6 +3615,34 @@ import ColophonHosts
         #expect(!hung.isWorking)
     }
 
+    /// The key stops being readable somewhere in an open, as on a phone that is locked meanwhile: that is what the open says,
+    /// never that something unexpected happened.
+    @Test func anOpenThatCannotReadItsKeySaysSoWhereverItStops() async throws {
+        let fixture = try Fixture()
+        let items = FaultyKeychainItems()
+        var app = fixture.app("Player")
+        app.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: items)
+        let player = fixture.flow(app, named: "Player")
+        await player.start()
+        let made = try #require(player.session)
+        await made.lock()
+        var refused = 0
+        for reads in 0..<60 {
+            items.fail("member", .unreadable, after: reads)
+            do {
+                if case .opened(let session) = try await ColophonDevice.open(app, owner: app.keychain.ownerKeys) { await session.lock() }
+            } catch {
+                refused += 1
+                let fault = DeviceMachine.fault(for: error)
+                #expect(fault == .keysUnavailable, "after \(reads) reads: \(error)")
+            }
+            if !items.wasMet { break }
+        }
+        #expect(refused > 0)
+        #expect(!items.wasMet)
+        items.mend()
+    }
+
     /// The keys can't be read, as on a locked phone, when the launch tries again by itself: Found stays on the screen as it
     /// was, and the library opens at a later try.
     @Test func foundRecordsStayWhenATryBehindThemCannotReadTheKeys() async throws {

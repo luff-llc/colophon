@@ -3177,7 +3177,7 @@ import os
                 notice = LibraryNotice(kind: .homeBusy(retryAt: at))
             default:
                 var problem = Self.problem(for: reason)
-                if let unreadChoice, [.other, .updateRequired, .keysUnavailable].contains(problem) { problem = .choiceUnread(unreadChoice) }
+                if let unreadChoice, [.other, .updateRequired, .keysUnavailable, .deviceFull].contains(problem) { problem = .choiceUnread(unreadChoice) }
                 state = .cannotOpen(problem)
                 // A problem with no screen of its own (an unexpected fault) also says that nothing was changed and
                 // it can be tried again; the others' screens say it themselves.
@@ -3484,7 +3484,7 @@ import os
             // An app whose own access ended still opens: the open library is where it says so and can give it back.
             let opens = usable || candidate.ownAccess != nil
             // It opens nothing because the device couldn't be read: that is why, and not anything about the library.
-            if !opens, removed == nil, let fault = candidate.deviceFault {
+            if !opens, removed == nil, candidate.combinedInto == nil, let fault = candidate.deviceFault {
                 pendingCandidate = nil
                 await candidate.lock()
                 throw fault

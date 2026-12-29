@@ -726,7 +726,14 @@ class DeviceLibraryFlow(
                 is OwnOpening.Opened -> {
                     candidate?.takeIf { it !== opening.session }?.shutdown()
                     candidate = opening.session
-                    DeviceMachine.Events.opened(openedFacts(opening.session, effect.syncBrieflyMs))
+                    try { DeviceMachine.Events.opened(openedFacts(opening.session, effect.syncBrieflyMs)) } catch (e: Exception) {
+                        // Behind found records nobody sees it, and the next try opens another.
+                        if (state.value is LibraryFlowState.FoundRecords || state.value is LibraryFlowState.Waiting) {
+                            candidate = null
+                            withContext(NonCancellable) { opening.session.shutdown() }
+                        }
+                        throw e
+                    }
                 }
                 is OwnOpening.NotLetIn -> {
                     app.notes.read()?.asked?.let { wasLetIn(it.code, opening.letIn) }
@@ -795,7 +802,7 @@ class DeviceLibraryFlow(
             DeviceMachine.Removal(seq?.let { _entryDates.value[it] })
         } else null
         // It opens nothing because the device couldn't be read: that is why, and not anything about the library.
-        if (removed == null && !session.hasUsableContent && phase == "other") session.deviceFault?.let { throw it }
+        if (removed == null && session.combinedInto == null && !session.hasUsableContent && phase == "other") session.deviceFault?.let { throw it }
         val others = launchChoices.firstOrNull { it.note.account == library }?.apps ?: listOf()
         return DeviceMachine.Opened(library, session.memberId, session.hasUsableContent, phase, removed,
             combinedInto = session.combinedInto != null, testEndsMs = session.testLibraryEndMs(), sync = sync,
