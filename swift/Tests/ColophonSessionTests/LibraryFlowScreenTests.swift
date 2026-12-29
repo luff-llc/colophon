@@ -292,7 +292,7 @@ import Testing
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")
         #expect(mac.nudgeTitle == "Your library lives on this Mac only")
         #expect(mac.rowStatus(.deviceOnly, home: nil) == "On this Mac only")
-        #expect(mac.removeDeviceConfirmation(LibraryDevice(id: "a", name: "Sam’s iPhone", isThisDevice: false, added: nil, lastSeen: nil)).message
+        #expect(mac.removeDeviceConfirmation(LibraryDevice(id: "a", name: "Sam’s iPhone", isThisDevice: false, added: nil, lastSeen: nil), unsent: nil).message
                 == "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
     }
 
@@ -333,9 +333,15 @@ import Testing
         sentences += [LetInProblem.comparingAnother, .tooManyTries, .notPlain].map { words.letInProblem($0) }
         sentences += words.accessLines(access) + [words.letIn(asking).title] + words.letIn(asking).lines
         sentences += words.howItWorks.flatMap { [$0.title, $0.line] }
+        let unsent = words.unsent(LibraryUnsent(waiting: [LibraryUnsent.Waiting(id: "a", name: "iPad", count: 1), LibraryUnsent.Waiting(id: "b", name: "", count: 2, canRemoveHere: false)], count: 1, hidden: 2, unsettled: 1))
+        #expect(unsent.lines.count == 5)
+        sentences += [unsent.title] + unsent.lines
         sentences += [words.setAsideConfirmation(unsent: 2).title, words.setAsideConfirmation(unsent: 2).message,
                       words.leaveConfirmation.title, words.leaveConfirmation.message, words.leaveConfirmation(unsent: 2).message,
-                      words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation("Agent").message]
+                      words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation(access).message]
+        access.makesThisDeviceAKey = true
+        device.makesThisDeviceAKey = true
+        sentences += [words.removeAccessConfirmation(access).message, words.removeDeviceConfirmation(device, unsent: nil).message]
         for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
                                          .needsHomeFirst, .notAvailableYet, .keyPending, .passkeyCancelledMadeLibrary,
                                          .passkeyLibraryNotReached, .homeRefusedChanges(.homeFull),
@@ -350,9 +356,10 @@ import Testing
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
-                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
-                                         .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"),
+                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey, .becameKeyAnd(.couldNotFinish, stillIn: "Sam’s iPhone"), .becameKeyAnd(.deviceMayHoldKey(name: "Mac"), stillIn: nil),
+                                         .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"), .deviceMayHoldKey(name: "Notes", key: "Owner", isApp: true),
                                          .removedDeviceKeyStays(device: "Sam’s iPhone", key: "Sam’s iPhone", isLastOwner: false),
+                                         .removedDeviceKeyStays(device: "Sam’s iPhone", key: "Sam’s iPhone", isLastOwner: false, wasChosen: true),
                                          .removedDeviceKeyStays(device: "Sam’s iPhone", key: "Sam’s iPhone", isLastOwner: true), .changeWaiting(until: nil), .changeStaysWaiting,
                                          .changeReadsDifferently, .waitingChanged, .changesStopped(StoppedChanges(gone: ["a"], isAtHome: false, moreWaits: true)),
                                          .changesStopped(StoppedChanges(isAtHome: false)), .onlyBringInWaits, .changeNoLongerWaits, .changeNotFinishedHere,

@@ -34,6 +34,15 @@ export interface LibraryKey {
   readonly isUnfinished?: true;
   /** A passkey this browser can change the library with, once the person chose it (`flow.passkeys.use`). */
   readonly canUseHere?: true;
+  /** Who held it, or may have, was removed: whoever has that device can still use this key. Show `LibraryFlowWords.removedDeviceKey`. */
+  readonly removedHolder?: RemovedHolder;
+}
+/** A device, app or agent that was removed and had a key of the library, for certain when the key names it. */
+export interface RemovedHolder {
+  readonly name?: string;
+  readonly isCertain: boolean;
+  /** Another one with its name, or one let in since, is in the library: it may be the same one, back, that still uses the key. */
+  readonly mayBeBack: boolean;
 }
 
 /** A key, device, app or agent in a waiting change. No `name` when the library has none for it. */
@@ -80,11 +89,12 @@ export class LibraryKeys {
       change.recorded || Number(change.dueMs) > flow.now ? { waitingUntilMs: Number(change.dueMs) } : {};
     const rows = libraryKeys.filter(k => !k.provisional).sort((a, b) => Number(a.addedSeq - b.addedSeq)).map((key): LibraryKey => {
       const removal = waiting.find(w => w.dropsKeys.includes(key.id)), madeMs = this.dates.get(key.addedSeq);
-      const kind = this.kind(key), name = kind === 'otherDevice' ? this.nameOf(key.id) : undefined;
+      const kind = this.kind(key), name = kind === 'otherDevice' ? this.nameOf(key.id) : undefined, removedHolder = flow.devices.removedHolderOf(key);
       return { id: key.id, kind, ...(name === undefined ? {} : { name }), ...(madeMs === undefined ? {} : { madeMs }),
         changesKeys: key.roles.includes(glue.ControllerRole.Control) && !key.suspended, isLastOwner: libraryOwnerSlots.every(slot => slot.includes(key.id)),
         ...(removal ? until(removal) : {}), isBeingRemoved: removal !== undefined, isRemovedWithMore: removal !== undefined && !removal.removesKeyOnly,
-        ...(key.id === unfinished ? { isUnfinished: true } : {}), ...(usable.includes(key.id) ? { canUseHere: true } : {}) };
+        ...(key.id === unfinished ? { isUnfinished: true } : {}), ...(usable.includes(key.id) ? { canUseHere: true } : {}),
+        ...(removedHolder ? { removedHolder } : {}) };
     });
     for (const change of waiting) for (const { id, label } of change.addsKeys) {
       if (rows.some(r => r.id === id)) continue;
@@ -94,6 +104,9 @@ export class LibraryKeys {
     }
     return rows;
   }
+
+  /** The keys whose device was removed, or may have been: say each over the Library page until there is none. */
+  get ofRemovedDevices(): LibraryKey[] { return this.rows.filter(key => key.removedHolder); }
 
   /** The changes that wait, each with everything it does. What can't be told from here is said, never left out (`mayDoMore`). */
   get waiting(): LibraryWaitingChange[] {

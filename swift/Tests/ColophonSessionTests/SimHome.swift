@@ -320,7 +320,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         membersCache = (entries.count, result)
         return result
     }
-    private static func base64url(_ text: String) -> Data? {
+    static func base64url(_ text: String) -> Data? {
         var base = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         base += String(repeating: "=", count: (4 - base.count % 4) % 4)
         return Data(base64Encoded: base)

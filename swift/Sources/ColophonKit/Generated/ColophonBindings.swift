@@ -2094,7 +2094,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+     * take (`unsettled`). `waiting` counts, by earlier key, what no home has of a key that is still let in; it is left out when
+     * there is none. A change with `holdsBack` keeps something this device wrote since without effect for others,
      * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
      * holds: a change that only didn't arrive yet looks the same.
      */
@@ -4455,7 +4456,8 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+     * take (`unsettled`). `waiting` counts, by earlier key, what no home has of a key that is still let in; it is left out when
+     * there is none. A change with `holdsBack` keeps something this device wrote since without effect for others,
      * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
      * holds: a change that only didn't arrive yet looks the same.
      */
@@ -26432,7 +26434,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() != 46436) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() != 1145) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json() != 46348) {

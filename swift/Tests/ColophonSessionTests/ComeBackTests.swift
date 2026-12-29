@@ -478,10 +478,10 @@ import Testing
                      "replaces": {"text": "theirs"}, "mark": "m1"}},
           {"id": "bb", "namespace": "work", "kind": "log", "payload": {}, "created": "2026-12-01T00:00:00Z", "needs": ["aa"],
            "refused": {"code": "needs", "detail": "aa"}}],
-         "unreadable": {"private": 1}, "unsettled": {"work": 2}}
+         "unreadable": {"private": 1}, "unsettled": {"work": 2}, "waiting": {"cc": 3}}
         """#
         let found = try UnsentChanges(json: json)
-        #expect(found.unreadable == ["private": 1] && found.unsettled == ["work": 2])
+        #expect(found.unreadable == ["private": 1] && found.unsettled == ["work": 2] && found.waiting == ["cc": 3])
         let newer = try #require(found.changes.first?.newer)
         #expect(newer.authorLabel == "Laptop" && newer.mark == "m1" && String(decoding: newer.replaces, as: UTF8.self) == #"{"text":"theirs"}"#)
         #expect(found.changes.map { $0.refusal?.reason } == [nil, .needs])

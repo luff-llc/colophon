@@ -15,6 +15,13 @@ data class UnsentChanges(
     val unreadable: Map<String, Int> = mapOf(),
     /** How many more there are in each section that a home has though the removal didn't keep them, or that may still be taken. */
     val unsettled: Map<String, Int> = mapOf(),
+    /**
+     * How many changes no home has, by the ID of this device's earlier key that wrote them, while the library still lets
+     * that key in. Whoever has the key may still send them, so they aren't listed. Removing that device here
+     * ([DeviceLibraryFlow.removeDevice]) sends those that lie in the library's folder. What was set aside, or all of them
+     * once another device removed it, is in [changes] then. Too high while a home wasn't asked in full.
+     */
+    val waiting: Map<String, Int> = mapOf(),
 )
 
 /** One change this device never sent. */
@@ -82,7 +89,7 @@ data class UnsentChange(
                     (Json.parse(o.getValue("needs").text) as List<*>).filterIsInstance<String>(),
                     o.part("newer")?.let { Newer(it.text("operation"), it.text("author"), it.text("authorLabel"), it.text("created"), it.getValue("replaces").text, it.text("mark")) },
                     o.part("refused")?.refusal(), o["holdsBack"]?.let { Json.parse(it.text) == true } ?: false)
-            }, all.counts("unreadable"), all.counts("unsettled"))
+            }, all.counts("unreadable"), all.counts("unsettled"), if ("waiting" in all) all.counts("waiting") else mapOf())
         }
 
         /** Why each picked change was left, by its ID. */

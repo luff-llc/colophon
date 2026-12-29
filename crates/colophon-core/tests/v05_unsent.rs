@@ -414,6 +414,66 @@ fn what_got_to_a_home_is_not_listed_as_unsent() {
     }
 }
 
+/// While the library still lets the earlier key in, what it never sent is only counted: whoever has that key may send it.
+#[test]
+fn what_waits_on_a_key_that_is_let_in_is_counted() {
+    let mut w = world();
+    let home = w.s.home.clone();
+    let (src, apart) = (w.phone_src.clone(), Vec::new());
+    let mut lost = member_engine(&w.s.f, &w.host, &src, &w.phone_id, NOW + 4_600);
+    unlock(&mut lost, &w.host, &w.phone_id);
+    let faults = sync_pass(&mut lost, &src, &home, &mut w.s.sim, &w.host, NOW + 4_600);
+    assert!(faults.is_empty(), "{faults:?}");
+    let before = w.sent_by(&w.phone_id);
+    let mut paths = Vec::new();
+    for text in ["one", "two"] {
+        let written = engine_write(&mut lost, &mut w.host, &src, "work", "log", json!({"text": text}));
+        paths.extend(written.stores.iter().filter(|(path, _)| path.starts_with("ops/")).cloned());
+    }
+    // One in a section the new key may not read: no home tells it what is there.
+    engine_write(&mut lost, &mut w.host, &src, "diary", "log", json!({"text": "secret"}));
+    // And one that has no effect wherever it goes.
+    let (no_use, _) = w.rests_on_the_old_key();
+    src.put(&no_use, w.s.sim.files.remove(&no_use).unwrap());
+    w.s.sim.log.retain(|path| *path != no_use);
+
+    let (earlier, again) = ([w.phone_id.clone(), w.old.clone()], BTreeMap::new());
+    let ask = |e: &mut Engine<MemSource>, apart: &[HeldRecord]| {
+        e.unsent_changes(Unsent { earlier: &earlier, apart, again: &again }, &BTreeSet::new()).unwrap()
+    };
+    // On the same files with a new key, first before any home answered.
+    let mut e = member_engine(&w.s.f, &w.host, &src, &w.new, NOW + 5_000);
+    assert_eq!(ask(&mut e, &apart).waiting, BTreeMap::new());
+    w.sync(&mut e, &src, NOW + 5_000);
+    let found = ask(&mut e, &apart);
+    assert_eq!(found.waiting, BTreeMap::from([(w.phone_id.clone(), 2)]));
+    assert!(found.changes.is_empty(), "{:?}", found.changes);
+    assert_eq!(w.sent_by(&w.phone_id), before);
+    assert!(e.record_verdict(&no_use).unwrap().starts_with("refused:"));
+
+    // Kept in another folder, they count the same. A key nobody noted counts for nothing.
+    let (mut other, _, _, _) = w.laptop(false);
+    let kept: Vec<_> = paths.iter().map(|(path, bytes)| HeldRecord { path: path.clone(), bytes: bytes.clone() }).collect();
+    assert_eq!(ask(&mut other, &kept).waiting, BTreeMap::from([(w.phone_id.clone(), 2)]));
+    assert_eq!(ask(&mut e, &kept).waiting, BTreeMap::from([(w.phone_id.clone(), 2)]), "one that lies in both places counts once");
+    let mut changed = kept.clone();
+    let mut envelope: Value = serde_json::from_slice(&changed[0].bytes).unwrap();
+    let mut signature = envelope["signature"].as_str().unwrap().to_owned();
+    signature.replace_range(0..1, if signature.starts_with('A') { "B" } else { "A" });
+    envelope["signature"] = signature.into();
+    changed[0].bytes = canonical(&envelope).unwrap();
+    assert_eq!(ask(&mut other, &changed).waiting, BTreeMap::from([(w.phone_id.clone(), 1)]), "that key didn't sign it so");
+    let nobody = Unsent { earlier: &[], apart: &kept, again: &again };
+    assert_eq!(other.unsent_changes(nobody, &BTreeSet::new()).unwrap(), UnsentChanges::default());
+
+    // Whoever has the key sent one of them.
+    let (path, bytes) = paths[0].clone();
+    w.s.sim.files.insert(path.clone(), bytes);
+    w.s.sim.log.push(path);
+    w.sync(&mut e, &src, NOW + 6_000);
+    assert_eq!(ask(&mut e, &apart).waiting, BTreeMap::from([(w.phone_id.clone(), 1)]));
+}
+
 /// The device signs changes with a key of the library too, on the files it has, and that session hands in all it holds. It
 /// sends nothing that an earlier key left, nor of anyone's who is out before the host said which keys those were.
 #[test]

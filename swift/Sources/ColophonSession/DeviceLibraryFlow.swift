@@ -138,6 +138,9 @@ import os
     /// Why the last everyday-use attempt wrote nothing, for tests and the developer's console.
     @ObservationIgnored var everydayUseWhyNot: String?
     public internal(set) var leavingBehind: LibraryLeavingBehind?
+    public internal(set) var unsent: LibraryUnsent?
+    /// The last look at it failed, so the next change of any kind brings another.
+    @ObservationIgnored var unsentUnread = false
     /// The last request `allow` saved.
     @ObservationIgnored var allowedReview: UUID?
     /// The change `leavingBehind` asks about, to run again when the person goes ahead.
@@ -155,6 +158,13 @@ import os
 
     /// The library's passkey this device signs with, when it opened the library with one (`DeviceAccount.ownerPasskey`).
     @ObservationIgnored var ownerPasskeyID: String?
+    /// The passkey the open session was found to sign with, where `ownerPasskeyID` didn't say.
+    var signingPasskeyID: String?
+    /// Whether the library's changes wait, as of the last look (`refreshDates`).
+    var changesWait = false
+    /// What `endingAccessFile` said when the library opened: the app was stopped in that step.
+    @ObservationIgnored var cutShort: EndingAccess?
+    var endingAccessFile: URL { originalApp.privateContainer.appendingPathComponent("library-ending-access.json") }
 
     public internal(set) var home: LibraryHome?
     /// The end of the open test library, while it lasts; nil for a library that lasts.
@@ -3090,7 +3100,10 @@ import os
                 state = .open(await libraryArrival(arrival))
             }
             openedNow = false
-            notice = shown
+            let before = notice
+            notice = alreadyOpen ? joined(shown) : shown
+            // One that stayed is still not the machine's.
+            if !alreadyOpen || notice != before { machineNotice = notice }
         case .foundRecords:
             dropPendingCandidate()
             if let records = launchRecords {
@@ -3152,6 +3165,32 @@ import os
         }
         if case .open = step.state { return }
         notice = shown
+    }
+
+    /// The notice the machine last had for the open library. Any other is of something done in it.
+    @ObservationIgnored private var machineNotice: LibraryNotice?
+
+    /// What the machine says of the open library, and still what was said of something done in it, as that this device
+    /// became a key: the machine doesn't know of that, and names the open library again when the launch's sync ends.
+    private func joined(_ said: LibraryNotice?) -> LibraryNotice? {
+        if let notice, notice != machineNotice, notice.kind != .notSyncing, said == nil || said?.kind == .notSyncing {
+            switch notice.kind {
+            case .becameKey, .becameKeyAnd: break
+            default: return notice
+            }
+        }
+        let still: String?, before: LibraryNotice.Kind?
+        switch notice?.kind {
+        case .becameKey?: (still, before) = (nil, nil)
+        case .becameKeyAnd(let more, let stillIn)?: (still, before) = (stillIn, more)
+        default: return said
+        }
+        guard let said else {
+            // Once this open library finished a sync, "not syncing" is over, and only that.
+            guard before == .notSyncing, session?.lastSynced != nil else { return notice }
+            return LibraryNotice(kind: still == nil ? .becameKey : .becameKeyAnd(.couldNotFinish, stillIn: still))
+        }
+        return LibraryNotice(kind: .becameKeyAnd(said.kind, stillIn: still), cause: said.cause)
     }
 
     /// One effect, done on this device. Returns the event that reports how it went, or nil for an effect with nothing
@@ -3479,7 +3518,12 @@ import os
     private func finishLaunchSync(_ pass: Task<Bool, Never>, for candidate: ColophonSession) {
         let member = launchMember
         launchSyncReport = Task { [weak self] in
-            let passed = await pass.value
+            var passed = await pass.value
+            // Turned away by a change the person made meanwhile, it says nothing of the home: it runs again after that.
+            while !passed, await candidate.worker.waitIfTurnedAway() {
+                guard let self, self.session === candidate || self.pendingCandidate === candidate else { return }
+                passed = await candidate.syncNow()
+            }
             guard let self, self.session === candidate || self.pendingCandidate === candidate else { return }
             var removed: DeviceMachine.Removal?
             if let member, candidate.members.contains(where: { $0.id == member && $0.revokedAt != nil }) {
@@ -4476,6 +4520,7 @@ import os
             let removedMember = removed?.member ?? (leaving?.removedAtHome == true ? leaving?.memberID : nil)
             let push = await leaving?.forgetPush()
             await leaving?.lock()
+            forgetEndingAccess()
             // Nor may a record being added write on where the next library's records go. One opened from here on closes
             // itself: the library is locked.
             await addingSession?.lock()

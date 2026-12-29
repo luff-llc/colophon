@@ -18,6 +18,8 @@ export interface LibraryAppAccess extends MemberAccess {
   readonly isThisDevice: boolean;
   /** Its access is over. It stays listed, so that the person sees when it ended and can give it again. */
   readonly hasEnded: boolean;
+  /** It made the library, with a key that doesn't say who holds it. Removing its access leaves that key: the person looks in Keys. */
+  readonly mayHoldKey?: true;
 }
 /** More of the library for someone who is in it, each part at the highest level asked for, and a later end. */
 export interface MoreAccess {
@@ -44,7 +46,7 @@ export class LibraryAccess {
     return session.members.filter(m => (m.kind === App || m.kind === Agent) && m.revokedAt === undefined && !m.provisional).map((member): LibraryAppAccess => {
       const access = flow.devices.accessOf(member), hasEnded = access.endsMs !== undefined && access.endsMs < flow.now;
       // What it signs for is read from what a new end would give back: it signs for nothing now.
-      return { ...access, ...(hasEnded ? { services: [] } : {}), isAgent: member.kind === Agent, isThisDevice: member.id === session.memberId, hasEnded };
+      return { ...access, ...(hasEnded ? { services: [] } : {}), isAgent: member.kind === Agent, isThisDevice: member.id === session.memberId, hasEnded, ...(flow.devices.keyMadeBy(member) ? { mayHoldKey: true } : {}) };
     });
   }
 
@@ -127,7 +129,9 @@ export class LibraryAccess {
       if (!row || row.isThisDevice) throw new SessionError('invalidCommand');
       if (!this.flow.canChangeKeys) return this.flow.set({ notice: { kind: 'cannotChangeKeys' } });
       if (row.since !== shown.since) throw new SessionError('staleRevision');
-      await this.flow.putOut(row.id);
+      if (row.mayHoldKey !== shown.mayHoldKey) throw new SessionError('staleRevision');
+      const key = this.flow.devices.keyMadeBy(this.member(row.id)!), name = key && glue.account_shown_name(key.label);
+      if (await this.flow.putOut(row.id) && key && !this.flow.state.notice) this.flow.set({ notice: { kind: 'deviceMayHoldKey', isApp: true, ...(name === undefined ? {} : { name }) } });
     });
   }
 

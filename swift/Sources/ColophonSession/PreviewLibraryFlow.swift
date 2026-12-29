@@ -45,6 +45,7 @@ import Observation
     public private(set) var letInProblem: LetInProblem?
     public internal(set) var canSignInWithPasskey = true
     public internal(set) var unsentItemsIfLeft: Int?
+    public var unsent: LibraryUnsent?
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]
     public private(set) var access: [LibraryAccess]
@@ -379,16 +380,17 @@ import Observation
                            changes: ["reading.books"], asked: now.addingTimeInterval(-3600), ends: now.addingTimeInterval(7 * day - 3600),
                            code: "preview-request")
     }
-    public func removeDevice(_ shown: LibraryDevice) async {
+    public func removeDevice(_ shown: LibraryDevice, alsoKey: Bool) async {
         calls.append("removeDevice")
         await work {
             devices.removeAll { $0.id == shown.id && !$0.isThisDevice }
-            if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name)) }
+            if alsoKey, let key = shown.offeredKey { keys.removeAll { $0.id == key.id } }
+            else if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name, key: shown.mayHoldKeyName)) }
         }
     }
-    public func removeAccess(_ id: String) async {
+    public func removeAccess(_ shown: LibraryAccess) async {
         calls.append("removeAccess")
-        await work { access.removeAll { $0.id == id } }
+        await work { access.removeAll { $0.id == shown.id } }
     }
 
     public func addHome(address: String, setupCode: String?) async {

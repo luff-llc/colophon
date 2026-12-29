@@ -441,14 +441,18 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case accessWaiting(name: String, until: Date?)
         /// This device became a key of the library (after Make This Device a Key).
         case becameKey
+        /// This device became a key of the library to end someone's access, and there is more to say. `stillIn`: the one
+        /// whose access was to end still has it, because the rest failed.
+        indirect case becameKeyAnd(Kind, stillIn: String?)
         /// Removing the key `name` is part of a change that does more: the person sees all of it in Waiting Changes and
         /// finishes it there.
         case keyRemovedWithMore(name: String)
-        /// The device `name` was removed, and a key with its name stays: it may be the device's.
-        case deviceMayHoldKey(name: String)
+        /// The device `name` was removed, or the access of an app or agent (`isApp`), and a key that may be its own stays: `key` in Keys.
+        case deviceMayHoldKey(name: String, key: String? = nil, isApp: Bool = false)
         /// The device `device` was removed, and its key, `key` in Keys, is still one of the library's: the second step failed or
         /// was called off, or it is the last key that changes keys (`isLastOwner`). It can still change the library.
-        case removedDeviceKeyStays(device: String, key: String, isLastOwner: Bool)
+        /// `wasChosen`: it is the key the device may have held, which the person chose to remove too.
+        case removedDeviceKeyStays(device: String, key: String, isLastOwner: Bool, wasChosen: Bool = false)
         /// The change still waits: until `until`, when a home recorded it.
         case changeWaiting(until: Date?)
         /// Finishing the change would take back what someone wrote while it waited, or put out someone let in since: it
@@ -504,8 +508,10 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     public var isRemovedWithMore = false
     /// The device this key was made for is no longer in the library, and the key still is: it can still change it.
     public var isOfRemovedDevice = false
-    /// The library was made with this key, which doesn't say whose it is, and its first device was removed: that one may still hold it.
+    /// The library was made with this key, which doesn't say whose it is, and its first device (or app) was removed: that one may still hold it.
     public var mayBeOfRemovedDevice = false
+    /// With `mayBeOfRemovedDevice`: another one with its name, or one let in since, is in the library. It may be the same one, back, that still uses the key.
+    public var removedDeviceMayBeBack = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
         self.changesKeys = changesKeys; self.isLastOwner = isLastOwner
@@ -523,6 +529,14 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     /// The library has a key that doesn't say whose it is, with this device's name, or made with the library when this was its
     /// first device. Removing the device leaves that key: say so before, and point to Keys.
     public var mayHoldKey = false
+    /// That key's name in Keys. Nil when several could be meant.
+    public var mayHoldKeyName: String?
+    /// That key, where it is the one the library was made with and can go with the device if the person says so: a choice of its
+    /// own beside the question (`LibraryFlowWords.alsoRemoveKey`), off until they turn it on, for `removeDevice(_:alsoKey:)`. Nil where the key is the last
+    /// one that changes keys, is a computer's, or may be one's that is still in.
+    public var offeredKey: LibraryKey?
+    /// Removing it first makes this device a key of the library, for good: the question before the removal says so.
+    public var makesThisDeviceAKey = false
     /// The parts it reads, changes and may only suggest changes to.
     public var reads: [String] = []
     public var changes: [String] = []
@@ -562,6 +576,12 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var followingApp: String?
     var account: String?
     public internal(set) var isAgent = false
+    /// Ending its access first makes this device a key of the library, for good: the question before that says so.
+    public var makesThisDeviceAKey = false
+    /// It made the library, with a key that doesn't say whose it is. Ending its access leaves that key: say so before, and point to Keys.
+    public var mayHoldKey = false
+    /// That key's name in Keys.
+    public var mayHoldKeyName: String?
     var grantSequence: UInt64?
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], ends: Date?) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes
@@ -838,6 +858,42 @@ public enum SuggestionAnswer: Sendable, Equatable {
     case notAnswered(LibraryNotice?)
 }
 
+/// What an earlier key of this device wrote and the library never got (`LibraryFlow.unsent`).
+public struct LibraryUnsent: Sendable, Equatable {
+    /// A key that this device noted as its own earlier one, and that the library still lets in: its row in Devices, by ID,
+    /// and how many changes here wait on it. Whoever has the key may still send them, so they can't be written again. It may
+    /// be another device by now, as when a backup came back on a second one: ask, don't tell. Removing that device here
+    /// (`removeDevice`) sends what it can first.
+    public struct Waiting: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let count: Int
+        public let added: Date?
+        public let lastSeen: Date?
+        /// Whether this device can remove it now: not where the library's changes wait, nor when its access has ended.
+        public let canRemoveHere: Bool
+        public init(id: String, name: String, count: Int, added: Date? = nil, lastSeen: Date? = nil, canRemoveHere: Bool = true) {
+            self.id = id; self.name = name; self.count = count; self.added = added; self.lastSeen = lastSeen; self.canRemoveHere = canRemoveHere
+        }
+    }
+    public var waiting: [Waiting]
+    /// How many changes of keys that were removed the person can pick from (`ColophonSession.unsentChanges`).
+    public var count: Int
+    /// How many more of those this device can't show now.
+    public var hidden: Int
+    /// How many more a home got too late, or may still take: they can't be picked.
+    public var unsettled: Int
+    public init(waiting: [Waiting] = [], count: Int = 0, hidden: Int = 0, unsettled: Int = 0) {
+        self.waiting = waiting; self.count = count; self.hidden = hidden; self.unsettled = unsettled
+    }
+    /// Nil when nothing is left.
+    init?(_ changes: UnsentChanges, waiting row: (String, Int) -> Waiting) {
+        self.init(waiting: changes.waiting.filter { $0.value > 0 }.sorted { $0.key < $1.key }.map { row($0.key, $0.value) },
+                  count: changes.changes.count, hidden: changes.unreadable.values.reduce(0, +), unsettled: changes.unsettled.values.reduce(0, +))
+        if waiting.isEmpty, count == 0, hidden == 0, unsettled == 0 { return nil }
+    }
+}
+
 /// The flow an app holds for the life of its process. Implemented in `ColophonSession`
 /// (`DeviceLibraryFlow`); app screens take `any LibraryFlow`.
 /// Actions return when the state has settled. The app can preview, close or undo a bring-in separately.
@@ -872,6 +928,9 @@ public enum SuggestionAnswer: Sendable, Equatable {
     var canAskAnotherDevice: Bool { get }
     /// Items that have never reached a home, when the flow can establish the count.
     var unsentItemsIfLeft: Int? { get }
+    /// What this device wrote with a key it no longer has, as after a restore from a backup, and that never reached the
+    /// library. Show it (`LibraryFlowWords.unsent`) until it is nil: nothing else says it. Nil when there is nothing.
+    var unsent: LibraryUnsent? { get }
 
     var keys: [LibraryKey] { get }
     var devices: [LibraryDevice] { get }
@@ -1072,10 +1131,12 @@ public enum SuggestionAnswer: Sendable, Equatable {
     func refuse(_ asking: DeviceAsking) async
     /// Removes a device and, when it holds one, its key of the library. `shown` is its row as the person saw it when they
     /// were asked: when its key reads differently by now, nothing is removed.
-    func removeDevice(_ shown: LibraryDevice) async
+    /// `alsoKey`: the person chose to remove the key it may hold too, `offeredKey` of the row they saw.
+    func removeDevice(_ shown: LibraryDevice, alsoKey: Bool) async
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal?
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result
-    func removeAccess(_ id: String) async
+    /// Ends an app's or agent's access. `shown` as for `removeDevice`.
+    func removeAccess(_ shown: LibraryAccess) async
     /// Gives a device, app or agent more: the parts it may read, suggest to or change (never less; remove it to give
     /// less), and its end (`nil`: none). Access that ended starts again with a new end. A library whose rules make
     /// changes wait proposes it, with a notice that says when.
@@ -1148,6 +1209,9 @@ public enum SuggestionAnswer: Sendable, Equatable {
 /// What `PreviewLibraryFlow` does not act out. `DeviceLibraryFlow` implements every requirement itself; a default here
 /// that both flows implement is dead and goes.
 public extension LibraryFlow {
+    // extension-only: only the required call without its choice; every flow answers that one.
+    func removeDevice(_ shown: LibraryDevice) async { await removeDevice(shown, alsoKey: false) }
+
     var testLibraryEnds: Date? { nil }
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
     var ownAccessEnded: LibraryOwnAccessEnded? { nil }

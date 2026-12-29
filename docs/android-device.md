@@ -218,7 +218,16 @@ passkey signs with the passkey again at the next open, until `checkKeys()`, as o
 its holder, so removing the app in Devices removes its key too. While its change waits, letting a device in says until when
 (`WaitsForKeyChange`).
 
-`removeDevice(id)` removes the key that device holds too (`LibraryDevice.keyId`), and `words.confirmRemoveDevice` says so. When
+An app that signs with the passkey does the same by itself before `removeDevice` and `removeAccess`: ending access takes in what
+every home holds, which the passkey can't sign for. `makesThisDeviceAKey` on
+the row says it beforehand, and so do `words.confirmRemoveDevice` and `words.confirmEndAccess`: show one of them before the call,
+and give the call that same row. When it reads differently by now, nothing is changed: `AccessChanged`.
+The passkey is asked only once every home answered. `BecameKey` says it afterwards. When there is more to say it is
+`BecameKeyAnd(other, stillIn)`; `stillIn` names the device or app that still has access because the rest failed. An app that is
+stopped in between says it at its next start. When a home answers and refuses, `HomeRefusedChanges` gives the reason and nobody
+is asked. Where the library's changes wait, `ChangeNeedsProposal` says until when.
+
+`removeDevice(device)` removes the key that device holds too (`LibraryDevice.keyId`), and `words.confirmRemoveDevice` says so. When
 the device is out and its key is not, as after a closed prompt or where changes wait, `RemovedDeviceKeyStays` or
 `RemovedDeviceKeyWaits` says so, and `facts(…).removedDeviceKeys` goes on listing it from the library's own state, after a
 relaunch too: show `words.removedDeviceKey(key)` over the page until it is empty.

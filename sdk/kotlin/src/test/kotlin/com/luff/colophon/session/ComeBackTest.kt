@@ -751,6 +751,34 @@ class ComeBackTest {
         assertTrue(library.view("notes").contains("Mine"))
     }
 
+    /**
+     * A device that lost its key goes on with a new one while the library still lets the old one in: what that one never sent
+     * is counted, and gets there when this device removes the old one.
+     */
+    @Test(timeout = 300_000)
+    fun whatALostKeyNeverSentIsCountedAndSentWithItsRemoval() = inWorld {
+        val lost = asker.keys.id
+        note(asker.open(), "shared"); settled(asker.open()); settled(library)
+        asker.online = false
+        for (id in listOf("one", "two", "three")) note(asker.open(), id)
+        asker.open().shutdown()
+        asker.keys.replace(); asker.device.notes.clear()
+        File(asker.dir, "session").deleteRecursively()
+        File(asker.dir, "session").mkdirs()
+        File(asker.dir, "session/library-earlier-keys.json").writeText("""{"members":["$lost"]}""")
+        asker.online = true
+        asker.restart(); asker.flow.signInWithPasskey(address)
+        val session = asker.open()
+        settled(session); settled(library)
+        assertEquals(UnsentChanges(waiting = mapOf(lost to 3)), session.unsentChanges())
+        assertFalse("\"one\"" in library.view("notes"))
+        asker.flow.removeDevice(asker.flow.facts(session.state.value).devices.single { it.id == lost })
+        assertTrue(session.state.value.members.first { it.id == lost }.revokedAt != null, "${asker.flow.notice.value} ${session.lastError}")
+        settled(session); settled(library)
+        assertEquals(UnsentChanges(), session.unsentChanges())
+        for (id in listOf("one", "two", "three")) assertTrue("\"$id\"" in library.view("notes"), id)
+    }
+
     /** Another library's passkey doesn't let the app in: it goes on asking. */
     @Test(timeout = 300_000)
     fun aForeignPasskeyLeavesTheAppAsking() = inWorld {

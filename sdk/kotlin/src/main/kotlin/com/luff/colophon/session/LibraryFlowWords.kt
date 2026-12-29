@@ -304,6 +304,13 @@ class LibraryFlowWords(
         else -> "Not syncing"
     }
 
+    private fun refusalLine(refusal: LibraryRefusal) = when (refusal) {
+        LibraryRefusal.HOME_FULL -> "Your home is full, so new changes stay on $thisDevice only. Remove some $items or add a bigger home."
+        LibraryRefusal.NOT_PAID_FOR -> "Your library’s home isn’t paid for $items from $appName, so they stay on $thisDevice. Add access in $appName > Settings > Library."
+        LibraryRefusal.ACCESS_ENDED -> "Your home’s access ended, so your library can be read there but not changed. Renew it to sync again; changes stay on $thisDevice until then."
+        LibraryRefusal.OTHER -> "Your home didn’t accept $thisDevice’s latest changes. They stay on $thisDevice."
+    }
+
     /** Under the Library page's header, and over the content when something is wrong: when it last synced and what to do. Null: nothing to say. */
     fun syncLine(status: LibrarySyncStatus, nowMs: Long = System.currentTimeMillis()): String? {
         fun since(ms: Long?) = ms?.let { "Not synced since ${if (day(it, nowMs) == "today") soon(it, nowMs).removePrefix("at ") else moment(it)}. " } ?: ""
@@ -314,12 +321,7 @@ class LibraryFlowWords(
             is LibrarySyncStatus.Unfinished -> since(status.lastSyncedMs) + "The last sync didn’t finish, so some changes may not have reached your home or $thisDevice yet. $appName tries again by itself."
             is LibrarySyncStatus.Offline -> since(status.lastSyncedMs) + "Changes stay on $thisDevice until your home answers; $appName tries again by itself."
             is LibrarySyncStatus.HomeBusy -> since(status.lastSyncedMs) + "Your home can’t take changes right now. They stay on $thisDevice; $appName tries again by itself."
-            is LibrarySyncStatus.Refused -> since(status.lastSyncedMs) + when (status.refusal) {
-                LibraryRefusal.HOME_FULL -> "Your home is full, so new changes stay on $thisDevice only. Remove some $items or add a bigger home."
-                LibraryRefusal.NOT_PAID_FOR -> "Your library’s home isn’t paid for $items from $appName, so they stay on $thisDevice. Add access in $appName > Settings > Library."
-                LibraryRefusal.ACCESS_ENDED -> "Your home’s access ended, so your library can be read there but not changed. Renew it to sync again; changes stay on $thisDevice until then."
-                LibraryRefusal.OTHER -> "Your home didn’t accept $thisDevice’s latest changes. They stay on $thisDevice."
-            }
+            is LibrarySyncStatus.Refused -> since(status.lastSyncedMs) + refusalLine(status.refusal)
             is LibrarySyncStatus.NotAccepted -> since(status.lastSyncedMs) + "Your home stopped accepting changes from $thisDevice. They stay here. Open Settings > Library to check your keys and homes."
             is LibrarySyncStatus.UpdateNeeded -> since(status.lastSyncedMs) + "This version of $appName can’t read your library’s latest changes. Yours stay on $thisDevice until you update $appName."
         }
@@ -335,6 +337,7 @@ class LibraryFlowWords(
         LibraryFlowNotice.LeaveOneLibraryFirst -> "$appName has two libraries on $thisDevice. Leave one of them, and then ask to be let back in to the other."
         LibraryFlowNotice.NotLetInYet -> "Not let in yet. Allow the request on a device that has your library."
         LibraryFlowNotice.HomeNotAnswering -> "Your library’s home isn’t answering. Your library is safe on $thisDevice. Try again in a moment."
+        is LibraryFlowNotice.HomeRefusedChanges -> refusalLine(kind.refusal) + " Nothing was changed."
         LibraryFlowNotice.HomeBusy -> "Your library’s home is busy. Try again in a moment."
         LibraryFlowNotice.NotSyncing -> "Done on $thisDevice. It reaches your other devices once your library’s home answers; $appName keeps trying."
         is LibraryFlowNotice.KeyWaiting -> if ((kind.untilMs ?: Long.MAX_VALUE) <= nowMs) "“${kind.name}” can become a key now. Open Library > Keys and choose ${Page.finishKey}."
@@ -345,14 +348,16 @@ class LibraryFlowWords(
             else "The proposed change of default app was accepted. The app’s details were declined."
         LibraryFlowNotice.BecameKey -> "$capitalThisDevice is a key of your library now. It can let devices in and change your library’s keys."
         is LibraryFlowNotice.KeyFromDeviceNotYet -> "$capitalThisDevice can’t become a key from ${kind.device} yet. Nothing changed. ${kind.device.capitalized()} and your passkey can still change your library’s keys."
+        is LibraryFlowNotice.BecameKeyAnd -> listOfNotNull(notice(LibraryFlowNotice.BecameKey, nowMs), kind.stillIn?.let { "“$it” still has access to your library." },
+            notice(kind.other, nowMs)).joinToString(" ")
         is LibraryFlowNotice.WaitsForKeyChange -> "A change to your library’s keys is waiting" + (kind.untilMs?.let { " until ${moment(it)}" } ?: "") +
             ", and devices can be let in once it has taken effect. Nothing changed. Try again after that."
         LibraryFlowNotice.ReplacementUnfinished -> "Your new key was added, but the old one still opens your library. Choose ${Page.replaceKey} on the old one again to finish."
         LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first, or stop its change in ${Page.waitingChanges}."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
-        is LibraryFlowNotice.RemovedDeviceKeyStays -> "“${kind.name}” was removed, but its key can still change your library. " + removeKey(kind.key, kind.isLastOwner)
+        is LibraryFlowNotice.RemovedDeviceKeyStays -> "“${kind.name}” was removed, but ${if (kind.wasChosen) "the key “${kind.key}”, which you chose to remove too," else "its key"} can still change your library. " + removeKey(kind.key, kind.isLastOwner)
         is LibraryFlowNotice.RemovedDeviceMayHoldKey -> mayHoldKey(kind.name, kind.key)
-        is LibraryFlowNotice.RemovedDeviceKeyWaits -> "“${kind.name}” was removed, but its key can still change your library. It stops being a key ${at(kind.untilMs)}."
+        is LibraryFlowNotice.RemovedDeviceKeyWaits -> "“${kind.name}” was removed, but ${kind.chosenKey?.let { "the key “$it”, which you chose to remove too," } ?: "its key"} can still change your library. It stops being a key ${at(kind.untilMs)}."
         is LibraryFlowNotice.KeyRemovalEnded -> "“${kind.name}” is still a key of your library. Another change took effect before its removal, or someone stopped it. To remove it, choose ${Page.removeKey} again."
         is LibraryFlowNotice.ChangeNeedsProposal -> "Your library’s own rules make this change wait. Propose it with colophon on a computer that has your library’s key; it takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }
@@ -522,13 +527,15 @@ class LibraryFlowWords(
             key.removalEnded -> add("still a key: its removal ended without effect")
             key.madeMs != null -> add("added ${day(key.madeMs, nowMs)}")
         }
-        if (key.removedDevice != null) add(if (key.removedDeviceIsByName) "may be a removed device’s" else "its device was removed")
+        if (key.removedDevice != null) add(if (key.removedDeviceIsByName) (if (key.removedDeviceMayBeBack) "may be a removed device’s, or another’s that is in your library" else "may be a removed device’s") else "its device was removed")
         if (key.changesKeys && !key.isWaiting) add("changes keys")
         key.lastUsedMs?.let { add("last used ${day(it, nowMs)}") }
     }.joinToString(" · ")
 
     /** Over the Library page for each of `facts.removedDeviceKeys`: a removed device's key is still a key. */
-    fun removedDeviceKey(key: LibraryKey, nowMs: Long = System.currentTimeMillis()): String = if (key.removedDeviceIsByName) mayHoldKey(key.removedDevice ?: key.name, key.name) else "“${key.removedDevice}” was removed, but its key can still change your library. " + when {
+    fun removedDeviceKey(key: LibraryKey, nowMs: Long = System.currentTimeMillis()): String = if (key.removedDeviceMayBeBack)
+        "“${key.removedDevice}” was removed. A key called “${key.name}” may be its own, or that of a device that is in your library. Open Library > Keys on your other devices: if one shows it as its own key, keep it. If none does, ${if (key.isLastOwner) "add another key first, then remove it" else "remove it"}."
+        else if (key.removedDeviceIsByName) mayHoldKey(key.removedDevice ?: key.name, key.name) else "“${key.removedDevice}” was removed, but its key can still change your library. " + when {
         !key.isBeingRemoved -> removeKey(key.name, key.isLastOwner)
         key.removingAtMs?.let { it <= nowMs } != true -> "It stops being a key ${at(key.removingAtMs)}."
         key.isRemovedWithMore -> "Finish its removal in ${Page.waitingChanges}."
@@ -536,7 +543,7 @@ class LibraryFlowWords(
     }
 
     private fun mayHoldKey(name: String, key: String) =
-        "“$name” was removed, but it may still hold a key of your library: a key called “$key” stays. Check Library > Keys, and remove that key if it was this device’s."
+        "“$name” was removed, but it may still hold a key of your library: a key called “$key” stays. Check Library > Keys, and remove that key if it was its own."
 
     /** Remove Key isn't offered for the last key that changes keys. */
     private fun removeKey(name: String, isLastOwner: Boolean) =
@@ -731,16 +738,28 @@ class LibraryFlowWords(
         is LetInProblem.Ended -> "That request ended ${onDay(p.atMs, nowMs)}. On the other device, ask again for a new code."
     }
 
+    /** Before the person's yes, not after it: their passkey's prompt can't say it. */
+    private fun makesKey(it: Boolean) = if (!it) null else
+        "To do this, $thisDevice becomes a key of your library, and stays one. It can then let devices in and change your library’s keys without your passkey."
+
+    /** The choice to show beside [confirmRemoveDevice], off until the person turns it on; null when there is none. */
+    fun alsoRemoveKey(d: LibraryDevice, nowMs: Long = System.currentTimeMillis()): String? = d.offeredKey?.let { key ->
+        "Also remove the key “${key.name}”" + (key.lastUsedMs?.let { ", last used ${day(it, nowMs)}" } ?: "")
+    }
+
     fun confirmRemoveDevice(d: LibraryDevice): Screen = Screen("Remove “${d.name}”?", listOfNotNull(
+        makesKey(d.makesThisDeviceAKey),
         "It can’t open your library after this. What it already added stays in your library.",
         d.keyId?.let { if (d.keyIsLastOwner) "Its key stays, because no other key can change your library’s keys: add another key first." else "Its key goes with it, so it can’t change your library’s keys or homes either." },
-        "It may also hold ${d.mayHoldKeyName?.let { "the key “$it”" } ?: "a key"} of your library, which stays: check Library > Keys afterwards.".takeIf { d.mayHoldKey }))
+        "It may also hold ${d.mayHoldKeyName?.let { "the key “$it”" } ?: "a key"} of your library, which stays${if (d.offeredKey != null) " unless you choose to remove it too." else ": check Library > Keys afterwards."}".takeIf { d.mayHoldKey }))
 
     fun confirmRemoveKey(k: LibraryKey): Screen = Screen("Remove “${k.name}”?", listOf(
         "It won’t open your library or change its keys after this. Your other keys keep working."))
 
-    fun confirmEndAccess(a: LibraryAccess): Screen = Screen("End access for “${a.name}”?", listOf(
-        "It can’t read or change your library after this. What it already changed stays."))
+    fun confirmEndAccess(a: LibraryAccess): Screen = Screen("End access for “${a.name}”?", listOfNotNull(
+        makesKey(a.makesThisDeviceAKey),
+        "It can’t read or change your library after this. What it already changed stays.",
+        a.mayHoldKeyName?.let { "It may also hold the key “$it” of your library, which stays: check Library > Keys afterwards." }))
 
     /** Asked before a waiting change is finished: all it does again. */
     fun confirmFinishChange(c: LibraryWaitingChange): Screen = Screen("Finish this change?", effects(c.does) +

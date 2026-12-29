@@ -76,10 +76,10 @@ export type LibraryFlowNotice =
   | { kind: 'keyChangeUnread'; name: string }
   /** No other key could change the library. */
   | { kind: 'lastKey' }
-  /** The device is out, but its key couldn't be removed with it. */
-  | { kind: 'deviceKeyStays'; key: LibraryKey }
+  /** The device is out, but its key couldn't be removed with it. `wasChosen`: the key it may have held, which the person chose to remove too. */
+  | { kind: 'deviceKeyStays'; key: LibraryKey; wasChosen?: true }
   /** The device is out. The key called `name` in Keys stays, because it can't be told whether this device held it. */
-  | { kind: 'deviceMayHoldKey'; name?: string }
+  | { kind: 'deviceMayHoldKey'; name?: string; /** An app or agent, not a device. */ isApp?: true }
   /** The library's rules make this change wait, `delayMs` from when it is proposed. */
   | { kind: 'changeNeedsProposal'; delayMs: number }
   /** More access waits the library's delay. `dueMs`: absent while no home has recorded the change. */
