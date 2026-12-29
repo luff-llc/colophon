@@ -429,8 +429,10 @@ import os
 
     /// The machine's wake (a timer or the network) or a return to the app: the machine decides whether that tries
     /// again, and from where.
-    private func launchPass(_ trigger: JobTrigger) async -> JobNext {
-        guard allowsDeviceLibraryActions, !isWorking, downloading == nil else { return .idle }
+    func launchPass(_ trigger: JobTrigger) async -> JobNext {
+        guard allowsDeviceLibraryActions else { return .idle }
+        // The machine's own time came while something else runs: later, or nothing would try again.
+        guard !isWorking, downloading == nil else { return trigger == .time ? .after(.seconds(30), inBackground: true) : .idle }
         // iCloud had stopped sending the library's files: coming back to the app asks again, as Try Again does.
         if trigger == .foreground, iCloudStopped {
             await performLaunch(quietPasskey: false)

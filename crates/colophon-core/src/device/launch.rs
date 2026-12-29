@@ -725,6 +725,8 @@ impl Device {
     }
 
     fn launch(&mut self, facts: DeviceFacts, effects: &mut Vec<Effect>) {
+        // The machine's own try, behind found records: `relaunch` said what came before.
+        let behind_found = self.before == Some(DeviceState::FoundRecords);
         if self.before.is_none() {
             self.before = Some(self.state.clone());
         }
@@ -801,11 +803,16 @@ impl Device {
             }
             Some(note) => {
                 let mut open = open_effect(note, &facts, None);
-                if let (Some(DeviceState::FoundRecords), Effect::OpenLibrary { sync_first_ms, sync_briefly_ms, .. }) =
-                    (&self.before, &mut open)
+                if let Effect::OpenLibrary {
+                    sync_first_ms,
+                    sync_briefly_ms,
+                    ..
+                } = &mut open
                 {
                     // The person has the found records in front of them: no longer than any other launch.
-                    *sync_first_ms = *sync_briefly_ms;
+                    if behind_found {
+                        *sync_first_ms = *sync_briefly_ms;
+                    }
                 }
                 effects.push(open);
             }
@@ -880,6 +887,8 @@ impl Device {
                 let unanswered = !opened.sync.finished
                     && !opened.sync.unauthorized
                     && opened.sync.refused.is_none();
+                // This launch is over: one that the host starts itself is a launch like the first.
+                self.before = None;
                 self.found_records(unanswered.then_some(now_ms), effects);
                 return;
             }

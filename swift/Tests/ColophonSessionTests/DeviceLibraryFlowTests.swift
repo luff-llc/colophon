@@ -3545,6 +3545,38 @@ import ColophonHosts
         await opened.lock()
     }
 
+    /// Nobody touches the app: the time the launch named opens the library once the home is back, also when it first came
+    /// while something else ran.
+    @Test func recordsFromBeforeTheKeyOpenAtTheTimeTheLaunchNamed() async throws {
+        let (fixture, phone, ceremonies, home, owner, _) = try await phoneWithUnsentChanges()
+        await owner.lock()
+        let first = fixture.app("First", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(first, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        await session.lock()
+
+        var second = phone
+        second.keychain = first.keychain
+        home.online = false
+        let away = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
+        await away.start()
+        guard case .foundRecords = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
+        home.online = true
+        away.isWorking = true
+        let next = await away.launchPass(.time)
+        #expect(next == .after(.seconds(30), inBackground: true))
+        away.isWorking = false
+        guard case .foundRecords = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
+        try #require(await away.scheduler.isActive(away.launchJob))
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        let opened = try #require(away.session, "\(away.state) \(String(describing: away.lastFailure))")
+        await opened.lock()
+    }
+
     /// A return to the app while the home hangs: Found stays on the screen the whole time, and not for long without its buttons.
     @Test func foundRecordsStayWhileAReturnAsksAHomeThatHangs() async throws {
         let (fixture, phone, ceremonies, home, owner, _) = try await phoneWithUnsentChanges()

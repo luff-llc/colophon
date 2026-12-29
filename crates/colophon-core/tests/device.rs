@@ -648,6 +648,10 @@ fn records_from_before_the_devices_key_open_once_the_home_was_heard() {
         let s = launch(&mut m, facts(Some("L"), Some(note("L", true))));
         assert!(matches!(s.effects[..], [Effect::OpenLibrary { sync_first_ms: Some(2_000), .. }]), "{:?}", s.effects);
         assert_eq!(m.step(DeviceEvent::Opened { opened: unread() }, NOW).effects, at(60));
+        // One that the host starts itself, as after setting the records aside, waits like the first.
+        let mut own = m.clone();
+        let s = launch(&mut own, facts(Some("L"), Some(note("L", true))));
+        assert!(matches!(s.effects[..], [Effect::OpenLibrary { sync_first_ms: Some(10_000), .. }]), "{:?}", s.effects);
         assert_eq!(m.step(DeviceEvent::Wake, NOW).effects, vec![Effect::GatherFacts]);
         launch(&mut m, facts(Some("L"), Some(note("L", true))));
         let s = m.step(DeviceEvent::Opened { opened: opened("L") }, NOW);
