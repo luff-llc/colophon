@@ -487,10 +487,20 @@ object ColophonDevice {
             val session = ColophonSession(app.configuration(note, NoOwner))
             try { session.leave(endsPushes) } finally { session.shutdown() }
         }
-        note?.let { app.deviceSecrets.remove(it.account) }
+        note?.let { forgetKey(app, it.account) }
         // The records that stay are of keys this app knows: the one it keeps, and those noted.
         if (keyNote(app).current == null && app.own.memberKeyId() !in earlierMembers(app).orEmpty()) noteOwnKey(app)
         app.notes.clear()
+    }
+
+    /**
+     * Forgets the device key for [library], and first the count of pairings sealed with it: without its key that would close
+     * the first hour after the app came back. Whoever sits between two pairing devices can't make one of them leave.
+     */
+    private fun forgetKey(app: DeviceApp, library: String) {
+        // The mark goes first: a count without one still opens, one that is missing beside it counts as spent.
+        for (part in listOf("generation", "bin")) java.nio.file.Files.deleteIfExists(PairingLedgerFile.of(app.privateDirectory, library, part).toPath())
+        app.deviceSecrets.remove(library)
     }
 
     // A library removed this app's key
@@ -728,7 +738,7 @@ object ColophonDevice {
             if (kept) app.notes.read()?.takeIf { it.account == note.account }?.let { now -> onRecords(app, now) { app.rejoin(it) } }
             return false
         }
-        app.deviceSecrets.remove(note.account)
+        forgetKey(app, note.account)
         return true
     }
 

@@ -843,7 +843,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /**
      * The pairing ledger of this device for its library (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
      * core. Kept sealed under the device key in the private directory (`pairing-ledger-<library>.bin`), its generation
-     * recorded beside it (`.generation`). Each library has its own, so the count of one this device left never closes the next.
+     * recorded beside it (`.generation`). Each library has its own, and it goes when the device leaves that library.
      * A missing, edited or older ledger opens as a spent budget, for one hour from the first look at it. It records sessions
      * only, never a request.
      *
@@ -854,7 +854,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * another instance started is seen live (`pairing:busy`), and a change is sealed and written before the lock goes.
      */
     private var ledger: Triple<String, PairingFailureLimiter, ULong>? = null
-    private fun ledgerFile(account: String, part: String) = File(configuration.privateDirectory, "pairing-ledger-$account.$part")
+    private fun ledgerFile(account: String, part: String) = PairingLedgerFile.of(configuration.privateDirectory, account, part)
     private val ledgerLockFile = File(configuration.privateDirectory, "pairing-ledger.lock")
     private fun storedGeneration(account: String): ULong = AtomicFile.read(ledgerFile(account, "generation"), 64)?.toString(Charsets.UTF_8)?.trim()?.toULongOrNull() ?: 0uL
     private fun loadLedger(account: String): PairingFailureLimiter {

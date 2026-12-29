@@ -27,6 +27,11 @@ class MemoryDeviceSecrets : DeviceSecretStore {
     @Synchronized override fun remove(account: String) { keys.remove(account)?.fill(0) }
 }
 
+/** Where a session keeps the count of pairings for a library. */
+internal object PairingLedgerFile {
+    fun of(directory: File, library: String, part: String) = File(directory, "pairing-ledger-$library.$part")
+}
+
 /** Replaces a small private file atomically (write a sibling, sync, rename). */
 internal object AtomicFile {
     fun write(file: File, bytes: ByteArray) {
