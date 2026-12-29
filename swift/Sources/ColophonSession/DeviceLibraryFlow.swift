@@ -3270,6 +3270,8 @@ import os
             return nil
         } catch {
             recordFailure(error)
+            // The found records on the screen were read when they could be: they are shown as they are.
+            if case .foundRecords? = launchChecking { launchRecords = nil }
             return .failed(DeviceMachine.fault(for: error))
         }
     }

@@ -60,6 +60,7 @@ final class FaultyKeychainItems: KeychainItemStore, @unchecked Sendable {
     private var fault: (account: String, kind: Fault)?
 
     func fail(_ account: String, _ kind: Fault) { lock.withLock { fault = (account, kind) } }
+    func mend() { lock.withLock { fault = nil } }
     private func fault(of item: KeychainItem) -> Fault? { lock.withLock { fault?.account == item.account ? fault?.kind : nil } }
 
     func read(_ item: KeychainItem) throws -> SecretBytes? {

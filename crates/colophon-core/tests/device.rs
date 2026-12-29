@@ -686,6 +686,50 @@ fn records_from_before_the_devices_key_open_once_the_home_was_heard() {
 }
 
 #[test]
+fn found_records_stay_when_a_try_behind_them_cannot_read_the_device() {
+    let unread = || OpenedLibrary {
+        usable: false,
+        phase: OpenPhase::WaitingForApproval,
+        sync: SyncResult { behind: true, ..Default::default() },
+        ..opened("L")
+    };
+    let known = || facts(Some("L"), Some(note("L", true)));
+    let found = || {
+        let mut m = Device::default();
+        launch(&mut m, known());
+        m.step(DeviceEvent::Opened { opened: unread() }, NOW);
+        m
+    };
+    let failed = |m: &mut Device, fault: &Fault| m.step(DeviceEvent::Failed { fault: fault.clone() }, NOW);
+    for fault in [Fault::KeysUnavailable, Fault::DeviceFull, Fault::StorageUnavailable, Fault::Offline] {
+        for launched in [false, true] {
+            let mut m = found();
+            assert_eq!(m.step(DeviceEvent::Wake, NOW).effects, vec![Effect::GatherFacts]);
+            if launched {
+                launch(&mut m, known());
+            }
+            let s = failed(&mut m, &fault);
+            assert_eq!((s.state, s.notice), (DeviceState::FoundRecords, None), "{fault:?} {launched}");
+            assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: NOW + 60_000 } }]);
+            // It goes on trying, and opens when it can.
+            assert_eq!(m.step(DeviceEvent::Wake, NOW).effects, vec![Effect::GatherFacts]);
+            launch(&mut m, known());
+            let s = m.step(DeviceEvent::Opened { opened: opened("L") }, NOW);
+            assert!(matches!(s.state, DeviceState::Open { .. }), "{:?}", s.state);
+        }
+        // A launch that the person asked for says what stopped it.
+        let mut m = found();
+        launch(&mut m, known());
+        let s = failed(&mut m, &fault);
+        assert!(matches!(s.state, DeviceState::CannotOpen { .. }), "{fault:?} {:?}", s.state);
+    }
+    // One that only the person can do something about is said also then.
+    let mut m = found();
+    m.step(DeviceEvent::Wake, NOW);
+    assert!(matches!(failed(&mut m, &Fault::NewerFormat).state, DeviceState::CannotOpen { .. }));
+}
+
+#[test]
 fn a_waiting_device_keeps_its_code_up_when_the_home_is_away() {
     let mut m = Device::default();
     launch(&mut m, facts(None, Some(note("L", true))));
