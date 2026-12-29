@@ -768,8 +768,10 @@ class DeviceLibraryFlow(
         // this device, so a fault with no name of its own is the device's too.
         DeviceMachine.Effect.GatherFacts -> try { DeviceMachine.Events.launch(gather()) } catch (e: CancellationException) { throw e } catch (e: Exception) {
             if (over != DeviceMachine.State.FoundRecords) throw e
-            // One that names the library or its records is said.
-            val named = e is com.luff.colophon.AccountException || e is SessionError || e is StorageException
+            // One that names the library or its records is said. The engine's passing ones, which a session tries again, aren't.
+            val passes = e is com.luff.colophon.AccountException.Host || e is com.luff.colophon.AccountException.Unavailable ||
+                e is com.luff.colophon.AccountException.Reentered
+            val named = !passes && (e is com.luff.colophon.AccountException || e is SessionError || e is StorageException)
             DeviceMachine.Events.failed(DeviceMachine.fault(e).takeIf { named || it !is DeviceMachine.Fault.Unexpected } ?: DeviceMachine.Fault.StorageUnavailable)
         }
         // The request goes to the home's inbox and its answer is read there, before the waiting screen shows.

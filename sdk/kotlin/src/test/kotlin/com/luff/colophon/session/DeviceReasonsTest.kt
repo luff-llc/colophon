@@ -54,8 +54,13 @@ class DeviceReasonsTest {
     @Test
     fun aChangedRecordIsNoFaultOfTheDevice() {
         assertEquals<DeviceMachine.Fault>(DeviceMachine.Fault.StorageUnavailable, DeviceMachine.fault(StorageException.Unavailable("busy")))
-        for (error in listOf(StorageException.Conflict("a"), StorageException.InvalidPath("a"), StorageException.LimitExceeded()))
+        for (error in listOf(StorageException.Conflict("a"), StorageException.InvalidPath("a"), StorageException.LimitExceeded())) {
             assertTrue(DeviceMachine.fault(error) is DeviceMachine.Fault.Unexpected, "$error")
+            // A change it holds up says so.
+            assertEquals("unexpected", LibraryOutbox.waitingReason(error)?.code, "$error")
+        }
+        assertEquals("storageUnavailable", LibraryOutbox.waitingReason(StorageException.Unavailable("busy"))?.code)
+        assertEquals(null, LibraryOutbox.waitingReason(java.net.ConnectException("offline")))
     }
 
     @Test

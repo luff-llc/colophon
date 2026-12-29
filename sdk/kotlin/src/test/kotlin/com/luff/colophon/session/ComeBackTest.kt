@@ -282,12 +282,19 @@ class ComeBackTest {
         // The same where the library's own first record is another, or no record.
         val first = "authority/00000001.json"
         val genesis = asker.medium.read(first)
-        for (other in listOf("{}", "not a record")) {
+        // One founded with a kind of key that only a later version has isn't damaged.
+        val envelope = Json.obj(genesis.toString(Charsets.UTF_8))!!
+        val body = java.util.Base64.getDecoder().decode(envelope["body"] as String).toString(Charsets.UTF_8)
+        val laterBody = body.replace(Regex("\"form\":\"(raw|webauthn)\""), "\"form\":\"later\"")
+        assertTrue(laterBody != body)
+        val later = Json.write(envelope + ("body" to java.util.Base64.getEncoder().encodeToString(laterBody.toByteArray())))
+        for ((other, why) in listOf("{}" to "unexpected", "not a record" to "unexpected", later to "updateRequired")) {
             asker.restart()
             assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
             asker.medium.put(first, other.toByteArray())
             asker.flow.wake()
             assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
+            assertEquals(why, asker.flow.reason.value?.code)
             asker.medium.put(first, genesis)
         }
         asker.restart()

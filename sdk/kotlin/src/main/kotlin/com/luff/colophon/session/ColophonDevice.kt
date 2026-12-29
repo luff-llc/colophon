@@ -795,8 +795,10 @@ object DeviceAuthority {
     internal fun localLibrary(medium: RecordMedium, nowMs: Long): String? {
         if (!ColophonDevice.hasAuthority(medium)) return null
         val genesis = "authority/00000001.json"
-        return verify(mapOf(genesis to medium.read(genesis)), nowMs)
-            ?: throw com.luff.colophon.AccountException.Malformed("genesis", "This device could not verify the local library.")
+        val report = accountVerifyHistory(AuthorityObjects(listOf(ByteString(medium.read(genesis))), listOf(), listOf()), nowMs)
+        return report.account ?: throw if (report.kind == com.luff.colophon.StatusKind.NEWER_FORMAT)
+            com.luff.colophon.AccountException.NewerFormat(report.code, report.detail ?: "")
+            else com.luff.colophon.AccountException.Malformed(report.code, "This device could not verify the local library.")
     }
 
     /**

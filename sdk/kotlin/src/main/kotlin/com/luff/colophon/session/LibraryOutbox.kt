@@ -440,11 +440,14 @@ class LibraryOutbox(folder: File, private val secrets: DeviceSecretStore, capaci
         }
 
         /** Why a change the library may take later isn't in yet; null when the library's own state says it. */
-        internal fun waitingReason(error: Exception): LibraryReason? = when (DeviceMachine.fault(error)) {
+        internal fun waitingReason(error: Exception): LibraryReason? = when (val fault = DeviceMachine.fault(error)) {
             DeviceMachine.Fault.DeviceFull -> reason("deviceFull")
             DeviceMachine.Fault.KeysUnavailable -> reason("keysUnavailable")
             DeviceMachine.Fault.StorageUnavailable -> reason("storageUnavailable")
             DeviceMachine.Fault.NewerFormat -> reason("updateRequired")
+            // A record that isn't what it was, which the library's state doesn't say.
+            is DeviceMachine.Fault.Unexpected ->
+                if (error is StorageException) LibraryReason(mapOf("code" to "unexpected", "typeName" to fault.typeName)) else null
             else -> null
         }
 
