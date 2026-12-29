@@ -1214,6 +1214,12 @@ class ComeBackTest {
             fawn.restart()
             assertIs<LibraryFlowState.FoundRecords>(fawn.flow.state.value)
             assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
+            // A try that can't open the library's own copy says nothing else.
+            fawn.sealed = StorageException.Unavailable("busy")
+            fawn.flow.wake()
+            assertIs<LibraryFlowState.FoundRecords>(fawn.flow.state.value)
+            assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)
+            fawn.sealed = null
             fawn.flow.signInWithPasskey(address)
             // The home's own time by now: it recorded the change a moment later.
             assertTrue(assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(fawn.flow.notice.value).untilMs) in until..until + 5_000)

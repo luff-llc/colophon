@@ -284,7 +284,8 @@ class DeviceLibraryFlow(
     private val _reason = MutableStateFlow<LibraryReason?>(null)
     /**
      * Why the library can't open, or a reason over an open one (Not Syncing), from the core's closed list: words through
-     * [LibraryFlowWords.reason]. [notice] keeps the words of the Library page's own actions.
+     * [LibraryFlowWords.reason]. [notice] keeps the words of the Library page's own actions. Over found records it is what
+     * is wrong with this device, for whoever came back to the app: show it there too.
      */
     val reason: StateFlow<LibraryReason?> = _reason.asStateFlow()
     private val _wake = MutableStateFlow<DeviceMachine.Trigger?>(null)
@@ -643,7 +644,8 @@ class DeviceLibraryFlow(
         // A step a screen started is under way, or nothing waits: an open library has nothing to open again.
         if (state.value is LibraryFlowState.Open && _wake.value == null) return JobNext.Idle
         // The machine's own time came while something else runs: later, or nothing would try again.
-        if (lock.isLocked) return if (trigger == JobTrigger.TIME) JobNext.After(30_000) else JobNext.Idle
+        // Any other reason took that time's place, so it stands for it too.
+        if (lock.isLocked) return if (trigger == JobTrigger.TIME || _wake.value is DeviceMachine.Trigger.AtOrNetwork) JobNext.After(30_000) else JobNext.Idle
         if (state.value is LibraryFlowState.Starting || state.value is LibraryFlowState.OtherLibrary) return JobNext.Idle
         // A request past its end stops being checked.
         if ((state.value as? LibraryFlowState.Waiting)?.hasEnded(settings.now()) == true) return JobNext.Idle
@@ -702,8 +704,14 @@ class DeviceLibraryFlow(
                 }
                 else -> {}
             }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {} // Only words: the state stands.
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            // Only words: the state stands, and what it waits for too, where that was read before.
+            if (state.value is LibraryFlowState.FoundRecords) stillWaits()
+        }
     }
+
+    /** What this app was said to wait for stands until it can be read again. */
+    private fun stillWaits() { (saidBefore as? LibraryFlowNotice.WaitsToBeLetIn)?.let { _notice.value = it } }
 
     /** Does one effect; the event it answers, if any. [over]: where the machine stands meanwhile. */
     private suspend fun perform(effect: DeviceMachine.Effect, over: DeviceMachine.State): Map<String, Any?>? = when (effect) {
@@ -832,7 +840,7 @@ class DeviceLibraryFlow(
                 } catch (e: java.io.IOException) {
                     // What is on the screen, with the words over it, was read when it could be.
                     if (shown !is LibraryFlowState.FoundRecords && shown !is LibraryFlowState.Waiting) throw e
-                    _notice.value = saidBefore
+                    stillWaits()
                     shown
                 }
             }

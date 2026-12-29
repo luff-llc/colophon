@@ -3570,6 +3570,9 @@ import ColophonHosts
         away.isWorking = true
         let next = await away.launchPass(.time)
         #expect(next == .after(.seconds(30), inBackground: true))
+        // Any other reason to try takes the time's place, and stands for it.
+        let instead = await away.launchPass(.networkChange)
+        #expect(instead == .after(.seconds(30), inBackground: true))
         away.isWorking = false
         guard case .foundRecords = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
         try #require(await away.scheduler.isActive(away.launchJob))
@@ -3679,6 +3682,15 @@ import ColophonHosts
         await away.scheduler.fire(away.launchJob, .foreground)
         await away.scheduler.settled(away.launchJob)
         guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
+        #expect(away.notice != nil && away.notice != said)
+        // Closed, it stays closed at the tries that nobody asked for, and is said to whoever comes back again.
+        away.dismissNotice()
+        #expect(away.notice == said)
+        await away.scheduler.fire(away.launchJob, .time)
+        await away.scheduler.settled(away.launchJob)
+        #expect(away.notice == said)
+        await away.scheduler.fire(away.launchJob, .foreground)
+        await away.scheduler.settled(away.launchJob)
         #expect(away.notice != nil && away.notice != said)
         // The device can be read again and the home doesn't answer: what was said before is said again.
         items.mend()
