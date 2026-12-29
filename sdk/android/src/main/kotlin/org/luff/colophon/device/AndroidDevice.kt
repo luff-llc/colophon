@@ -31,6 +31,7 @@ import org.luff.colophon.session.AndroidSession
 import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * One LUFF app on this Android device, ready for `ColophonDevice` (Colophon 0.6). The app's member key is its own
@@ -69,7 +70,7 @@ object AndroidDevice {
     /**
      * The member key with the highest number in Keystore; the first has none. Keystore alone says which that is. Its list can
      * come back short or empty while it is busy, with no error, so a pick is asked for by name before it counts, and this
-     * object never goes back to a lower one: every call throws instead.
+     * process never goes back to a lower one than it used or made: every call throws instead.
      * [securityLevel] and [inSecureHardware] tell what keeps it, as in [KeystoreKeys]: not on the main thread.
      */
     class MemberKeys internal constructor(
@@ -78,10 +79,12 @@ object AndroidDevice {
         private val holds: (alias: String) -> Boolean,
         private val open: (prefix: String) -> KeystoreKeys,
         private val checkNew: () -> Unit,
+        /** The highest number any of these used or made in this process. */
+        private val floor: AtomicInteger,
     ) : ReplaceableKeyProvider {
         internal constructor(context: Context) : this(
             aliases = { store().aliases().toList().toSet() }, holds = { store().holds(it) },
-            open = { AndroidSession.memberKeys(context, it) }, checkNew = { KeystoreKeys.check(context, "$KEY_ALIAS.check") })
+            open = { AndroidSession.memberKeys(context, it) }, checkNew = { KeystoreKeys.check(context, "$KEY_ALIAS.check") }, floor = USED)
 
         private var opened: Pair<Int, KeystoreKeys>? = null
         val securityLevel: Int get() = current().securityLevel
@@ -95,12 +98,14 @@ object AndroidDevice {
             val aliases = aliases()
             // A pair whose making was cut short is none, and so is one still marked as being made.
             val number = numbers(aliases).filter { n -> listOf("signing", "agreement").all { "${prefix(n)}.$it" in aliases } && "${prefix(n)}.making" !in aliases }.maxOrNull() ?: 0
-            opened?.let { (last, keys) ->
-                if (number == last) return keys
-                check(number > last) { "Keystore's list of keys is short" }
-            }
+            check(number >= floor.get()) { "Keystore's list of keys is short" }
+            opened?.takeIf { it.first == number }?.let { return it.second }
             confirmNoneAfter(number, numbers(aliases).maxOrNull() ?: 0)
-            return open(prefix(number)).also { opened = number to it }
+            return open(prefix(number)).also { use(number, it) }
+        }
+        @Synchronized private fun use(number: Int, keys: KeystoreKeys) {
+            floor.accumulateAndGet(number, ::maxOf)
+            if (number >= (opened?.first ?: 0)) opened = number to keys
         }
         /** Throws where a pair after [number] can be used. Numbers leave no gap, so the first that Keystore holds nothing of ends them. */
         private fun confirmNoneAfter(number: Int, listed: Int) {
@@ -120,13 +125,16 @@ object AndroidDevice {
             withContext(Dispatchers.IO) {
                 var next = (numbers(aliases()).maxOrNull() ?: 0) + 1
                 while (holds("${prefix(next)}.signing") || holds("${prefix(next)}.agreement")) next++
-                open(prefix(next))
-            }.publicKeys()
+                val keys = open(prefix(next))
+                keys.publicKeys()
+                use(next, keys)
+            }
         }
         // Its name has no number, so it is never taken for a member key.
         override suspend fun checkReplace() = withContext(Dispatchers.IO) { checkNew() }
 
         private companion object {
+            val USED = AtomicInteger(0)
             fun store(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val NUMBERED = Regex(Regex.escape(KEY_ALIAS) + "\\.([0-9]+)\\.(?:signing|agreement)")
         }

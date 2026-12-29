@@ -13,6 +13,7 @@ import org.luff.colophon.KeystorePairs
 import org.luff.colophon.KeystorePresence
 import java.security.KeyPair
 import java.security.interfaces.ECPublicKey
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val KEY = "org.luff.colophon.device.member"
 
@@ -28,8 +29,8 @@ class MemberKeysTest {
         override fun checkPresence(alias: String, presence: KeystorePresence?) {}
         override fun securityLevel(alias: String) = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
         override fun delete(alias: String) { held.remove(alias) }
-        /** The app's keys, as a process that just started has them. */
-        fun keys() = AndroidDevice.MemberKeys({ held.keys.filterNot(omits).toSet() }, ::contains, { KeystoreKeys.over(this, it, softwareAllowed = false) }, {})
+        /** The app's keys, as a process that just started has them, or with [floor] another object in one that runs. */
+        fun keys(floor: AtomicInteger = AtomicInteger()) = AndroidDevice.MemberKeys({ held.keys.filterNot(omits).toSet() }, ::contains, { KeystoreKeys.over(this, it, softwareAllowed = false) }, {}, floor)
     }
     private suspend fun AndroidDevice.MemberKeys.id() = publicKeys().signing.toList()
     private suspend fun refused(body: suspend () -> Unit) {
@@ -66,6 +67,24 @@ class MemberKeysTest {
         for (keys in listOf(running, store.keys())) {
             val third = keys.id()
             assertNotEquals(first, third); assertNotEquals(second, third)
+        }
+    }
+
+    /** Right after a replacing the list leaves the new pair out, or everything: the replaced key isn't used once more, by no object of the process. */
+    @Test
+    fun aKeyJustMadeIsTheLowestFromThen() = runBlocking {
+        for (omits in listOf<(String) -> Boolean>({ it.startsWith("$KEY.1.") }, { true })) {
+            val store = Store()
+            val floor = AtomicInteger()
+            val keys = store.keys(floor); val other = store.keys(floor)
+            val first = keys.id()
+            assertEquals(first, other.id())
+            keys.replace()
+            store.omits = omits
+            for (one in listOf(keys, other)) refused { one.sign(ByteArray(1)) }
+            store.omits = { false }
+            assertNotEquals(first, keys.id())
+            assertEquals(keys.id(), other.id())
         }
     }
 
