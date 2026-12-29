@@ -421,7 +421,9 @@ public struct DeviceRequest: Sendable {
                                           expectedAccount: note.account)
             try await session.leave()
         }
-        try app.keychain.forget()
+        // The counts of pairings are sealed with the keys that go here: without those they would close the first hour after the
+        // app came back. Whoever sits between two pairing devices can't make one of them leave.
+        try PairingLedgerFiles.forget(in: app.privateContainer) { try app.keychain.forget() }
     }
 }
 

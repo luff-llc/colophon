@@ -1145,6 +1145,37 @@ class ComeBackTest {
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
     }
 
+    /** An app that let others in, left and came back lets the next one in at once: the count of its pairings went with it. */
+    @Test(timeout = 300_000)
+    fun anAppThatCameBackLetsOthersInAtOnce() = inWorld {
+        val others = ArrayList<Phone>()
+        suspend fun letsIn(name: String) {
+            val other = Phone(name, relay, passkey, base).also(others::add)
+            other.flow.start(); other.flow.askAnotherDevice(address)
+            val code = assertIs<LibraryFlowState.Waiting>(other.flow.state.value, "${other.flow.notice.value}").code
+            val asking = assertNotNull(owner.flow.read(code, RequestSource.RELAYED), "$name: ${owner.flow.letInProblem.value}")
+            assertTrue(owner.flow.confirmCheck(asking))
+            owner.flow.allow(asking)
+            assertNull(owner.flow.notice.value)
+        }
+        try {
+            letsIn("Fawn")
+            settled(library)
+            // Also when the hour was closed: whoever closed it can't make the app leave.
+            repeat(5) { library.abandonApproval(library.beginApproval(ByteArray(32)).pairing) }
+            assertEquals("pairing:limit", assertFailsWith<com.luff.colophon.AccountException.Refused> { library.beginApproval(ByteArray(32)) }.code)
+            val counts = listOf("bin", "generation").map { File(owner.dir, "session/pairing-ledger-${library.libraryId}.$it") }
+            assertTrue(counts.all { it.exists() }, "$counts")
+            owner.flow.leave()
+            assertTrue(counts.none { it.exists() }, "$counts")
+            owner.restart()
+            owner.flow.signInWithPasskey(address)
+            assertEquals(address.substringBefore(' '), owner.open().libraryId, "${owner.flow.notice.value}")
+            settled(library)
+            letsIn("Tawny")
+        } finally { others.forEach { runCatching { it.flow.session?.shutdown() }; it.dir.deleteRecursively() } }
+    }
+
     /** A request is another one's when only the time differs, and nothing else. */
     @Test
     fun aRequestSaysTheSameOnlyWithTheSameTermsAndKeys() {

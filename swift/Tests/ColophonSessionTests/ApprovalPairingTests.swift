@@ -169,6 +169,32 @@ import ColophonSession
         } catch AccountError.Refused(let code, _, _) { #expect(code == "pairing:limit") }
     }
 
+    /// Approving this device's own request pairs with nobody: five failed pairings don't stop it, and it takes none of them back.
+    @Test func itsOwnRequestNeitherAsksTheCountNorChangesIt() async throws {
+        let (first, second) = await world()
+        let own = Device(medium: first.medium, owner: first.owner)
+        await own.session.restore()
+        try #require(own.session.phase == .waitingForApproval)
+        for _ in 0..<5 {
+            let start = try await own.session.beginApproval(commitment: try await commitment(second.session))
+            try await own.session.abandonApproval(start.pairing)
+        }
+        let other = try await second.session.exportRequest()
+        func closed() async throws {
+            do {
+                _ = try await own.session.scanRequest(other)
+                Issue.record("a sixth ceremony started")
+            } catch AccountError.Refused(let code, _, _) { #expect(code == "pairing:limit") }
+        }
+        try await closed()
+        let count = try Data(contentsOf: ledgerFile(own, "bin")), mark = try Data(contentsOf: ledgerFile(own, "generation"))
+        try await own.session.approveOwnRequest()
+        #expect(own.session.phase == .ready)
+        #expect(try Data(contentsOf: ledgerFile(own, "bin")) == count)
+        #expect(try Data(contentsOf: ledgerFile(own, "generation")) == mark)
+        try await closed()
+    }
+
     /// The count belongs to a library: a device that spent it in one still lets devices into the next, in the same private
     /// container, and the first library's count is as it was.
     @Test func eachLibraryHasItsOwnCount() async throws {

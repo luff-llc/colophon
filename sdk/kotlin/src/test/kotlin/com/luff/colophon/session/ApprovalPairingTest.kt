@@ -258,6 +258,20 @@ class ApprovalPairingTest {
         } finally { open.forEach { it.session.shutdown() }; first.close(); second.close() }
     }
 
+    /** Stopped halfway through forgetting the count, the app is as before or has none: the mark goes first, then the count. */
+    @Test fun aCountForgottenHalfwayClosesNobodyOut() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            suspend fun start() { first.session.abandonApproval(first.session.beginApproval(commitment(second.session)).pairing) }
+            repeat(4) { start() }
+            assertTrue(ledgerFile(first, "generation").delete())
+            start()
+            assertEquals("pairing:limit", assertFailsWith<AccountException.Refused> { start() }.code, "without its mark the count still counts")
+            assertTrue(ledgerFile(first, "generation").delete()); assertTrue(ledgerFile(first, "bin").delete())
+            start()
+        } finally { first.close(); second.close() }
+    }
+
     /** A ledger that can't be read closes the hour, once: later attempts and relaunches don't start the hour again. */
     @Test fun aLostLedgerClosesOneHour() = runBlocking<Unit> {
         val (first, second) = world()

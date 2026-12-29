@@ -27,6 +27,38 @@ class MemoryDeviceSecrets : DeviceSecretStore {
     @Synchronized override fun remove(account: String) { keys.remove(account)?.fill(0) }
 }
 
+/** Where the sessions of an app keep the count of pairings for each library, and the one lock they change it under. */
+internal object PairingLedgerFiles {
+    /** A JVM can't hold two file locks on one file, so sessions in one process wait here first. */
+    private val monitors = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    fun of(directory: File, library: String, part: String) = File(directory, "pairing-ledger-$library.$part")
+
+    fun <T> locked(directory: File, body: () -> T): T {
+        directory.mkdirs()
+        val file = File(directory, "pairing-ledger.lock")
+        synchronized(monitors.computeIfAbsent(file.canonicalPath) { Any() }) {
+            java.nio.channels.FileChannel.open(file.toPath(), java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE).use { channel ->
+                return channel.lock().use { body() }
+            }
+        }
+    }
+
+    /**
+     * Forgets [library]'s count, then its device key by [forgetKey], in one step for the other sessions. A count that can't be
+     * deleted keeps no key here: it then closes the first hour after the app came back.
+     */
+    fun forget(directory: File, library: String, forgetKey: () -> Unit) {
+        try {
+            locked(directory) {
+                // The mark goes first: a count without one still opens, one that is missing beside it counts as spent.
+                for (part in listOf("generation", "bin")) Files.deleteIfExists(of(directory, library, part).toPath())
+                forgetKey()
+            }
+        } catch (_: java.io.IOException) { forgetKey() }
+    }
+}
+
 /** Replaces a small private file atomically (write a sibling, sync, rename). */
 internal object AtomicFile {
     fun write(file: File, bytes: ByteArray) {

@@ -155,7 +155,10 @@ final class FaultyKeychainItems: KeychainItemStore, @unchecked Sendable {
 
         owner.stopSync()
         sibling.stopSync()
+        let counts = { try FileManager.default.contentsOfDirectory(atPath: a.privateContainer.path).filter { $0.hasPrefix("pairing-ledger-") } }
+        #expect(try !counts().isEmpty, "the owner let another device in")
         try await ColophonDevice.leave(a)
+        #expect(try counts().isEmpty)
         guard case .noAccount = try await ColophonDevice.open(b) else {
             Issue.record("leaving should clear the shared account note")
             return

@@ -1755,7 +1755,7 @@ actor SessionWorker {
     /// The pairing ledger of this device for its library (§7.3): five failed sessions an hour and one ceremony at a time,
     /// enforced by the core. Kept sealed under the device key in the private container (`pairing-ledger-<library>.bin`),
     /// with its generation recorded beside it (`.generation`). Each library has its own, so the count of one this device
-    /// left never closes the next. A library's ledger stays when the device leaves it. Neither file there is a library's
+    /// left never closes the next. It stays while the device keeps the library's device key, and `ColophonDevice.leave`, which forgets that key, removes this app's. Neither file there is a library's
     /// first ceremony on this device, also after an update from a version that kept one ledger for all: it starts with
     /// nothing counted. A ledger that is missing beside its generation, edited, older or under another device key (an app that forgot its keys, `DeviceKeychain.forget()`, and joined
     /// the same library again) opens as a spent budget, for an hour. It records sessions only, never a request.
@@ -1769,7 +1769,6 @@ actor SessionWorker {
     private func ledgerFile(_ account: String, _ part: String) -> URL {
         configuration.privateContainer.appendingPathComponent("pairing-ledger-\(account).\(part)")
     }
-    private var ledgerLockURL: URL { configuration.privateContainer.appendingPathComponent("pairing-ledger.lock") }
 
     /// The run of a program that started the live ceremony, kept beside the ledger. An app runs once at a time, so a
     /// ceremony of an earlier run of the same app is one nobody can finish any more. An extension can run several times at
@@ -1817,34 +1816,26 @@ actor SessionWorker {
     /// Runs `body` on the ledger under the cross-instance lock; a change it made is persisted before the lock is released,
     /// also when it throws.
     private func withLedger<T>(_ account: String, _ body: (PairingFailureLimiter) throws -> T) throws -> T {
-        try FileManager.default.createDirectory(at: configuration.privateContainer, withIntermediateDirectories: true)
-        let fd = open(ledgerLockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw SessionError.notReady }
-        defer { close(fd) }
-        let activity = LockActivity.hold("Colophon pairing ledger lock")
-        defer { activity.release() }
-        try LockActivity.admitLock()
-        defer { LockActivity.releaseLock() }
-        while flock(fd, LOCK_EX) != 0 { guard errno == EINTR else { throw SessionError.notReady } }
-        defer { flock(fd, LOCK_UN) }
-        var limiter: PairingFailureLimiter
-        // The held ledger is current when the store still has the generation it was loaded or persisted at; its own
-        // later changes (a confirmed pairing's release) are then kept. Otherwise another instance wrote: reload.
-        if let held = ledger, held.account == account, held.base == storedGeneration(account) { limiter = held.limiter }
-        else { limiter = try loadLedger(account) }
-        // Also a ledger that opened as spent is kept: its hour runs from now, not from every later look at it.
-        let before = storedGeneration(account)
-        try endCeremonyLeftBehind(account, limiter)
-        let wasLive = try limiter.isLive(nowMs: nowMs)
-        do {
-            let out = try body(limiter)
-            // Before the ledger says that a ceremony is live.
-            if !wasLive, try limiter.isLive(nowMs: nowMs) { try AtomicFile.write(JSONEncoder().encode(programRun), to: ledgerFile(account, "run")) }
-            if try limiter.generation() != before { try keepLedger(account, limiter) }
-            return out
-        } catch {
-            if (try? limiter.generation()) != before { try? keepLedger(account, limiter) }
-            throw error
+        try PairingLedgerFiles.locked(in: configuration.privateContainer) {
+            var limiter: PairingFailureLimiter
+            // The held ledger is current when the store still has the generation it was loaded or persisted at; its own
+            // later changes (a confirmed pairing's release) are then kept. Otherwise another instance wrote: reload.
+            if let held = ledger, held.account == account, held.base == storedGeneration(account) { limiter = held.limiter }
+            else { limiter = try loadLedger(account) }
+            // Also a ledger that opened as spent is kept: its hour runs from now, not from every later look at it.
+            let before = storedGeneration(account)
+            try endCeremonyLeftBehind(account, limiter)
+            let wasLive = try limiter.isLive(nowMs: nowMs)
+            do {
+                let out = try body(limiter)
+                // Before the ledger says that a ceremony is live.
+                if !wasLive, try limiter.isLive(nowMs: nowMs) { try AtomicFile.write(JSONEncoder().encode(programRun), to: ledgerFile(account, "run")) }
+                if try limiter.generation() != before { try keepLedger(account, limiter) }
+                return out
+            } catch {
+                if (try? limiter.generation()) != before { try? keepLedger(account, limiter) }
+                throw error
+            }
         }
     }
     /// The joining device: a code-path pairing for its own member key. Send `commitment()` with the request.
@@ -1913,6 +1904,18 @@ actor SessionWorker {
             let at = nowMs
             let pairing = try withLedger(account) { try AccountPairing.scanRequest(account: account, request: data, limiter: $0, nowMs: at) }
             return ScannedRequest(request: Self.accessRequest(try accountRequestInfo(raw: data)), pairing: pairing)
+        }
+    }
+    /// This device's own request, for its library's key here to sign: there is no second device to pair with, so what other
+    /// pairings failed doesn't count.
+    func ownRequest(_ data: Data) async throws -> ScannedRequest {
+        try await gated {
+            if engine == nil { _ = try await reconcile() }
+            guard let account = accountID, let memberID else { throw SessionError.notReady }
+            let request = Self.accessRequest(try accountRequestInfo(raw: data))
+            guard request.id == memberID else { throw SessionError.invalidCommand }
+            return ScannedRequest(request: request, pairing: try AccountPairing.scanRequest(account: account, request: data,
+                                                                                           limiter: PairingFailureLimiter.fresh(), nowMs: nowMs))
         }
     }
     /// The approving device got a request that something else carried (§9.1). Nothing is stored about it; the result's

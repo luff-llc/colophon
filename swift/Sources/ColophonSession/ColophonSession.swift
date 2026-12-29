@@ -473,7 +473,7 @@ import Observation
         guard phase == .waitingForApproval else { throw SessionError.invalidCommand }
         let raw = try await exportRequest()
         if let expected, raw != expected { throw SessionError.invalidCommand }
-        let scanned = try await scanRequest(raw)
+        let scanned = try await worker.ownRequest(raw)
         guard scanned.request.id == member else { throw SessionError.invalidCommand }
         try await approve(scanned.request, pairing: scanned.pairing)
     }
