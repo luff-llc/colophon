@@ -429,8 +429,10 @@ import os
 
     /// The machine's wake (a timer or the network) or a return to the app: the machine decides whether that tries
     /// again, and from where.
-    private func launchPass(_ trigger: JobTrigger) async -> JobNext {
-        guard allowsDeviceLibraryActions, !isWorking, downloading == nil else { return .idle }
+    func launchPass(_ trigger: JobTrigger) async -> JobNext {
+        guard allowsDeviceLibraryActions else { return .idle }
+        // The machine's own time came while something else runs: later, or nothing would try again.
+        guard !isWorking, downloading == nil else { return trigger == .time ? .after(.seconds(30), inBackground: true) : .idle }
         // iCloud had stopped sending the library's files: coming back to the app asks again, as Try Again does.
         if trigger == .foreground, iCloudStopped {
             await performLaunch(quietPasskey: false)
@@ -445,6 +447,9 @@ import os
         }
         isWorking = true
         defer { isWorking = false }
+        // Found records stay in front of the person, with what was said over them, unless the launch ends elsewhere.
+        if case .foundRecords = state { launchChecking = state }
+        defer { launchChecking = nil }
         await drive(trigger == .foreground ? .foreground : .wake)
         return .idle
     }
@@ -3081,7 +3086,8 @@ import os
         case .starting:
             // Never over the journey's screens: the machine knows nothing of them.
             if case .otherLibrary = state { return }
-            if launchChecking == nil { state = .starting }
+            if launchChecking != nil { return }
+            state = .starting
         case .signingIn:
             state = .signingIn
         case .open(let library, let arrival):
@@ -3115,6 +3121,7 @@ import os
                                 memberID: note?.memberID)
                 await foundRecords(records)
             }
+            if shown == nil, case .foundRecords? = launchChecking { return }
         case .otherLibrary:
             // `arriveAtPair` showed the journey's screen.
             dropPendingCandidate()
@@ -3217,11 +3224,11 @@ import os
                 pendingCandidate = created
                 openedNow = true
                 return .created(library: library)
-            case .openLibrary(let library, let owner, let syncBrieflyMs, let switchingFrom):
+            case .openLibrary(let library, let owner, let syncBrieflyMs, let syncFirstMs, let switchingFrom):
                 // A launch into a library a saved answer chose shows its rows already (`showOpeningScreen(answered:)`).
                 if switchingFrom != nil || (openingScreenOf != library && launchSelected != nil) { openingScreen = nil }
                 else if launchSelected == nil { showOpeningScreen(of: library, in: app, selected: library) }
-                return try await openLibrary(library, owner: owner, syncBrieflyMs: syncBrieflyMs, switchingFrom: switchingFrom,
+                return try await openLibrary(library, owner: owner, syncBrieflyMs: syncBrieflyMs, syncFirstMs: syncFirstMs, switchingFrom: switchingFrom,
                                              listing: switchingFrom == nil ? listing : nil)
             case .finishNote(let library):
                 guard let candidate = try await finishUnfinishedLibrary(library) else {
@@ -3363,8 +3370,9 @@ import os
 
     /// Opens the engine for the device's library and runs the launch's short sync. Opening never waits on the home past
     /// `syncBrieflyMs`: a home that takes the connection and never answers held launch on the skeleton for 40 s and
-    /// more. Past it the app opens from this device's copy, and the pass goes on behind it.
-    private func openLibrary(_ library: String, owner: DeviceMachine.Owner, syncBrieflyMs: Int64?,
+    /// more. Past it the app opens from this device's copy, and the pass goes on behind it. A copy from before the device
+    /// got its key opens nothing: then it waits `syncFirstMs`.
+    private func openLibrary(_ library: String, owner: DeviceMachine.Owner, syncBrieflyMs: Int64?, syncFirstMs: Int64?,
                              switchingFrom: String?, listing: [MediumEntry]?) async throws -> DeviceMachine.Event {
         if let opened = pendingOpened {
             // The passkey opened it already.
@@ -3433,7 +3441,8 @@ import os
             } else if let syncBrieflyMs {
                 let waited = ContinuousClock.now
                 let pass = Task { await candidate.syncNow() }
-                let inTime = await Self.finishes(pass, within: .milliseconds(syncBrieflyMs))
+                let limit = candidate.phase == .waitingForApproval ? syncFirstMs ?? syncBrieflyMs : syncBrieflyMs
+                let inTime = await Self.finishes(pass, within: .milliseconds(limit))
                 OpenTiming.note("launch.syncWait", since: waited, detail: inTime ? "finished" : "behind")
                 if inTime {
                     sync = Self.syncResult(of: candidate, passed: await pass.value)
