@@ -290,7 +290,8 @@ pub enum Effect {
         with_home: bool,
     },
     /// Open the engine for `library` and, when `sync_briefly_ms` is set, run one sync pass waiting
-    /// at most that long; report [`DeviceEvent::Opened`], `WaitingForApproval` or `Failed`.
+    /// at most that long (`sync_first_ms` where the app's copy waits for approval: it opens nothing
+    /// before the home was heard); report [`DeviceEvent::Opened`], `WaitingForApproval` or `Failed`.
     #[serde(rename_all = "camelCase")]
     OpenLibrary {
         /// The library.
@@ -299,6 +300,8 @@ pub enum Effect {
         owner: Owner,
         /// The short sync's allowance.
         sync_briefly_ms: Option<u64>,
+        /// The allowance where the app's own copy doesn't have this device's key yet.
+        sync_first_ms: Option<u64>,
         /// The app's storage is the kept library's, switching from this earlier one.
         switching_from: Option<String>,
     },
@@ -542,6 +545,10 @@ pub struct Device {
     /// The open in progress came from a passkey.
     #[serde(default)]
     by_passkey: bool,
+    /// The records found are of the library the device's note names, and wait for its home to say that
+    /// this device is in: the launch tries again when that may have changed.
+    #[serde(default)]
+    found_wait_for_home: bool,
     retry_delay_s: u64,
 }
 
@@ -554,6 +561,7 @@ impl Default for Device {
             before: None,
             quiet_passkey_tried: false,
             by_passkey: false,
+            found_wait_for_home: false,
             retry_delay_s: FIRST_RETRY_S,
         }
     }
@@ -561,6 +569,8 @@ impl Default for Device {
 
 /// How long a launch waits for the home before it opens from the device's copy.
 pub const LAUNCH_SYNC_ALLOWANCE_MS: u64 = 2_000;
+/// How long it waits where that copy opens nothing yet, as one from before the device got its key.
+pub const FIRST_SYNC_ALLOWANCE_MS: u64 = 10_000;
 const FIRST_RETRY_S: u64 = 30;
 const LONGEST_RETRY_S: u64 = 300;
 
@@ -595,7 +605,7 @@ impl Device {
                     f.records.present && (kept.is_none() || kept != f.records.library.as_ref())
                 });
                 if found {
-                    self.state = DeviceState::FoundRecords;
+                    self.found_records(&mut effects);
                 } else {
                     self.state = DeviceState::WaitingForDevice {
                         cannot_reach_home: false,
@@ -617,6 +627,7 @@ impl Device {
                         reason: Reason::Offline { .. } | Reason::HomeBusy { .. }
                     }
                 ) || matches!(self.state, DeviceState::WaitingForDevice { .. })
+                    || self.found_waits()
                 {
                     self.relaunch(&mut effects);
                 }
@@ -660,7 +671,7 @@ impl Device {
                     DeviceState::WaitingForDevice { .. } | DeviceState::AppsNotAnswering { .. } => {
                         true
                     }
-                    _ => false,
+                    _ => self.found_waits(),
                 };
                 if again {
                     self.relaunch(&mut effects);
@@ -673,6 +684,24 @@ impl Device {
             notice: self.notice.clone(),
             effects,
         }
+    }
+
+    /// The app's own copy of its library opens nothing for this device yet. Its home may say otherwise later.
+    fn found_records(&mut self, effects: &mut Vec<Effect>) {
+        self.state = DeviceState::FoundRecords;
+        self.found_wait_for_home = self.facts.as_ref().is_some_and(|f| {
+            f.current_note()
+                .is_some_and(|n| n.has_home && f.records.library.as_ref() == Some(&n.library))
+        });
+        if self.found_wait_for_home {
+            effects.push(Effect::Wake {
+                trigger: Trigger::HomeEventOrForeground,
+            });
+        }
+    }
+
+    fn found_waits(&self) -> bool {
+        self.found_wait_for_home && self.state == DeviceState::FoundRecords
     }
 
     /// Asks the host for fresh facts; it answers with [`DeviceEvent::Launch`]. The screen stays as
@@ -689,6 +718,7 @@ impl Device {
         }
         self.notice = None;
         self.state = DeviceState::Starting;
+        self.found_wait_for_home = false;
         let current = facts.current_note().cloned();
 
         if facts.records.present {
@@ -825,7 +855,7 @@ impl Device {
         let member_ok = opened.member == facts.member_key || facts.member_key.is_none();
         if !(member_ok && opened.library == expected && opened.usable) {
             if opened.phase == OpenPhase::WaitingForApproval && facts.records.present {
-                self.state = DeviceState::FoundRecords;
+                self.found_records(effects);
                 return;
             }
             let reason = match opened.phase {
@@ -995,6 +1025,7 @@ fn open_effect(note: &DeviceNote, facts: &DeviceFacts, switching_from: Option<St
         library: note.library.clone(),
         owner,
         sync_briefly_ms: note.has_home.then_some(LAUNCH_SYNC_ALLOWANCE_MS),
+        sync_first_ms: note.has_home.then_some(FIRST_SYNC_ALLOWANCE_MS),
         switching_from,
     }
 }

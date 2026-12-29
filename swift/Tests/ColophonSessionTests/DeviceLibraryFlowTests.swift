@@ -3507,6 +3507,55 @@ import ColophonHosts
         await updated.lock()
     }
 
+    /// An app whose records are from before the device got its key opens when its home was heard: at the return to the app
+    /// where the home was away, and at once where it takes longer than a launch waits for one otherwise.
+    @Test func recordsFromBeforeTheKeyOpenOnceTheHomeAnswers() async throws {
+        let (fixture, phone, ceremonies, home, owner, _) = try await phoneWithUnsentChanges()
+        await owner.lock()
+        let first = fixture.app("First", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(first, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        await session.lock()
+
+        var second = phone
+        second.keychain = first.keychain
+        home.online = false
+        let away = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
+        await away.start()
+        guard case .foundRecords = away.state else { Issue.record("expected records nothing opens: \(away.state)"); return }
+        home.online = true
+        try #require(await away.scheduler.isActive(away.launchJob))
+        await away.scheduler.setMode(.backgroundIdle)
+        await away.scheduler.setMode(.foreground)
+        await away.scheduler.settled(away.launchJob)
+        let opened = try #require(away.session, "\(away.state) \(String(describing: away.lastFailure))")
+        #expect(await opened.syncNow())
+        await opened.lock()
+    }
+
+    @Test func aSlowHomeIsWaitedForWhereTheRecordsOpenNothingYet() async throws {
+        let (fixture, phone, ceremonies, home, owner, _) = try await phoneWithUnsentChanges()
+        await owner.lock()
+        let first = fixture.app("First", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(first, named: "First", ceremonies: ceremonies)
+        await flow.start()
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(await session.syncNow())
+        await session.lock()
+
+        var second = phone
+        second.keychain = first.keychain
+        second.homeTransport = SlowAtFirst(home, by: .seconds(3))
+        let slow = fixture.flow(second, named: "Phone", ceremonies: ceremonies)
+        await slow.start()
+        let opened = try #require(slow.session, "\(slow.state) \(String(describing: slow.lastFailure))")
+        await opened.lock()
+    }
+
     /// Where the library's changes wait, the restored phone can't remove its old key by itself, and doesn't offer it.
     @Test func whereChangesWaitTheRestoredPhoneOffersNoRemoval() async throws {
         let (fixture, phone, ceremonies, _, owner, old) = try await phoneWithUnsentChanges()
@@ -7045,6 +7094,17 @@ import ColophonHosts
             parts.scheme = "http"; parts.host = "127.0.0.1"; parts.port = Int(try #require(listener.port).rawValue)
             return try await inner.send(HttpRequest(ticket: request.ticket, home: request.home, method: request.method, url: try #require(parts.string),
                                                     headers: request.headers, body: request.body))
+        }
+    }
+
+    /// A home that takes its time over the first request, longer than a launch waits for it.
+    private actor SlowAtFirst: HomeTransport {
+        private let home: any HomeTransport
+        private var wait: Duration?
+        init(_ home: any HomeTransport, by wait: Duration) { self.home = home; self.wait = wait }
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            if let first = wait { wait = nil; try await Task.sleep(for: first) }
+            return try await home.send(request)
         }
     }
 

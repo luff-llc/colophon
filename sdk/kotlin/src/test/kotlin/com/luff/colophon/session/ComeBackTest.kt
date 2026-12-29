@@ -201,6 +201,25 @@ class ComeBackTest {
         settled(asker.open())
     }
 
+    /** It starts again while it waits beside its records: let in meanwhile, it opens on the return to the app, and unreached before that it goes on waiting. */
+    @Test(timeout = 300_000)
+    fun anAppLetInWhileItWasAwayOpensOnTheReturn() = inWorld {
+        library.revoke(asker.keys.id)
+        settled(library)
+        asker.open().syncNow()
+        asker.flow.askToBeLetInAgain()
+        letIn()
+        settled(library)
+        asker.online = false
+        asker.restart()
+        assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}")
+        asker.flow.foreground()
+        assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}")
+        asker.online = true
+        asker.flow.foreground()
+        assertEquals(library.libraryId, asker.open().libraryId)
+    }
+
     /** The app has read its own removal, and asks from that screen. */
     @Test(timeout = 300_000)
     fun anAppThatReadItsRemovalAsksAgain() = inWorld {

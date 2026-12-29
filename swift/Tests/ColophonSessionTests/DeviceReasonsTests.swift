@@ -98,7 +98,7 @@ struct DeviceReasonsTests {
         let facts = DeviceMachine.Facts(records: .init(present: true, library: "lib"), note: note, memberKey: "member",
                                         hasOwnerKey: true, testLibrary: false)
         let opening = try machine.step(.launch(facts), now: now)
-        let opens: Bool = if case .openLibrary(library: "lib", owner: .ownerKey, syncBrieflyMs: 2_000, switchingFrom: nil) = opening.effects.first { true } else { false }
+        let opens: Bool = if case .openLibrary(library: "lib", owner: .ownerKey, syncBrieflyMs: 2_000, syncFirstMs: 10_000, switchingFrom: nil) = opening.effects.first { true } else { false }
         #expect(opens)
         let failed = try machine.step(.failed(.offline), now: now)
         guard case .cannotOpen(.offline(let at)) = failed.state else { Issue.record("not offline: \(failed.state)"); return }

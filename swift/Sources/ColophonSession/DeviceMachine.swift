@@ -300,7 +300,7 @@ struct DeviceMachine: Sendable {
     enum Effect: Decodable, Sendable {
         case tryQuietPasskey
         case makeLibrary(withHome: Bool)
-        case openLibrary(library: String, owner: Owner, syncBrieflyMs: Int64?, switchingFrom: String?)
+        case openLibrary(library: String, owner: Owner, syncBrieflyMs: Int64?, syncFirstMs: Int64?, switchingFrom: String?)
         case finishNote(library: String)
         case discardStaleNote
         case arriveAtPair(earlier: String, kept: String)
@@ -316,7 +316,7 @@ struct DeviceMachine: Sendable {
         case unknown(String)
 
         private enum Keys: String, CodingKey {
-            case kind, withHome, library, owner, syncBrieflyMs, switchingFrom, earlier, kept, trigger, typeName
+            case kind, withHome, library, owner, syncBrieflyMs, syncFirstMs, switchingFrom, earlier, kept, trigger, typeName
         }
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
@@ -328,6 +328,7 @@ struct DeviceMachine: Sendable {
                 self = .openLibrary(library: try c.decode(String.self, forKey: .library),
                                     owner: try c.decode(Owner.self, forKey: .owner),
                                     syncBrieflyMs: try c.decodeIfPresent(Int64.self, forKey: .syncBrieflyMs),
+                                    syncFirstMs: try c.decodeIfPresent(Int64.self, forKey: .syncFirstMs),
                                     switchingFrom: try c.decodeIfPresent(String.self, forKey: .switchingFrom))
             case "finishNote": self = .finishNote(library: try c.decode(String.self, forKey: .library))
             case "discardStaleNote": self = .discardStaleNote
