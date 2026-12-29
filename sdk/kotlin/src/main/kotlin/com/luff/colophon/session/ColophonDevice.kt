@@ -538,8 +538,8 @@ object ColophonDevice {
     private class KeyNote(val members: List<String>?, val unknown: Boolean, val current: String?)
     private fun keyNoteFile(app: DeviceApp) = File(app.own.privateDirectory, "library-earlier-keys.json")
     private fun keyNote(app: DeviceApp): KeyNote {
-        val file = keyNoteFile(app).takeIf { it.isFile } ?: return KeyNote(listOf(), unknown = false, current = null)
-        val o = runCatching { Json.obj(file.readText()) }.getOrNull()
+        val o = try { Json.obj(java.nio.file.Files.readAllBytes(keyNoteFile(app).toPath()).toString(Charsets.UTF_8)) }
+            catch (_: java.nio.file.NoSuchFileException) { return KeyNote(listOf(), unknown = false, current = null) } catch (_: Exception) { null }
         return KeyNote((o?.get("members") as? List<*>)?.filterIsInstance<String>(), unknown = o == null || o["unknown"] == true, current = o?.string("current"))
     }
     private fun noteKeys(app: DeviceApp, members: List<String>, unknown: Boolean, current: String?) = AtomicFile.write(keyNoteFile(app),

@@ -22,6 +22,8 @@ import org.luff.colophon.KeystorePresence
 import org.luff.colophon.keys.PasskeyProvider
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.Base64
@@ -76,15 +78,16 @@ class KeystoreDeviceSecrets(private val directory: File, private val wrappingKey
         return File(directory, "$account.key")
     }
 
-    @Synchronized override fun key(account: String): SecretBytes {
+    override fun key(account: String): SecretBytes = synchronized(ONE_AT_A_TIME) {
         val f = file(account)
-        if (f.isFile) {
-            val stored = f.readBytes()
+        // Only a file that isn't there is none: one that can't be read throws.
+        val stored = try { Files.readAllBytes(f.toPath()) } catch (_: NoSuchFileException) { null }
+        if (stored != null) {
             // Only a file that is no sealed key, or was sealed with a wrapping key that is gone, gives way to a fresh one. Any other
             // failure is Keystore's for now: what is sealed with the key here, unsent changes too, still opens with it.
             val opened = if (stored.size != SEALED) null else try { open(stored) } catch (_: AEADBadTagException) { null
             } catch (e: Exception) { throw StorageException.Unavailable("cannot open the device key: ${e.message}") }
-            if (opened != null) return SecretBytes.adopt(opened)
+            if (opened != null) return@synchronized SecretBytes.adopt(opened)
         }
         val fresh = ByteArray(32).also(SecureRandom()::nextBytes)
         try {
@@ -96,10 +99,10 @@ class KeystoreDeviceSecrets(private val directory: File, private val wrappingKey
             fresh.fill(0)
             throw if (e is StorageException) e else StorageException.Unavailable("cannot store the device key: ${e.message}")
         }
-        return SecretBytes.adopt(fresh)
+        SecretBytes.adopt(fresh)
     }
 
-    @Synchronized override fun remove(account: String) { file(account).delete() }
+    override fun remove(account: String) { synchronized(ONE_AT_A_TIME) { file(account).delete() } }
 
     private fun seal(key: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -115,9 +118,11 @@ class KeystoreDeviceSecrets(private val directory: File, private val wrappingKey
     companion object {
         /** IV, key and tag. */
         private const val SEALED = 12 + 32 + 16
+        /** For the whole process, whatever object asks: two first uses at once would each make a key, and one of them be lost. An app uses it from one process. */
+        private val ONE_AT_A_TIME = Any()
 
         /** An AES-256-GCM key in Android Keystore under `alias`, created on first use (randomized IVs, no user authentication). */
-        fun androidKeystoreKey(alias: String): () -> SecretKey = {
+        fun androidKeystoreKey(alias: String): () -> SecretKey = { synchronized(ONE_AT_A_TIME) {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             (store.getKey(alias, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
                 init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -125,7 +130,7 @@ class KeystoreDeviceSecrets(private val directory: File, private val wrappingKey
                     .setKeySize(256).build())
                 generateKey()
             }
-        }
+        } }
     }
 }
 

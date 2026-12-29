@@ -190,7 +190,8 @@ internal fun KeyStore.holds(alias: String): Boolean = containsAlias(alias) || ge
 
 /** Throws unless [alias] is gone afterwards. */
 internal fun KeyStore.deleteForSure(alias: String) {
-    if (holds(alias)) deleteEntry(alias)
+    // Asked for also where nothing seems to be there: deleting a missing entry is no error, and one that can't be read goes too.
+    deleteEntry(alias)
     check(!holds(alias)) { "Keystore still holds $alias" }
 }
 
