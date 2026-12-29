@@ -8,13 +8,14 @@ try {
     const log = Bun.stripANSI(await readFile(path, "utf8"));
     if (/Test run with \d+ tests?(?: in \d+ suites?)? failed/.test(log)) throw new Error("Swift tests failed");
     // Swift Testing includes skipped tests in each bundle's total. Count completed tests across bundles.
-    const runs = [...log.matchAll(/^✔ Test run with (\d+) tests?(?: in \d+ suites?)? passed/gm)];
+    // One that meets an issue its test names as known (`withKnownIssue`) passes too, marked ━, and so does its run.
+    const runs = [...log.matchAll(/^[✔━] Test run with (\d+) tests?(?: in \d+ suites?)? passed/gm)];
     const reported = runs.reduce((n, run) => n + Number(run[1]), 0);
     const skips = log.match(/^➜ Test .+ skipped\b.*$/gm) ?? [];
-    count = log.match(/^✔ Test (?!run with ).+ passed after /gm)?.length ?? 0;
+    count = log.match(/^[✔━] Test (?!run with ).+ passed after /gm)?.length ?? 0;
     if (count + skips.length !== reported || (log.match(/^◇ Test run started\./gm)?.length ?? 0) > runs.length)
       throw new Error("Incomplete Swift test results");
-    for (const skip of skips) console.error(skip);
+    for (const line of [...skips, ...(log.match(/^━ Test .+ recorded a known issue .*$/gm) ?? [])]) console.error(line);
     if (process.env.CI && skips.some(s => !s.startsWith("➜ Test aThrowawayLibraryLivesOnTwoRealHomesMovesToOneAndDropsTheOther() skipped")))
       throw new Error("Unexpected skipped Swift test in CI");
   } else if (kind === "bun") {
