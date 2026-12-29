@@ -530,10 +530,12 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
         self.homeEndpoints = homeEndpoints
         letsInOnly = nil
     }
-    /// It lets `member` in by `request` and does nothing beside it.
-    func letsIn(_ member: String, by request: Data) -> Bool {
-        guard let letsInOnly, admits.map(\.id) == [member] else { return false }
-        return Data(base64Encoded: letsInOnly) == request
+    /// The request by which it lets `member` in, when it does nothing beside it and that says the same as `request`: a
+    /// sign-in with the passkey makes its request anew each time.
+    func ownRequest(of member: String, like request: Data) -> Data? {
+        guard let letsInOnly, admits.map(\.id) == [member], let own = Data(base64Encoded: letsInOnly),
+              OwnRequest.saysTheSame(own, request) else { return nil }
+        return own
     }
     /// `lawWaitingJson`'s rows.
     static func list(_ json: String) throws -> [WaitingChange] {

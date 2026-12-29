@@ -3611,6 +3611,50 @@ import ColophonHosts
         await owner.lock()
     }
 
+    /// A sign-in makes its request anew each time: it is the earlier one's when only the time differs. With any other term,
+    /// service, name or key, a change that waits for the earlier one is not the one to go on with.
+    @Test func aWaitingChangeIsTheSignInsOwnOnlyWithTheSameRequest() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Phone", items: MemoryKeychainItems())
+        let library = String(repeating: "a1", count: 32), now = Int64(Date().timeIntervalSince1970 * 1000)
+        func asks(_ app: DeviceApp, account: String? = nil, at time: Int64? = nil) async throws -> Data {
+            try await OwnRequest.make(app.configuration(home: nil), keys: app.keychain.keys, account: account ?? library, nowMs: time ?? now)
+        }
+        let member = try await KeyCustody.keyID(of: app.keychain.keys)
+        let first = try await asks(app)
+        func waiting(admits: [String]) throws -> WaitingChange {
+            let row: [String: Any] = ["id": "c1", "by": "k1", "issued_ms": 1, "recorded": true, "due_ms": 2, "recovery": false,
+                                      "admits": admits.map { [$0, "Phone"] }, "removes": [String](), "ends_writing": false, "widens": [String](),
+                                      "adds_keys": [[String]](), "adds_owners": [String](), "adds_limited": [String](), "drops_keys": [String](),
+                                      "removes_key_only": false, "homes": false, "home_endpoints": [String](), "lets_in_only": first.base64EncodedString()]
+            return try #require(try WaitingChange.list(String(decoding: JSONSerialization.data(withJSONObject: [row]), as: UTF8.self)).first)
+        }
+        let change = try waiting(admits: [member])
+        #expect(change.ownRequest(of: member, like: first) == first)
+        let later = try await asks(app, at: now + 30_000)
+        #expect(later != first)
+        #expect(change.ownRequest(of: member, like: later) == first, "the earlier one goes on, with its own bytes")
+
+        var others: [Data] = []
+        others.append(try await asks(app, account: String(repeating: "b2", count: 32)))
+        others.append(try await asks(fixture.app("Phone", items: MemoryKeychainItems())))
+        var changed = app
+        changed.deviceLabel = "Another name"
+        others.append(try await asks(changed))
+        changed = app
+        changed.deviceNamespaces = ["reading.saved", "reading.notes"]
+        others.append(try await asks(changed))
+        let calls = SessionConfiguration(memberLabel: "Test device", namespaces: ["reading.saved"],
+                                         services: [ServiceTerms(audience: "https://service.example", purposes: ["read"])],
+                                         location: .memory(MemoryMedium()), privateContainer: app.privateContainer,
+                                         keys: app.keychain.keys, ownerController: app.keychain.ownerKeys)
+        others.append(try await OwnRequest.make(calls, keys: app.keychain.keys, account: library, nowMs: now))
+        for other in others { #expect(change.ownRequest(of: member, like: other) == nil) }
+        #expect(change.ownRequest(of: member, like: Data("{}".utf8)) == nil)
+        #expect(change.ownRequest(of: "another", like: first) == nil)
+        #expect(try waiting(admits: [member, "another"]).ownRequest(of: member, like: first) == nil)
+    }
+
     /// Another device stops it while it waits: the device isn't in after the wait, and asks anew.
     @Test(.timeLimit(.minutes(5))) func aSignInStoppedWhileItWaitsLetsNobodyIn() async throws {
         let (fixture, owner, ceremonies, home) = try await libraryWhereChangesWait(seconds: 20)

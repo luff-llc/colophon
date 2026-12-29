@@ -46,6 +46,19 @@ enum OwnRequest {
         if FileManager.default.fileExists(atPath: stored.path) { try FileManager.default.removeItem(at: stored) }
     }
 
+    /// Whether two requests ask for the same thing by the same keys: everything they sign is compared, but when they were made.
+    static func saysTheSame(_ one: Data, _ other: Data) -> Bool {
+        func body(_ raw: Data) -> NSDictionary? {
+            guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
+                  let bytes = Data(base64Encoded: text), var fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  fields.removeValue(forKey: "created") is String else { return nil }
+            return fields as NSDictionary
+        }
+        if one == other { return true }
+        guard let first = body(one), let second = body(other) else { return false }
+        return first == second
+    }
+
     /// The account a request envelope names (its body's `account`), or nil when it does not parse.
     static func account(_ raw: Data) -> String? {
         guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
