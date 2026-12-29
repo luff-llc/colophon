@@ -360,7 +360,7 @@ class DeviceLibraryFlow(
         suspend fun launchIn(target: DeviceApp, with: ColophonSession?) {
             app = target; candidate = null; held = with
             machine.reset()
-            try { drive(DeviceMachine.Events.launch(gather())) } finally { held?.takeIf { it !== old }?.shutdown(); held = null }
+            try { driveLaunch() } finally { held?.takeIf { it !== old }?.shutdown(); held = null }
         }
         try {
             launchIn(next, open)
@@ -656,8 +656,17 @@ class DeviceLibraryFlow(
     suspend fun wake() = act { _wake.value = null; drive(DeviceMachine.Events.wake) }
 
     private suspend fun launch() {
-        drive(DeviceMachine.Events.launch(gather()))
+        driveLaunch()
         followJourney()
+    }
+
+    /** One launch of the machine. A new machine hears also that this device can't be read: a return to the app then tries again. */
+    private suspend fun driveLaunch() {
+        val facts = try { gather() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (machine.isNew) drive(DeviceMachine.Events.failed(DeviceMachine.fault(e)))
+            throw e
+        }
+        drive(DeviceMachine.Events.launch(facts))
     }
 
     private suspend fun gather(): DeviceMachine.Facts =

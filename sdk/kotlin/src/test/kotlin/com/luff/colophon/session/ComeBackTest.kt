@@ -262,8 +262,14 @@ class ComeBackTest {
             other.restart()
             assertEquals(note, other.device.notes.read())
             assertIs<LibraryFlowState.Unavailable>(other.flow.state.value)
+            // Each return to the app tries again, and says so while it still can't.
+            repeat(2) {
+                other.flow.foreground()
+                assertIs<LibraryFlowState.Unavailable>(other.flow.state.value)
+                assertNotNull(other.flow.notice.value)
+            }
             other.keys.unreadable = false
-            other.flow.start()
+            other.flow.foreground()
             assertEquals(asked.code, assertIs<LibraryFlowState.Waiting>(other.flow.state.value, "${other.flow.notice.value}").code)
         } finally { runCatching { other.flow.session?.shutdown() }; other.dir.deleteRecursively() }
 

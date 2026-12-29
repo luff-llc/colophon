@@ -235,7 +235,8 @@ object ColophonDevice {
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
         // A missing key is made at this call, so one that can't be read is there: with a note, the launch says so. Taken for
         // none, it would have the note of this app's library, and what it asked, removed.
-        val member = if (saved == null) attempt { app.memberKeyId() } else app.memberKeyId()
+        val member = if (saved == null) attempt { app.memberKeyId() } else try { app.memberKeyId() } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { throw e as? SessionKeyFailure ?: SessionKeyFailure(e.message ?: "The key can't be read", e) }
         return LaunchFacts(DeviceMachine.Facts(
             recordsPresent = hasAuthority(app.medium),
             recordsLibrary = local,
