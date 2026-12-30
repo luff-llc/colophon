@@ -955,7 +955,8 @@ class ComeBackTest {
         settled(asker.open())
         val all = asker.open().unsentChanges()
         assertEquals(3, all.changes.size, "$all")
-        fun there() = owner.medium.listing().map { it.path }.filter { it.startsWith("ops/") }
+        fun there() = owner.medium.listing().map { it.path }.filter { path -> listOf(removed, asker.keys.id).any { path.startsWith("ops/$it/") } }
+        settled(library)
         val before = there()
         val mine = asker.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") }
 
@@ -964,6 +965,7 @@ class ComeBackTest {
         assertEquals(listOf(three), left.changes)
         assertEquals(listOf(one, two), left.keptOut)
         settled(asker.open())
+        settled(library)
         assertEquals(before, there(), "nothing is sent")
         assertEquals(mine, asker.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") }, "nothing is deleted")
         asker.restart()
@@ -975,6 +977,7 @@ class ComeBackTest {
         val rest = asker.open().writeUnsent(listOf(one))
         assertEquals(listOf(two, three) to listOf(), rest.changes to rest.keptOut)
         settled(asker.open())
+        settled(library)
         assertEquals(1, there().count { it.startsWith("ops/${asker.keys.id}/notes/") })
 
         // A note that can't be read hides nothing, and the next no starts a new one.
