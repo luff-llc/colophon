@@ -1451,6 +1451,8 @@ class ComeBackTest {
             assertTrue(first.contentEquals(fawn.medium.read(path)), "the request the library knows is the one that stays")
             settled(library); settled(library)
             assertTrue(library.notices.waiting.isEmpty())
+            // The library's keys are at the home by now. Over a slow line they come after the time an open library's sync gets.
+            fawn.beforeSend = { Thread.sleep(400) }
             fawn.restart()
             assertEquals(library.libraryId, fawn.open().libraryId)
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }

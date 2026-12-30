@@ -3498,7 +3498,7 @@ import os
             } else if let syncBrieflyMs {
                 let waited = ContinuousClock.now
                 let pass = Task { await candidate.syncNow() }
-                let limit = candidate.phase == .waitingForApproval ? syncFirstMs ?? syncBrieflyMs : syncBrieflyMs
+                let limit = candidate.hasUsableContent ? syncBrieflyMs : syncFirstMs ?? syncBrieflyMs
                 let inTime = await Self.finishes(pass, within: .milliseconds(limit))
                 OpenTiming.note("launch.syncWait", since: waited, detail: inTime ? "finished" : "behind")
                 if inTime {
