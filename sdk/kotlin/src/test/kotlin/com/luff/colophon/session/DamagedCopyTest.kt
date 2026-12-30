@@ -169,6 +169,42 @@ class DamagedCopyTest {
         } finally { test.close() }
     }
 
+    /** With what this phone knew gone too, a fresh copy can't be checked: the library opens, and the person is told until they answer. */
+    @Test(timeout = 240_000)
+    fun aFreshCopyThatCannotBeCheckedSaysSo() = runBlocking<Unit> {
+        val test = PhonesAtAHome("damaged-unchecked")
+        try {
+            val maker = test.Phone("Phone")
+            test.library(maker)
+            maker.session.note("sent"); assertTrue(maker.session.syncNow())
+            for (gone in listOf(true, false)) {
+                maker.session.flushCheckpoint()
+                maker.damage("{}")
+                val known = File(maker.dir, "session").listFiles()!!.single { it.name.startsWith("saved-") }.let { File(it, "verifier") }
+                if (gone) assertTrue(known.delete()) else known.writeBytes(known.readBytes().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() })
+                maker.launch().start(); maker.flow.getFreshCopy()
+                assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.FreshCopyUnchecked, maker.flow.notice.value)
+                assertTrue("couldn’t check" in words.notice(LibraryFlowNotice.FreshCopyUnchecked))
+                // Also after coming back to the app, and after it was stopped.
+                maker.flow.foreground()
+                assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.FreshCopyUnchecked, maker.flow.notice.value)
+                maker.flow.session?.shutdown(); maker.launch().start()
+                assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.FreshCopyUnchecked, maker.flow.notice.value)
+                maker.flow.dismissNotice()
+                assertNull(maker.flow.notice.value)
+                maker.flow.session?.shutdown(); maker.launch().start()
+                assertNull(maker.flow.notice.value)
+                test.pass(1000); assertTrue(maker.session.syncNow(), "${maker.session.lastError}")
+                assertEquals(1, admitted(maker.session))
+            }
+            // What it knows since can be read: nothing to say.
+            maker.session.flushCheckpoint()
+            maker.damage("{}"); maker.launch().start(); maker.flow.getFreshCopy()
+            assertIs<LibraryFlowState.Open>(maker.flow.state.value)
+            assertNull(maker.flow.notice.value)
+        } finally { test.close() }
+    }
+
     @Test(timeout = 120_000)
     fun withoutAHomeThePersonLeavesAndTheCopyIsKept() = runBlocking<Unit> {
         val test = PhonesAtAHome("damaged-alone")

@@ -399,6 +399,7 @@ class LibraryFlowWords(
             JoinProblem.HOME_BUSY -> "That library’s home is busy. Try again in a few minutes."
             JoinProblem.OTHER -> "Asking to join didn’t finish."
         } + " Your library on $thisDevice is as it was."
+        LibraryFlowNotice.FreshCopyUnchecked -> "Your library is open from a fresh copy. The damage also reached what $thisDevice knew of your library before, so it couldn’t check that the copy is up to date. Look in Library that every device you removed is still removed."
         LibraryFlowNotice.JoinStopped -> "Stopped asking. Your library on $thisDevice is as it was."
         is LibraryFlowNotice.HostedLibraryNotFound -> when (kind.why) {
             HomeLookupFailure.NOT_FOUND -> "No library was found for that purchase. Try your library’s passkey. On a device that has your library, open Library and tap Copy Library Address, then paste it here."

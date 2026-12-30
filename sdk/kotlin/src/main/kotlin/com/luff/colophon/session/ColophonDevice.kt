@@ -7,6 +7,7 @@ import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
 import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.ListedPath
+import com.luff.colophon.SavedState
 import com.luff.colophon.accountCurrentWebauthnController
 import com.luff.colophon.accountReadsHeader
 import com.luff.colophon.accountRequestInfo
@@ -498,6 +499,7 @@ object ColophonDevice {
             try { session.leave(endsPushes) } finally { session.shutdown() }
         }
         note?.let { forgetKey(app, it.account) }
+        forgetUnchecked(app)
         // The records that stay are of keys this app knows: the one it keeps, and those noted.
         if (keyNote(app).current == null && app.own.memberKeyId() !in earlierMembers(app).orEmpty()) noteOwnKey(app)
         app.notes.clear()
@@ -506,8 +508,8 @@ object ColophonDevice {
     /**
      * Moves this app's damaged copy of its library ([DeviceAuthority.isDamaged]) beside where its records go, and the
      * session's journal and what the engine had read of it with it. Nothing is deleted; the note, this app's keys and the
-     * device key stay, so [openOwn] gets the library from its home again, and the history this app had verified stays too: a
-     * home that shows less of it isn't believed. Throws, and changes nothing, when the copy isn't damaged.
+     * device key stay, so [openOwn] gets the library from its home again, and the history this app had verified stays too: where
+     * it can be read ([noteUnlessCheckable]), a home that shows less of it isn't believed. Throws, and changes nothing, when the copy isn't damaged.
      */
     internal fun setAsideDamaged(app: DeviceApp) {
         if (!DeviceAuthority.isDamaged(app.medium, app.now())) throw SessionError.DestinationChanged()
@@ -522,6 +524,29 @@ object ColophonDevice {
         // Stopped before this, the journal is that of the same library, which the next open reads as it did.
         if (journal.isFile && !journal.renameTo(File(journal.parentFile, "session $label.json"))) throw StorageException.Unavailable("cannot set the session's journal aside")
     }
+
+    /**
+     * Before [setAsideDamaged] for a fresh copy: whether the history this app had verified can be read without the records.
+     * Where it can't, nothing here tells an older history the home shows from a current one, and that is noted for the person.
+     */
+    internal suspend fun noteUnlessCheckable(app: DeviceApp, library: String) {
+        val saved = SavedStateCache(app.privateDirectory).load(library)?.let { SavedState(it.verifier, ByteArray(0), listOf(), listOf()) }
+        val reads = saved != null && try {
+            val me = app.memberKeyId()
+            app.deviceSecrets.key(library).use { key ->
+                // Without records only what was verified before names the library.
+                ColophonEngine.open(source = MediumSource(MemoryMedium()), listing = listOf(),
+                    identity = AccountIdentity(AccountIdentityKind.MEMBER, me), account = library, saved = saved, deviceKey = key, nowMs = app.now())
+            }.lock()
+            true
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+        if (!reads) AtomicFile.write(uncheckedFile(app), library.toByteArray())
+    }
+    private fun uncheckedFile(app: DeviceApp) = File(app.privateDirectory, "library-copy-unchecked")
+    /** Whether [library] is open here from a fresh copy that could not be checked, and the person hasn't answered that yet. */
+    internal fun isUnchecked(app: DeviceApp, library: String): Boolean =
+        try { uncheckedFile(app).let { it.isFile && it.readText() == library } } catch (_: java.io.IOException) { false }
+    internal fun forgetUnchecked(app: DeviceApp) { uncheckedFile(app).delete() }
 
     /**
      * Says to [hears] which library's damaged copy was set aside and when, until it answers true, also after a stop. One whose

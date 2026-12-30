@@ -92,6 +92,11 @@ sealed class LibraryFlowNotice {
     data class JoinFailed(val problem: JoinProblem) : LibraryFlowNotice()
     /** Stop Asking, for a library asked for beside the one here, which is as it was. */
     data object JoinStopped : LibraryFlowNotice()
+    /**
+     * The library is open from a fresh copy ([DeviceLibraryFlow.getFreshCopy]), and what this app had verified of its history
+     * could not be read, so the copy was not checked against it. Said again until [DeviceLibraryFlow.dismissNotice].
+     */
+    data object FreshCopyUnchecked : LibraryFlowNotice()
     /** Find My Library found none. */
     data class HostedLibraryNotFound(val why: HomeLookupFailure) : LibraryFlowNotice()
     /** This device uses the library and can't change its keys, so it can't add one. */
