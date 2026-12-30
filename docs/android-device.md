@@ -157,7 +157,7 @@ exchange that ended with nothing left undone at any home is `Synced` and moves `
 
 Where the library's rules make changes wait, `addPasskey` and `addSecurityKey` say until when (`KeyWaiting`) and the key
 is listed in `facts(…).keys` with `isWaiting` and `waitingUntilMs`. Once `canFinish`, `finishWaitingKey()` makes it a key
-with one more prompt, after a relaunch too. `stopChanges()` calls off everything that waits. One key is added at a time
+with one more prompt, after a relaunch too. `stopChanges(shown)` calls off everything that waits, where `shown` is all of it as the person read it. One key is added at a time
 (`KeyPending`). An app whose own key made the library signs owner steps with it, so they ask for no passkey;
 one that came in with the passkey signs with that.
 

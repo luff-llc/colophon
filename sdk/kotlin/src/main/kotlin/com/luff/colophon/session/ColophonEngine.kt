@@ -11,6 +11,7 @@ import com.luff.colophon.HostSource
 import com.luff.colophon.ListedPath
 import com.luff.colophon.SavedState
 import com.luff.colophon.HomeStatus
+import com.luff.colophon.Store
 import com.luff.colophon.Written
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,11 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
      * library's devices use. Null: this engine judges its own writes.
      */
     @Volatile @get:JvmSynthetic @set:JvmSynthetic internal var follower: ColophonEngine? = null
+    /**
+     * For an owner engine: sends the home a change that counts only once the home has recorded it, and stores it then. Until
+     * that is done the change has not happened, and this engine never syncs, so every finish waits for it.
+     */
+    @Volatile @get:JvmSynthetic @set:JvmSynthetic internal var record: (suspend (List<Store>) -> Unit)? = null
 
     companion object {
         /** Opens the engine over `source` on its own lane. See `AccountEngine.open` for the arguments. */
@@ -148,6 +154,7 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
             // cancelled caller never leaves the engine ahead of the disk. Waiting on the person above stays cancellable.
             return withContext(NonCancellable) {
                 val written = this@ColophonEngine.run { it.finish(action, signatures) }
+                record?.invoke(written.stores)
                 then?.invoke(written)
                 written
             }

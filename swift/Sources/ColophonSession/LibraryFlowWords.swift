@@ -516,6 +516,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .letInWithLess(let name, let sent):
             return "“\(name)” was let in, but not with everything it asked for."
                 + (sent ? "" : " It gets its access once \(thisDevice) is online and syncs.")
+        case .letInWaits(let name, let due):
+            return "“\(name)” isn’t in yet. Your library’s own rules make this change wait; it takes effect \(Self.when(due, now: now)). Until then you can stop it."
         case .noServiceAllowed(let name):
             return "“\(name)” wasn’t let in. It asks only to sign for services, and none was allowed."
         case .cannotLetIn:
@@ -955,6 +957,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !does.givesMore.isEmpty { lines.append("Gives more access to \(names(does.givesMore, or: someone)).") }
         if does.changesHomes { lines.append("Changes the homes that keep your library.") }
         if !does.newHomes.isEmpty { lines.append("Adds a home at \(andList(does.newHomes)).") }
+        lines += does.rules.map { "Changes a rule: \($0)." }
         if does.mayDoMore {
             lines.append("It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here.")
         }
@@ -1091,6 +1094,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
                 lines.append("Outside the usual \(level) permissions for \(part) — \(Self.andList(scope.extra)).")
             }
         }
+        if let writes = asking.writes { lines.append("It can make at most \(writes) \(writes == 1 ? "change" : "changes") in all.") }
+        if asking.hasConditions { lines.append("Its request sets conditions on its own access. They can only limit it.") }
         lines += asking.allowedServices.map { "It can sign for \(Self.service($0))." }
         lines += asking.servicesLeftOut.map { "It asks to sign for \(Self.service($0)). It won’t get that." }
         if asking.asksForMore {

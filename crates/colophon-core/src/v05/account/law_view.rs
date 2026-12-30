@@ -108,9 +108,14 @@ impl Account {
 
     /// What a change of law has to say of writing it closes, a row for each.
     pub(super) fn writing_scopes(&self, law: &Law, carried: &Carried) -> Vec<Scope> {
+        self.writing_scopes_at(law, carried, self.issue_ms())
+    }
+
+    /// [`Self::writing_scopes`] of a change dated `issued_ms`.
+    pub(super) fn writing_scopes_at(&self, law: &Law, carried: &Carried, issued_ms: i64) -> Vec<Scope> {
         let access = carried.later_ends();
         let brought = Brought { law: true, links: &carried.links, access: &access };
-        self.d.auth.state().writing_lost(law, &carried.accounts, brought, self.issue_ms())
+        self.d.auth.state().writing_lost(law, &carried.accounts, brought, issued_ms)
     }
 
     pub(super) fn writing_scope(id: &str, ns: &str, level: Writing) -> Value {
@@ -154,7 +159,11 @@ impl Account {
         let (LawChange::Amend(draft) | LawChange::Propose(draft) | LawChange::ProposeRecovery(draft)) =
             evidence.change()
         else {
-            return Ok(ok(json!({"cancels": true}), "Calls off every change that is waiting.\n".into()));
+            return match evidence.change() {
+                LawChange::Cancel => Ok(ok(json!({"cancels": true}), "Calls off every change that is waiting.\n".into())),
+                LawChange::Settle { seq, digest } => self.settle_preview(*seq, digest),
+                _ => Err(crate::v05::malformed("a named act is signed by itself")),
+            };
         };
         let (me, world, law, n) = self.law_parts()?;
         let after = self.world_after(&world, draft, &evidence.carried().accounts);
@@ -162,6 +171,67 @@ impl Account {
         view.value["endsWriting"] = self.ends_writing(draft, evidence.carried());
         view.value["endsReading"] = json!(self.law_change_ends_reading(evidence));
         Ok(view)
+    }
+
+    /// What going on with one side of a fork keeps and drops, each entry in words.
+    fn settle_preview(&self, seq: u64, digest: &str) -> crate::v05::Result<LawView> {
+        let sides = self.fork_candidates();
+        crate::v05::require(
+            sides.iter().any(|(at, id, _)| *at == seq && id == digest),
+            "the history does not fork at that entry",
+        )?;
+        let told = |id: &str| self.side_told(id);
+        let kept = told(digest);
+        let dropped: Vec<_> = sides.iter().filter(|(_, id, _)| id != digest).flat_map(|(_, id, _)| told(id)).collect();
+        let rows = |of: &[super::LostChange]| -> Vec<Value> {
+            of.iter().map(|c| json!({"id": c.id, "event": c.event, "text": c.text})).collect()
+        };
+        let lines = |of: &[super::LostChange]| of.iter().map(|c| format!("  - {}\n", c.text)).collect::<String>();
+        let text = format!(
+            "The library's history split: changes were made at the same place. This goes on with one side for good.\n\
+             Kept:\n{}Dropped, as if they had never been made:\n{}\
+             What someone wrote under a dropped change is lost with it. A side that this device hasn't received isn't \
+             listed.\nAny change that is waiting is called off too.\n",
+            lines(&kept),
+            lines(&dropped)
+        );
+        Ok(ok(json!({"settles": {"seq": seq, "kept": rows(&kept), "dropped": rows(&dropped)}}), text))
+    }
+
+    /// What a waiting change does to the rules, in words, beside the keys and members it names in `change`: the
+    /// waits, who may change, cancel and recover, what an act needs, and grants that stay with other limits.
+    pub(super) fn waiting_rules(&self, next: &Law, with: &Carried, change: &super::WaitingLaw) -> Vec<String> {
+        let Ok((me, world, law, n)) = self.law_parts() else { return Vec::new() };
+        let approver = |id: &String| colophon_law::modules::approvers::approver_id(id);
+        let came: BTreeSet<String> =
+            change.admits.iter().chain(&change.adds_keys).flat_map(|(id, _)| [id.clone(), approver(id)]).collect();
+        let went: BTreeSet<String> =
+            change.removes.iter().chain(&change.drops_keys).flat_map(|id| [id.clone(), approver(id)]).collect();
+        let (mut before, mut after) = (law, next.clone());
+        before.grants.retain(|g| !went.contains(&g.id));
+        after.grants.retain(|g| !came.contains(&g.id));
+        // That an owner comes says nothing yet of who may cancel a change, or recover the library.
+        for (was, is, says_owners) in [
+            (&before.use_, &mut after.use_, true),
+            (&before.sensitive, &mut after.sensitive, true),
+            (&before.amend, &mut after.amend, true),
+            (&before.veto, &mut after.veto, false),
+            (&before.recovery, &mut after.recovery, false),
+        ] {
+            if let (Some(had), Some(has)) = (any_one_of(was), any_one_of(is)) {
+                // An owner's key that comes, or a key that goes, is said by its name.
+                let stay: BTreeSet<_> = had.into_iter().filter(|key| !change.drops_keys.contains(*key)).collect();
+                if stay == has.into_iter().filter(|key| !says_owners || !change.adds_owners.contains(*key)).collect() {
+                    *is = was.clone();
+                }
+            }
+        }
+        let mut rules = rules_changed(Some(&before), &after, &n);
+        for (account, law) in with.accounts.iter().filter(|(account, _)| **account != me) {
+            let changed = rules_changed(world.accounts.get(account), law, &n);
+            rules.extend(changed.into_iter().map(|rule| format!("{}: {rule}", n.account(account))));
+        }
+        rules
     }
 
     /// This key's own entry for one app: the app account `app.add` founds for this key with
@@ -436,6 +506,16 @@ fn grant_text(g: &Grant, n: &Labels) -> String {
     text
 }
 
+/// The keys any one of which is enough here, or none where more is asked.
+fn any_one_of(v: &Validator) -> Option<BTreeSet<&String>> {
+    match v {
+        Validator::Key(key) => Some([key].into()),
+        Validator::Either(a, b) => Some(any_one_of(a)?.into_iter().chain(any_one_of(b)?).collect()),
+        Validator::AtLeast(1, of) => of.iter().map(any_one_of).collect::<Option<Vec<_>>>().map(|keys| keys.into_iter().flatten().collect()),
+        _ => None,
+    }
+}
+
 /// Each rule of an account that differs, as `<rule>: <before> becomes <after>`. An account the
 /// library did not know has every rule said.
 fn rules_changed(before: Option<&Law>, after: &Law, n: &Labels) -> Vec<String> {
@@ -510,6 +590,16 @@ fn rules_changed(before: Option<&Law>, after: &Law, n: &Labels) -> Vec<String> {
             }
             None => out.push(format!("new grant {}: {}", g.id, grant_text(g, n))),
         }
+    }
+    // The first grant that covers an act is the one whose limits it is held to.
+    // The order of the homes is said below, by their names.
+    let order = |of: &[Grant], other: &[Grant]| -> Vec<String> {
+        let others = of.iter().filter(|g| !g.acts.iter().any(|act| act == "home.order"));
+        others.filter(|g| other.iter().any(|o| o.id == g.id)).map(|g| g.id.clone()).collect()
+    };
+    let (was, is) = (order(old, grants), order(grants, old));
+    if was != is {
+        out.push(format!("the order in which grants are tried: {} becomes {}", list_text(&was), list_text(&is)));
     }
     // The first home that may order changes is the main one.
     let main = |l: &Law| colophon_law::modules::places::ordering(l).map(|h| n.key(h)).collect::<Vec<_>>();

@@ -548,49 +548,118 @@ actor SessionWorker {
             let known = furthest.map { HomeHolds(home: $0.key, seq: $0.value) }
             let homes = try await owner.run { try $0.homes() }
             let offer = try await owner.run { try $0.offerChange(stores: stores, known: known) }
+            if !automatic { try note(try offer.changes()) } else { noted = [] }
             let end = ContinuousClock.now + HomeLimits.offerTime
-            var waits: [(issue: HomeIssue, seconds: Int)] = []
+            taking = []
             while let request = try offer.next() {
-                var answer: HttpAnswer?
-                if let home = homes.first(where: { $0.id == request.home }), !waiting(for: home.id),
-                   let target = transport(for: home), target.isAllowed, ContinuousClock.now < end {
-                    let transport = target.transport
-                    // What is signed is settled now, whoever stops waiting for it.
-                    answer = await Task { await Self.answer(to: request, over: transport, before: end) }.value
-                }
-                if let answer, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body),
-                   let seconds = refusal.retryAfterSeconds {
-                    let problem: HomeProblem
-                    if let code = refusal.code, code.hasPrefix("refused:") {
-                        problem = .remoteCallRefused(code: code, retryAfterSeconds: seconds)
-                    } else {
-                        problem = .homeUnavailable(retryAfterSeconds: seconds)
-                    }
-                    waits.append((HomeIssue(home: request.home, problem: problem), seconds))
-                }
-                if answer?.status == 200, let taken = KnownHead(sent: request.body) {
-                    // The home has it from here on, whatever it says before the next sync, and takes the next change after it.
-                    tookOffer.homes[request.home] = taken.seq
-                    do { try deviceKeychain?.raiseHistoryMark(of: owner.account, to: taken,
-                                                               at: homes.first { $0.id == request.home }?.endpoints ?? []) } catch { await DeviceLibraryFlow.trace(error) }
-                }
-                try offer.answered(answer: answer)
+                try offer.answered(answer: try await ask(request, of: homes, for: owner, before: end).answer)
             }
-            let result = try offer.end()
-            guard let refused = result.refused else { return try await persist(result.stores, on: owner) }
-            for wait in waits { pause(wait.issue, seconds: wait.seconds) }
-            if !automatic {
-                // Noted before anything else: only this tells what to say if one of them comes back.
-                let dropped = result.dropped.map { SessionJournalFile.Refused(seq: $0.seq, digest: $0.digest) }
-                journal.refused = Array(((journal.refused ?? []) + dropped).suffix(64))
-                try saveJournal()
-            }
-            try await persist(result.stores, on: owner)
-            throw SessionError.changeRefused(refused)
+            try await settle(try offer.end(), on: owner)
         } catch {
             await owner.discard() // It holds what is not stored.
             throw error
         }
+    }
+    /// Sends the library's home the change `owner` just signed where it counts only once the home has recorded it, and stores
+    /// it with the home's receipt. The owner's engine never syncs, so nothing else would send it.
+    /// `stores` is what else it made: copies the change relies on, stored first, whatever the home says.
+    private func recordAtHome(_ owner: ColophonEngine, after stores: [Store]) async throws {
+        let waiting = try await owner.run { try $0.recordingChanges() }
+        guard !waiting.isEmpty else { return }
+        do {
+            try await persist(stores + copiesForTests, on: owner)
+            var kept = false
+            if tookOffer.account != owner.account { tookOffer = (owner.account, [:]) }
+            try note(waiting)
+            let homes = try await owner.run { try $0.homes() }
+            let end = ContinuousClock.now + HomeLimits.offerTime
+            taking = []
+            while let request = try await owner.run({ try $0.recordingRequest() }) {
+                let (sent, answer) = try await ask(request, of: homes, for: owner, before: end)
+                guard sent else {
+                    try forget(noted) // No home can have it.
+                    throw SessionError.changeRefused(kept ? "partly" : "notSent")
+                }
+                let said = try await owner.run { try $0.recorded(answer: answer) }
+                let result = kept && said.refused != nil ? OfferResult(refused: "partly", stores: said.stores, dropped: said.dropped) : said
+                try await settle(result, on: owner, waiting: try await owner.run { try $0.recordingChanges() })
+                kept = true
+            }
+        } catch {
+            await owner.discard()
+            throw error
+        }
+    }
+    /// Sends one request, unless its home can't be asked now (`sent`), and heeds a home that asks to wait, whatever becomes of the change.
+    private func ask(_ request: HttpRequest, of homes: [Home], for owner: ColophonEngine, before end: ContinuousClock.Instant) async throws -> (sent: Bool, answer: HttpAnswer?) {
+        var answer: HttpAnswer?
+        var sent = false
+        if let home = homes.first(where: { $0.id == request.home }), !waiting(for: home.id),
+           let target = transport(for: home), target.isAllowed, ContinuousClock.now < end {
+            let transport = target.transport
+            sent = true
+            // What is signed is settled now, whoever stops waiting for it.
+            answer = await Task { await Self.answer(to: request, over: transport, before: end) }.value
+        }
+        guard let answer else { return (sent, nil) }
+        // A home that can't read the change yet defers that one upload, and the sync says so: the rest goes on.
+        if let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body), let seconds = refusal.retryAfterSeconds,
+           refusal.code != "newerFormat" {
+            let problem: HomeProblem
+            if let code = refusal.code, code.hasPrefix("refused:") {
+                problem = .remoteCallRefused(code: code, retryAfterSeconds: seconds)
+            } else {
+                problem = .homeUnavailable(retryAfterSeconds: seconds)
+            }
+            pause(HomeIssue(home: request.home, problem: problem), seconds: seconds)
+        }
+        if answer.status == 200, let taken = KnownHead(sent: request.body) {
+            // It takes the next change after this one.
+            tookOffer.homes[request.home] = taken.seq
+            taking.append((taken, homes.first { $0.id == request.home }?.endpoints ?? [], request.home, answer))
+        }
+        return (sent, answer)
+    }
+    /// Stores what became of a change the homes were asked to take. One they refused stays noted, as they may have it, and so
+    /// do those that wait.
+    private func settle(_ result: OfferResult, on owner: ColophonEngine, waiting: [RefusedChange] = []) async throws {
+        let taken = taking
+        taking = []
+        try await persist(result.stores, on: owner)
+        let open = Set((result.dropped + waiting).map(\.digest))
+        try forget(noted.filter { !open.contains($0.digest) })
+        // The home has it from here on, whatever it says before the next sync. Only what it signed for is noted: the note
+        // never goes back, and a home that only said so may not have it.
+        for (head, endpoints, home, answer) in taken {
+            guard let signed = try await owner.run({ try $0.signedUpTo(home: home, answer: answer) }), signed >= head.seq else { continue }
+            do { try deviceKeychain?.raiseHistoryMark(of: owner.account, to: head, at: endpoints) } catch { await DeviceLibraryFlow.trace(error) }
+        }
+        if let refused = result.refused { throw SessionError.changeRefused(refused) }
+    }
+    /// What homes took in the offer that goes on, with their answers.
+    private var taking: [(head: KnownHead, endpoints: [String], home: String, answer: HttpAnswer)] = []
+    /// Tests only: more to store before a home is asked to record a change.
+    private var copiesForTests: [Store] = []
+    func storeFirstForTests(_ copies: [Store]) { copiesForTests = copies }
+    /// The changes the offer that goes on noted.
+    private var noted: [RefusedChange] = []
+    /// Remembers these changes before a home is asked to take them: if this device stops before the answer is stored, or a
+    /// home that refused one has it after all, only this tells the person that it was made (`refusedStands`).
+    private func note(_ changes: [RefusedChange]) throws {
+        noted = changes
+        guard !changes.isEmpty else { return }
+        try loadJournal()
+        let more = changes.map { SessionJournalFile.Refused(seq: $0.seq, digest: $0.digest) }
+        journal.refused = Array(((journal.refused ?? []) + more).suffix(64))
+        try saveJournal()
+    }
+    /// These are stored, so the library itself tells of them.
+    private func forget(_ changes: [RefusedChange]) throws {
+        guard !changes.isEmpty else { return }
+        let gone = Set(changes.map(\.digest))
+        noted.removeAll { gone.contains($0.digest) }
+        journal.refused?.removeAll { gone.contains($0.digest) }
+        try saveJournal()
     }
     private func keep(_ written: Written, on owner: ColophonEngine, automatic: Bool = false) async throws {
         observeAuthorityChanges(written.changes, from: owner)
@@ -2788,7 +2857,11 @@ actor SessionWorker {
     }
     private func finish(_ action: AccountAction, on target: ColophonEngine, custody: KeyCustody) async throws -> Written {
         try await checkReaders(of: action, on: target)
-        do { return try await target.execute(custody: custody) { _ in action } }
+        do {
+            let written = try await target.execute(custody: custody) { _ in action }
+            if target !== engine { try await recordAtHome(target, after: written.stores) }
+            return written
+        }
         catch ColophonError.unavailable(_, let detail) where detail.hasPrefix("leavesBehind:") {
             // Known only once a passkey answered, and too late to ask: the action is spent.
             throw SessionError.leavesBehind([])
@@ -2979,6 +3052,16 @@ actor SessionWorker {
                 return (gone, all)
             }
             return (try await reconcile(), gone, stopped)
+        }
+    }
+    /// Tests only: one change of law that no screen makes. `edit` gets what `lawShowJson` says and this key's ID, and gives the change.
+    func changeLawForTests(_ edit: @Sendable (Data, String) throws -> Data) async throws {
+        _ = try await gated {
+            try await withOwner { owner, custody, ownerID in
+                let change = try edit(Data(try await owner.run { try $0.lawShowJson() }.utf8), ownerID)
+                try await keep(try await byLaw(String(decoding: change, as: UTF8.self), owner: owner, custody: custody, ownerID: ownerID), on: owner)
+            }
+            return try await reconcile()
         }
     }
     /// The IDs of all that waits, and whether every home this app exchanges with is known to hold the library's changes up

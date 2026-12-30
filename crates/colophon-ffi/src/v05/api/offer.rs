@@ -8,6 +8,22 @@ use colophon_core::v05::engine::offer::{
     HomeHolds as CoreHolds, Offer, OfferEnd, RefusedChange as CoreRefused,
 };
 
+fn changes(of: Vec<CoreRefused>) -> Vec<RefusedChange> {
+    of.into_iter().map(|c| RefusedChange { seq: c.seq, digest: c.digest }).collect()
+}
+fn result(end: OfferEnd) -> OfferResult {
+    match end {
+        OfferEnd::Keep(stores) => {
+            OfferResult { refused: None, stores: cv::store_list(&stores), dropped: Vec::new() }
+        }
+        OfferEnd::Refused { code, keep, dropped } => OfferResult {
+            refused: Some(code),
+            stores: cv::store_list(&keep),
+            dropped: changes(dropped),
+        },
+    }
+}
+
 /// New entries on their way to the homes. Send what `next` gives, one after another, and give each
 /// answer to `answered`; `end` then says what to store.
 #[cfg_attr(feature = "native05", derive(uniffi::Object))]
@@ -27,6 +43,11 @@ impl ChangeOffer {
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl ChangeOffer {
+    /// The changes it offers. Note them before the first request is sent, and drop the note once the outcome is
+    /// stored: if the app stops in between, `refused_stands` still tells what became of them.
+    pub fn changes(&self) -> Result<Vec<RefusedChange>, AccountError> {
+        self.with(|offer| changes(offer.changes()))
+    }
     /// The next request to send, or none when `end` can be called.
     pub fn next(&self) -> Result<Option<HttpRequest>, AccountError> {
         self.with(|offer| offer.next().map(http_request))
@@ -41,18 +62,7 @@ impl ChangeOffer {
         guard(|| {
             let offer = self.offer.lock()?.take();
             let offer = offer.ok_or_else(|| AccountError::consumed("this offer has ended"))?;
-            Ok(match offer.end() {
-                OfferEnd::Keep(stores) => OfferResult {
-                    refused: None,
-                    stores: cv::store_list(&stores),
-                    dropped: Vec::new(),
-                },
-                OfferEnd::Refused { code, keep, dropped } => OfferResult {
-                    refused: Some(code),
-                    stores: cv::store_list(&keep),
-                    dropped: dropped.into_iter().map(|d| RefusedChange { seq: d.seq, digest: d.digest }).collect(),
-                },
-            })
+            Ok(result(offer.end()))
         })
     }
 }
@@ -74,6 +84,28 @@ impl AccountEngine {
         self.run(|e| {
             Ok(e.homes_hold().into_iter().map(|h| HomeHolds { home: h.home, seq: h.seq }).collect())
         })
+    }
+    /// After every `finish`: the upload of a change that counts only once the library's home has recorded it. It
+    /// has not happened yet, and what the finish gave to store holds only copies it relies on: store those first. Send this, give the answer to `recorded`, and ask again until
+    /// there is none.
+    pub fn recording_request(&self) -> Result<Option<HttpRequest>, AccountError> {
+        self.run(|e| Ok(e.recording_request()?.map(http_request)))
+    }
+    /// Up to where `home` signed, in its answer to a request of an offer or of `recording_request`, that it holds the
+    /// history. None where it only said so.
+    pub fn signed_up_to(&self, home: String, answer: HttpAnswer) -> Result<Option<u64>, AccountError> {
+        let answer = response(answer)?;
+        self.run(|e| Ok(e.signed_up_to(&home, &answer)))
+    }
+    /// The changes that wait for `recording_request`, to note as `ChangeOffer.changes`.
+    pub fn recording_changes(&self) -> Result<Vec<RefusedChange>, AccountError> {
+        self.run(|e| Ok(changes(e.recording_changes())))
+    }
+    /// The answer to `recording_request`, or none where it was lost. Store `stores`. With `refused` the change did not
+    /// happen here (`noAnswer`: the home may have it all the same), and this engine goes on without it.
+    pub fn recorded(&self, answer: Option<HttpAnswer>) -> Result<OfferResult, AccountError> {
+        let answer = answer.and_then(|answer| response(answer).ok());
+        self.run(|e| Ok(result(e.recorded(answer.as_ref())?)))
     }
     /// The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
     pub fn refused_stands(&self, change: RefusedChange) -> Result<Option<LostChange>, AccountError> {

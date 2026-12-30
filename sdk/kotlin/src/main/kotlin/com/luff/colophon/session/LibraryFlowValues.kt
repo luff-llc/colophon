@@ -78,6 +78,8 @@ sealed class LibraryFlowNotice {
     data object ChangeReadsDifferently : LibraryFlowNotice()
     /** The change took effect meanwhile, or was called off. */
     data object ChangeNoLongerWaits : LibraryFlowNotice()
+    /** What waits is not what the person read, so nothing was stopped. */
+    data object WaitingChanged : LibraryFlowNotice()
     /** This device could not finish the change; another one that can change the library's keys may. */
     data object ChangeNotFinishedHere : LibraryFlowNotice()
     /** A wider access for [name] that the library's rules hold until [untilMs]. */
@@ -107,6 +109,8 @@ sealed class LibraryFlowNotice {
     data class LetInNotSent(val name: String) : LibraryFlowNotice()
     /** [name] was let in without everything it asked for. Not [sent]: the change has not reached the home yet. */
     data class LetInWithLess(val name: String, val sent: Boolean) : LibraryFlowNotice()
+    /** The library's own rules make letting [name] in wait, until [untilMs]. Until then it can be stopped with the changes that wait. */
+    data class LetInWaits(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** Only a device that can change the library's keys lets another device in. */
     data object CannotLetIn : LibraryFlowNotice()
     /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
@@ -354,6 +358,8 @@ data class LibraryWaitingChange(
         val changesHomes: Boolean = false,
         /** The hosts of the homes it lets in. */
         val newHomes: List<String> = listOf(),
+        /** What it does to the library's rules beside that, each in words. */
+        val rules: List<String> = listOf(),
         val isRecovery: Boolean = false,
         /** Nothing here proves that this is all: it may change other rules of the library too. */
         val mayDoMore: Boolean = true,
@@ -396,8 +402,16 @@ data class DeviceAsking(
     val asksForMore: Boolean = false,
     /** An older version of the app that asks couldn't open this library, and its request can't say which version it is. */
     val needsNewVersion: Boolean = false,
+    /** What it may do in each part it changes or suggests changes to, where its request says so, and always for an agent. */
+    val operations: List<Operations> = listOf(),
+    /** How many changes it may make in all; null: no limit. */
+    val writes: Long? = null,
+    /** Its request sets conditions on its own access. They only limit it. */
+    val hasConditions: Boolean = false,
 ) {
     enum class Kind { DEVICE, APP, AGENT }
+    /** The operations asked for in one part: those an agent usually gets, and any beside them. Both empty: no limit. */
+    data class Operations(val namespace: String, val suggests: Boolean, val usual: List<String>, val extra: List<String>)
 }
 
 /** How a request reached this device ([DeviceLibraryFlow.read]). */

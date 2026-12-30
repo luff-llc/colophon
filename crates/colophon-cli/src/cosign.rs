@@ -14,7 +14,8 @@ use crate::law::{publish_law, sync_writer, Done};
 use crate::state::MemberFile;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use colophon_core::v05::account::{Account, ControllerInfo, LawChange, LawEvidence};
+use colophon_core::v05::account::{Account, ControllerInfo, LawChange, LawEvidence, WritingKept};
+use colophon_core::v05::descriptor::Controller;
 use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::member_link::MemberLink;
 use colophon_core::v05::records::HeldRecord;
@@ -224,8 +225,50 @@ fn more_text(terms: &Value) -> Vec<String> {
     out
 }
 
+/// A key a change brings in: what it is, where it comes from and what it may do, as data and in words.
+fn key_words(key: &Controller) -> (Value, String) {
+    let id = key.id();
+    let passkey = key.key().webauthn();
+    let what = json!({
+        "id": id, "label": key.label(), "roles": key.value()["roles"], "holder": key.holder(),
+        "form": if passkey.is_some() { "webauthn" } else { "raw" },
+        "site": passkey.map(|p| p.rp()), "origins": passkey.map(|p| p.authority_origins().unwrap_or(p.origins())),
+    });
+    let mut words = format!("Brings in the key \"{}\" ({id}): ", key.label());
+    match passkey {
+        None => words.push_str("a key kept on a device or computer"),
+        Some(p) => {
+            words.push_str(&format!("a passkey or security key of {}", p.rp()));
+            let origins = p.authority_origins().unwrap_or(p.origins());
+            if !origins.is_empty() {
+                words.push_str(&format!(", used at {}", origins.join(", ")));
+            }
+        }
+    }
+    let roles: Vec<&str> = what["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    words.push_str(&format!(". Its roles: {}.", if roles.is_empty() { "none".into() } else { roles.join(", ") }));
+    (what, words)
+}
+
+/// How many of a member's records a change keeps, and loses.
+fn kept_words(row: &WritingKept) -> String {
+    if row.unexpected {
+        return "  It says what is kept of what that member wrote, though by this computer's copy the change doesn't end \
+                that: some of its records could be LOST."
+            .into();
+    }
+    if row.kept + row.lost == 0 {
+        return "  This computer holds none of its records, so it can't say what is kept of them.".into();
+    }
+    let mut out = format!("  {} of its records {} kept", row.kept, if row.kept == 1 { "is" } else { "are" });
+    if row.lost > 0 {
+        out.push_str(&format!(", and {} that this computer holds {} LOST", row.lost, if row.lost == 1 { "is" } else { "are" }));
+    }
+    out + "."
+}
+
 /// What the change does, in words, from this computer's own reading of it.
-fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
+fn words(s: &Session, evidence: &LawEvidence, keeps: &[WritingKept]) -> CliResult<(Value, String)> {
     let account = s.engine.account();
     let mut view = account.law_change_preview(evidence)?;
     let names = account.key_names();
@@ -236,8 +279,11 @@ fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
     let carried = evidence.carried_json()?;
     let mut said = Vec::new();
     // The rules below name a key by its id until it is in.
-    for (id, label) in evidence.new_keys()? {
-        said.push(format!("Brings in the key \"{label}\" ({id})."));
+    let mut said_keys = Vec::new();
+    for key in evidence.new_keys()? {
+        let (what, words) = key_words(&key);
+        said.push(words);
+        said_keys.push(what);
     }
     for m in carried["members"].as_array().into_iter().flatten() {
         let asked = m["label"].as_str().unwrap_or("?");
@@ -246,7 +292,12 @@ fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
             None => "with no end".into(),
         };
         let id = m["member"].as_str().unwrap_or("?");
-        said.push(format!("Lets \"{asked}\" ({id}) in, {end}: {}.", crate::join::asks_text(&m["terms"])));
+        let kind = m["kind"].as_str().unwrap_or("?");
+        said.push(format!("Lets the {kind} \"{asked}\" ({id}) in, {end}: {}.", crate::join::asks_text(&m["terms"])));
+        let at: Vec<&str> = m["endpoints"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !at.is_empty() {
+            said.push(format!("  It is reached at {}.", at.join(", ")));
+        }
         said.extend(more_text(&m["terms"]));
     }
     for a in carried["access"].as_array().into_iter().flatten() {
@@ -277,32 +328,35 @@ fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
         let source = r["source"].as_str().map_or_else(|| r.to_string(), str::to_owned);
         said.push(format!("Brings the rule {}:\n{source}", document.digest()));
     }
-    for r in carried["removed"].as_array().into_iter().flatten() {
-        said.push(format!("Ends the access of \"{}\".", name(&r["member"])));
-    }
-    for r in carried["retained"].as_array().into_iter().flatten() {
-        if r["level"] == "owner" {
-            let section = r["namespace"].as_str().unwrap_or("?");
-            said.push(format!("\"{}\" is no longer one of the owner's devices in {section}.", name(&r["member"])));
-            continue;
-        }
-        said.push(format!(
-            "\"{}\" may no longer {} in {}; {} of its records are kept.",
-            name(&r["member"]),
-            r["level"].as_str().unwrap_or("write"),
-            r["namespace"].as_str().unwrap_or("?"),
-            r["digests"].as_array().map_or(0, Vec::len)
-        ));
+    for row in keeps {
+        let who = name(&json!(row.member));
+        said.push(match &row.scope {
+            None => format!("Ends the access of \"{who}\"."),
+            Some((section, level)) if level == "owner" => {
+                format!("\"{who}\" is no longer one of the owner's devices in {section}.")
+            }
+            Some((section, level)) => format!("\"{who}\" may no longer {level} in {section}."),
+        });
+        said.push(kept_words(row));
     }
     if matches!(evidence.change(), LawChange::Propose(_) | LawChange::ProposeRecovery(_)) {
         said.push("It waits out the library's delay before it takes effect.".into());
     }
     said.push(view.text);
     view.value["carries"] = carried;
+    view.value["newKeys"] = json!(said_keys);
+    view.value["keeps"] = keeps
+        .iter()
+        .map(|row| {
+            let (section, level) = row.scope.clone().unzip();
+            json!({"member": row.member, "namespace": section, "level": level, "kept": row.kept, "lost": row.lost,
+                   "held": row.kept + row.lost, "unexpected": row.unexpected})
+        })
+        .collect();
     Ok((view.value, said.join("\n")))
 }
 
-/// Complete a change without what someone who loses access by it wrote after it was made.
+/// Sign or complete a change without what someone who loses access by it wrote after it was made.
 pub(crate) const LATE: &str = "--drop-late-writes";
 
 /// What `cosign` was asked.
@@ -346,8 +400,8 @@ fn asked(rest: &[String]) -> CliResult<Asked> {
         [one] => Some(read_line(one)?),
         _ => return Err(usage("cosign takes one line")),
     };
-    if drop_late && line.as_ref().is_none_or(|v| v["cosigned"] != json!(1)) {
-        return Err(usage(format!("{LATE} goes with the other owner's answer, which completes a change")));
+    if drop_late && (line.is_none() || call_off) {
+        return Err(usage(format!("{LATE} goes with a change to sign, or with the other owner's answer to one")));
     }
     if call_off && line.as_ref().is_none_or(|v| v["cosign"] != json!(1)) {
         return Err(usage("--call-off goes with the line of a change that asks for a signature"));
@@ -383,7 +437,7 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     } else if v["cosign"] == json!(1) && v["kinds"].is_string() {
         answer_kinds(env, &mut s, &v, yes, dry)
     } else if v["cosign"] == json!(1) {
-        answer(env, &mut s, &v, yes, dry)
+        answer(env, &mut s, device, &v, yes, dry, drop_late)
     } else if v["cosigned"] == json!(1) && !dry {
         complete(env, &mut s, device, &v, drop_late)
     } else {
@@ -441,18 +495,36 @@ fn in_time(env: &Env, change: &Value) -> CliResult<()> {
 }
 
 /// The other owner's half: read the change here, show it, and sign it.
-fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
-    if dry {
+fn answer(
+    env: &mut Env,
+    s: &mut Session,
+    device: MemberDir,
+    v: &Value,
+    yes: bool,
+    dry: bool,
+    drop_late: bool,
+) -> CliResult<Reply> {
+    // What is lost is counted over all that this computer can have.
+    let _writer = if dry {
         look_newer(s, v["change"]["seq"].as_u64())?;
-    }
+        None
+    } else if narrows(&v["change"]) {
+        synced_device(env, s, device)?
+    } else {
+        None
+    };
     let account = s.engine.account();
     let evidence = account.law_change_from(&v["change"], s.id())?;
     if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
         return Err(CliError::refused("notGranted", "your signature would not complete that change"));
     }
-    // It says what the other computer held. That one looks again before it goes in.
+    // It says what the other computer held, which this one compares with its own copy.
     let evidence = evidence.as_made();
-    let (shows, text) = words(s, &evidence)?;
+    let keeps = account.law_change_keeps(&evidence)?;
+    let (shows, mut text) = words(s, &evidence, &keeps)?;
+    if dry && !keeps.is_empty() {
+        text.push_str("\nA dry run doesn't sync, so its count of records can be too low. Signing syncs first, and counts again.");
+    }
     let by = labels(account, &evidence.signers()[..1]).remove(0);
     if !dry {
         in_time(env, &v["change"])?;
@@ -467,11 +539,54 @@ fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> Cl
         crate::behind::show(&left);
         return Ok(ok(json!({"ok": true, "dryRun": true, "by": by, "shows": shows}), "Nothing signed.".into()));
     }
+    let lost: usize = keeps.iter().map(|row| row.lost).sum();
+    if keeps.iter().any(|row| row.unexpected) && !drop_late {
+        return Err(CliError::refused(
+            "losesRecords",
+            format!(
+                "this change says what is kept of someone's records though, by this computer's copy, it doesn't end what \
+                 they may write, so what is lost can't be counted. Run `colophon sync` on both and ask \"{by}\" to make the \
+                 change again. To sign it as it is, add `{LATE}`. Nothing signed"
+            )
+            .as_str(),
+        ));
+    }
+    if lost > 0 && !drop_late {
+        let bare = if keeps.iter().any(|row| row.lost > 0 && row.kept == 0) {
+            " It keeps nothing of what someone wrote, which a computer that was only behind would not ask."
+        } else {
+            ""
+        };
+        return Err(CliError::refused(
+            "losesRecords",
+            &format!(
+                "this change would lose {lost} record{} that this computer holds.{bare} The other computer may not have had \
+                 {} yet: run `colophon sync` on both and ask \"{by}\" to make the change again. To sign it as it is, add \
+                 `{LATE}`. Nothing signed",
+                if lost == 1 { "" } else { "s" },
+                if lost == 1 { "it" } else { "them" },
+            ),
+        ));
+    }
     crate::behind::settle(&left)?;
     let mine = s.sign_raw(&evidence.statement_bytes())?;
-    let action = account.begin_law(evidence, vec![first, raw(&mine)])?;
+    let action = account.begin_law(evidence.clone(), vec![first, raw(&mine)])?;
     crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;
     in_time(env, &v["change"])?;
+    // What came in while the person read is lost too, and they haven't seen that.
+    let part = |row: &WritingKept| (row.member.clone(), row.scope.as_ref().map(|(namespace, _)| namespace.clone()));
+    let shown: std::collections::BTreeMap<_, _> = keeps.iter().map(|row| (part(row), (row.lost, row.unexpected))).collect();
+    let now = s.engine.account().law_change_keeps(&evidence)?;
+    if now.iter().any(|row| {
+        let (lost, unexpected) = shown.get(&part(row)).copied().unwrap_or_default();
+        row.lost > lost || (row.unexpected && !unexpected)
+    }) {
+        return Err(CliError::refused(
+            "conflict",
+            "someone this change takes access from wrote more while you were asked, and it would lose that. Nothing was \
+             signed: run the command again to see what it loses now",
+        ));
+    }
     let body = action
         .steps()
         .iter()
@@ -555,7 +670,7 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     account.keeps_what_it_lists(&evidence).map_err(|e| {
         CliError::from(e).with_detail(|d| format!("{d}. Or complete it as it is, without that, with {LATE}"))
     })?;
-    let brought = evidence.new_keys()?;
+    let brought: Vec<String> = evidence.new_keys()?.iter().map(Controller::id).collect();
     let mut done = Done { ends: account.law_change_ends_reading(&evidence), ..Done::default() };
     let action = account.begin_law(evidence, vec![raw(&signature(&row["signature"])?), raw(&signature(&v["statement"])?)])?;
     s.install_law(env, action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;
@@ -587,8 +702,8 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
 
 /// Whether `k` is an owner's key that a change `brought` and that can't open the library yet. By the key itself: two
 /// may have names that are shown the same.
-fn needs_way_in(k: &ControllerInfo, brought: &[(String, String)]) -> bool {
-    !k.has_slot && k.form == "raw" && k.roles.iter().any(|r| r == "control") && brought.iter().any(|(id, _)| *id == k.id)
+fn needs_way_in(k: &ControllerInfo, brought: &[String]) -> bool {
+    !k.has_slot && k.form == "raw" && k.roles.iter().any(|r| r == "control") && brought.contains(&k.id)
 }
 
 #[cfg(test)]
@@ -615,7 +730,7 @@ mod tests {
             added_by: vec![],
         };
         // Signed as "My\u{202e}tablet", and shown as the name another key without a way in has.
-        let brought = [("new".to_owned(), "My\u{202e}tablet".to_owned())];
+        let brought = ["new".to_owned()];
         assert!(needs_way_in(&key("new", &["approve", "control"], false), &brought));
         assert!(!needs_way_in(&key("another", &["approve", "control"], false), &brought));
         assert!(!needs_way_in(&key("new", &["approve"], false), &brought));
@@ -641,10 +756,10 @@ mod tests {
     }
 
     #[test]
-    fn late_writes_are_dropped_only_where_a_change_is_completed() {
+    fn late_writes_are_dropped_only_where_a_change_is_signed_or_completed() {
         let (change, answer) = (line(&json!({"cosign": 1})), line(&json!({"cosigned": 1})));
-        assert!(ask(&[&answer, LATE]).unwrap().drop_late);
-        for rest in [vec![LATE], vec![change.as_str(), LATE]] {
+        assert!(ask(&[&answer, LATE]).unwrap().drop_late && ask(&[&change, LATE]).unwrap().drop_late);
+        for rest in [vec![LATE], vec![change.as_str(), "--call-off", LATE]] {
             let refused = ask(&rest).err().unwrap();
             assert_eq!(refused.reason(), "usage");
             assert!(refused.detail().contains("answer"), "{refused}");

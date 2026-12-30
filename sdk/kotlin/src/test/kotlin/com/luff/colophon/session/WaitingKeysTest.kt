@@ -45,7 +45,7 @@ class WaitingKeysTest {
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.KeyPending, phone.flow.notice.value)
             assertEquals(row.id, phone.key(LibraryKey.Kind.SECURITY_KEY)?.id)
 
-            phone.flow.stopChanges()
+            phone.flow.stopChanges(phone.facts().waitingChanges)
             assertNull(phone.key(LibraryKey.Kind.SECURITY_KEY))
             assertTrue(phone.facts().waitingChanges.isEmpty())
 
@@ -99,7 +99,7 @@ class WaitingKeysTest {
             }
             assertTrue(assertNotNull(held) > test.now.get() + 3_500_000)
             assertNotNull(phone.key(LibraryKey.Kind.SECURITY_KEY), "still a key")
-            phone.flow.stopChanges()
+            phone.flow.stopChanges(phone.facts().waitingChanges)
             assertFalse(phone.key(LibraryKey.Kind.SECURITY_KEY)!!.isBeingRemoved)
         } finally { test.close() }
     }

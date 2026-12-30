@@ -11,6 +11,7 @@ import com.luff.colophon.ControllerRole
 import com.luff.colophon.HomeStatus
 import com.luff.colophon.PairingStage
 import com.luff.colophon.SignForm
+import com.luff.colophon.accountAgentDefaultKinds
 import com.luff.colophon.accountCheckLibraryExpiry
 import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountRequestCheck
@@ -1670,6 +1671,7 @@ class DeviceLibraryFlow(
                 removesKeys = change.dropsKeys.map { party(it) },
                 changesHomes = change.homes,
                 newHomes = change.homeEndpoints.map { e -> runCatching { URI.create(e).host }.getOrNull() ?: e }.distinct(),
+                rules = change.rules,
                 isRecovery = change.recovery,
                 // The one proof the core gives that a change does nothing beside what its fields name.
                 mayDoMore = !change.removesKeyOnly,
@@ -1792,6 +1794,7 @@ class DeviceLibraryFlow(
         if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
         if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
+        val operations = try { operations(terms, kind) } catch (_: AccountException) { return@withLock null }
         val needsNewVersion = session.needsNewVersion()
         // Also one read by this camera: the no was about this request, whoever shows it.
         if (info.kind == AccountMemberKind.DEVICE && requests.wasTurnedDown(info.member, envelope, session)) {
@@ -1815,7 +1818,8 @@ class DeviceLibraryFlow(
         _letInProblem.value = null
         val asking = DeviceAsking(r.id, accountShownName(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
             request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)),
-            services = r.services, asksForMore = asksForMore(r.termsJson, r.services), needsNewVersion = needsNewVersion)
+            services = r.services, asksForMore = asksForMore(r.termsJson, r.services), needsNewVersion = needsNewVersion,
+            operations = operations, writes = (terms["writes"] as? Number)?.toLong(), hasConditions = terms["conditions"] != null)
         pendingApproval = PendingApproval(asking, r, pairing, began)
         asking
     }
@@ -1908,7 +1912,10 @@ class DeviceLibraryFlow(
         requests.answered(asking.id)
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         val sent = session.homes.isEmpty() || session.syncNow()
-        if (approval.asking.services.isNotEmpty() || approval.asking.asksForMore) _notice.value = LibraryFlowNotice.LetInWithLess(asking.name, sent)
+        // Rules that make changes wait: nothing is let in yet, whatever else there is to say.
+        val waits = session.state.value.notices.waiting.filter { w -> w.admits.any { it.id == asking.id } }.minByOrNull { it.dueMs }
+        if (waits != null) _notice.value = LibraryFlowNotice.LetInWaits(asking.name, waits.knownEnd(settings.now()))
+        else if (approval.asking.services.isNotEmpty() || approval.asking.asksForMore) _notice.value = LibraryFlowNotice.LetInWithLess(asking.name, sent)
         else if (!sent) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)
     }
@@ -1931,6 +1938,19 @@ class DeviceLibraryFlow(
         if (!knowsTerms(terms)) throw SessionError.InvalidCommand()
         return terms.filterKeys { it in givenTerms }.toMutableMap()
     }
+
+    /** What a request asks to do in each part, for the person to read before [allow]. */
+    private fun operations(terms: Map<String, Any?>, kind: DeviceAsking.Kind): List<DeviceAsking.Operations> =
+        (terms["records"] as? List<*>).orEmpty().mapNotNull { entry ->
+            val record = entry as? Map<*, *> ?: return@mapNotNull null
+            val namespace = record["namespace"] as? String ?: return@mapNotNull null
+            val access = (record["access"] as? String)?.takeIf { it == "write" || it == "propose" } ?: return@mapNotNull null
+            val kinds = (record["kinds"] as? List<*>).orEmpty().filterIsInstance<String>()
+            val agent = kind == DeviceAsking.Kind.AGENT
+            if (kinds.isEmpty() && !agent) return@mapNotNull null
+            val usual = if (agent) accountAgentDefaultKinds(namespace, access) else kinds
+            DeviceAsking.Operations(namespace, access == "propose", kinds.filter { it in usual }, kinds.filter { it !in usual })
+        }
 
     private fun knowsTerms(terms: Map<String, Any?>) = terms.keys.all { it in givenTerms || it in withheldTerms }
 
@@ -2299,10 +2319,20 @@ class DeviceLibraryFlow(
         refreshDates(session)
     }
 
-    /** Calls off every change that waits, not one alone. A key this app was adding with one is no longer shown as waiting. */
-    suspend fun stopChanges() = act {
+    /**
+     * Calls off every change that waits, not one alone: [shown] is all of `waitingChanges` as the person read it. When something
+     * else waits by then, nothing is stopped and the notice says so. A key this app was adding with one is no longer shown as waiting.
+     */
+    suspend fun stopChanges(shown: List<LibraryWaitingChange>) = act {
         val session = openSession()
-        session.cancelChanges()
+        // Read from what this device holds: a sync first could put one in force that is due.
+        val now = facts(session.state.value).waitingChanges
+        if (now.isEmpty()) { _notice.value = LibraryFlowNotice.ChangeNoLongerWaits; return@act }
+        if (now.any { change -> shown.none { it.id == change.id && it.does == change.does } }) { _notice.value = LibraryFlowNotice.WaitingChanged; return@act }
+        try { session.cancelChanges(shown.map { it.id }) } catch (_: SessionError.WaitingChanged) {
+            _notice.value = LibraryFlowNotice.WaitingChanged
+            return@act
+        }
         askedRemovalsFile.delete()
         waitingKey()?.let { key ->
             if (session.libraryKeys.none { it.id == key.id } && !session.notices.addsKey(key.id)) waitingKeyFile.delete()

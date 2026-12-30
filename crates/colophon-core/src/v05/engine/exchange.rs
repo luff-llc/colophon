@@ -25,7 +25,7 @@
 //! [`Engine::exchange_begin_call`] to prepare the call, signs it with its own keys, and passes it
 //! to [`Engine::exchange_provide_call`].
 use crate::blobs::BlobRead;
-use super::offer::HomeHolds;
+use super::offer::{HomeHolds, OfferEnd, RefusedChange};
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{decides, Changes, HeldBack, HeldRecords, Identity, Incoming};
@@ -36,7 +36,7 @@ use crate::v05::history::{entry_format_version, parse_entry, Claim, Objects, Pri
 use crate::v05::live::{AtHome, ClockKey};
 use crate::v05::readers::{self, Asks, Listed};
 use crate::v05::records::{HeldRecord, OperationHeader};
-use crate::v05::{malformed, require, Result};
+use crate::v05::{malformed, require, Failure, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -1780,6 +1780,66 @@ impl<S: RecordSource> Engine<S> {
         recordable(last, self.account.now_ms()).then(|| parse_entry(last).ok())?.map(|e| e.env.digest)
     }
 
+    /// The entries that wait for the library's home to record them, oldest first.
+    pub fn recording_changes(&self) -> Vec<RefusedChange> {
+        let digest = |bytes: &[u8]| parse_entry(bytes).ok().map(|e| e.env.digest);
+        let waiting = self.exchange.unrecorded.iter();
+        waiting.filter_map(|(seq, bytes)| Some(RefusedChange { seq: *seq, digest: digest(bytes)? })).collect()
+    }
+
+    /// The upload of the next entry that waits for the library's home to record it, for an engine
+    /// that is opened for one change and never syncs. Give the answer to [`Engine::recorded`], and
+    /// ask again until there is none.
+    pub fn recording_request(&self) -> Result<Option<Request>> {
+        self.check_ready()?;
+        let Some((_, bytes)) = self.exchange.unrecorded.front() else { return Ok(None) };
+        let home = self.account.recording_home();
+        let request = self.uploads(&[bytes], |id| home.as_deref() == Some(id))?.pop();
+        request.map(Some).ok_or_else(|| Failure::Unavailable("the library has no home that can record this change".into()))
+    }
+
+    /// Take in what the home answered to [`Engine::recording_request`], or `None` where the answer
+    /// was lost. Only an entry it recorded has happened, and is stored with the home's receipt.
+    /// Otherwise none of those that wait is kept here. A home whose answer was lost may still have
+    /// it, so the host remembers what was dropped ([`Engine::refused_stands`]).
+    pub fn recorded(&mut self, answer: Option<&Response>) -> Result<OfferEnd> {
+        self.check_ready()?;
+        let dropped = self.recording_changes();
+        let waiting = std::mem::take(&mut self.exchange.unrecorded);
+        let (Some(home), Some((_, first))) = (self.account.recording_home(), waiting.front()) else {
+            return Ok(OfferEnd::Refused { code: "unavailable".into(), keep: Vec::new(), dropped });
+        };
+        let mut keep = Vec::new();
+        let code = match answer {
+            None => "noAnswer".into(),
+            Some(r) if r.status == 200 => {
+                let said = body_json(r).unwrap_or_default();
+                let mut objects =
+                    Objects { pending: receipt_envelopes(&said["receipts"]).unwrap_or_default(), ..Default::default() };
+                // Without a receipt that names it, taking the entry in would only make the next change wait for one.
+                if !crate::v05::history::home::authority_receipts([first], &objects.pending).is_empty() {
+                    objects.entries.push(first.clone());
+                }
+                objects.heads.extend(canonical(&said["head"]).ok().filter(|_| !said["head"].is_null()));
+                let mut report = Report::default();
+                self.merge_objects(objects, &mut report, &home)?;
+                let promoted = std::mem::take(&mut report.store);
+                self.store_taken(std::slice::from_ref(first), &mut report);
+                report.store.extend(promoted);
+                if dropped.first().is_some_and(|d| self.account.branch_digests().contains(&d.digest)) {
+                    self.exchange.unrecorded = waiting.into_iter().skip(1).collect();
+                    return Ok(OfferEnd::Keep(report.store));
+                }
+                // The home's word is held here now, so it is stored too.
+                keep = report.store;
+                "unavailable".into()
+            }
+            Some(r) if r.status == 409 => "fork".into(),
+            Some(r) => super::offer::result_of(r).unwrap_or_else(|| "unavailable".into()),
+        };
+        Ok(OfferEnd::Refused { code, keep, dropped })
+    }
+
     fn authority_body(&self, from: u64, envelopes: &[&Vec<u8>]) -> Result<Vec<u8>> {
         let values = |list: Vec<&Vec<u8>>| {
             list.into_iter()
@@ -1802,6 +1862,13 @@ impl<S: RecordSource> Engine<S> {
             (seq > 0).then_some(HomeHolds { home, seq })
         };
         self.exchange_homes().into_iter().filter_map(|home| known(home.id)).collect()
+    }
+
+    /// Up to where `home` signed, in its answer to an upload, that it holds the history this engine has. An answer without
+    /// such a head only says so: a host that never forgets what a home had notes no more than this.
+    pub fn signed_up_to(&self, home: &str, answer: &Response) -> Option<u64> {
+        let head = body_json(answer).ok().filter(|_| answer.status == 200)?;
+        self.account.signed_up_to(home, &canonical(&head["head"]).ok()?)
     }
 
     /// The upload, to each home, of an entry this account signed ahead
@@ -1827,7 +1894,10 @@ impl<S: RecordSource> Engine<S> {
     fn uploads(&self, entries: &[&Vec<u8>], to: impl Fn(&str) -> bool) -> Result<Vec<Request>> {
         let first = entries.first().ok_or_else(|| malformed("the entry is not signed yet"))?;
         let body = self.authority_body(parse_entry(first)?.seq, entries)?;
-        self.exchange_homes()
+        // The library's first home decides, so it is asked first.
+        let mut homes = self.exchange_homes();
+        homes.sort_by_key(|home| !home.primary);
+        homes
             .into_iter()
             .filter(|home| to(&home.id))
             .map(|home| {
@@ -3290,6 +3360,29 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
+    /// Store those of `entries` that the verifier took (on its branch).
+    fn store_taken(&mut self, entries: &[Vec<u8>], report: &mut Report) {
+        let branch = self.account.branch_digests().to_vec();
+        for e in entries {
+            let Ok(env) = crate::v05::history::envelope::AuthEnvelope::parse(
+                e,
+                crate::v05::encoding::bounds::AUTHORITY_BODY,
+                crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
+                false,
+            ) else {
+                continue;
+            };
+            if let Some(i) = branch.iter().position(|d| *d == env.digest) {
+                let path = self.entry_path(i as u64 + 1, &env.digest, e);
+                if !self.ix.have.contains_key(&path) {
+                    self.ix.have.insert(path.clone(), Have { sha: super::sha(e), version: None });
+                    self.ix.listing.insert(path.clone());
+                    report.store.push((path, e.clone()));
+                }
+            }
+        }
+    }
+
     fn store_promoted(&mut self, intake: Intake, report: &mut Report) {
         self.note_receipts(&intake.receipts);
         for (path, bytes) in promoted_files(intake) {
@@ -3835,32 +3928,7 @@ impl<S: RecordSource> Engine<S> {
         if !staged.bodies.is_empty() && staged.seq <= after.0 {
             staged.bodies.clear();
         }
-        // Store what the verifier took (on its branch).
-        let branch = self.account.branch_digests().to_vec();
-        for e in &entries {
-            let Ok(env) = crate::v05::history::envelope::AuthEnvelope::parse(
-                e,
-                crate::v05::encoding::bounds::AUTHORITY_BODY,
-                crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
-                false,
-            ) else {
-                continue;
-            };
-            if let Some(i) = branch.iter().position(|d| *d == env.digest) {
-                let path = self.entry_path(i as u64 + 1, &env.digest, e);
-                if !self.ix.have.contains_key(&path) {
-                    self.ix.have.insert(
-                        path.clone(),
-                        Have {
-                            sha: super::sha(e),
-                            version: None,
-                        },
-                    );
-                    self.ix.listing.insert(path.clone());
-                    report.store.push((path, e.clone()));
-                }
-            }
-        }
+        self.store_taken(&entries, report);
         report.store.extend(promoted);
         if let Some(fault) = missing {
             // End this pass before writes or another page. Other homes can

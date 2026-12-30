@@ -598,7 +598,7 @@ fn two_owners_decide_together() {
         // The line carries no keys. Completing the change gives them: the agent reads below.
         let sent: Value = serde_json::from_slice(&decode(&change)).unwrap();
         assert_eq!(sent["change"]["members"][0]["shares"], serde_json::json!([]), "{sent}");
-        assert!(refused(second, p, &["cosign", &change, "--drop-late-writes"]).starts_with("usage"));
+        assert!(refused(second, p, &["cosign", "--drop-late-writes"]).starts_with("usage"));
         // A change that was altered on the way is not the one the first owner signed.
         let mut v: Value = serde_json::from_slice(&decode(&change)).unwrap();
         v["change"]["law"]["amendDelay"] = Value::from(9);
@@ -661,6 +661,11 @@ fn two_owners_decide_together() {
     let phone = tmp.join("robin-2");
     let asked = run(&phone, p, &["keys", "request", &address, "--label", "Robin's laptop"]);
     let half = run(&two, p, &["keys", "add", &line(&asked, "request"), "--yes"]);
+    // Whoever signs too is told what kind of key it is and what it may do.
+    let shown = run(&one, p, &["cosign", &line(&half, "cosign"), "--dry-run"]);
+    let key = &shown["shows"]["newKeys"][0];
+    assert_eq!((&key["label"], &key["form"]), (&"Robin's laptop".into(), &"raw".into()), "{shown}");
+    assert!(!key["roles"].as_array().unwrap().is_empty() && shown["shows"]["text"].is_null(), "{shown}");
     both(&line(&half, "cosign"), &two, &one);
     run(&phone, p, &["sync"]);
     let half = line(&run(&phone, p, &["cosign"])["waiting"][0], "cosign");
@@ -675,6 +680,46 @@ fn two_owners_decide_together() {
     run(&two, p, &["revoke", "Agent two"]);
     assert!(refused(&two, p, &["cosign", &late, "--yes"]).contains("make it again"));
     assert_eq!(run(&one, p, &["cosign"])["waiting"].as_array().unwrap().len(), 0);
+
+    // Whoever signs too is told what a change keeps and loses of the records on their own computer.
+    let writer = tmp.join("Writer");
+    let asked_to_write = run(&writer, p, &[
+        "request", "--account", &account, "--home", &home, "--role", "device", "--label", "Writer", "--write", "notes",
+    ]);
+    let half = run(&one, p, &["approve", &line(&asked_to_write, "request"), "--yes"]);
+    both(&line(&half, "cosign"), &one, &two);
+    run(&writer, p, &["say", "in time"]);
+    run(&one, p, &["sync"]);
+    let members = run(&one, p, &["members"]);
+    let row = members["members"].as_array().unwrap().iter().find(|m| m["member"]["label"] == "Writer").unwrap();
+    let out = serde_json::json!({"key": row["member"]["id"]}).to_string();
+    let end = line(&run(&one, p, &["law", "do", "device.remove", &out, "--yes"]), "cosign");
+    run(&two, p, &["sync"]);
+    let keeps = |shown: Value| {
+        let row = &shown["shows"]["keeps"][0];
+        (row["kept"].as_u64().unwrap(), row["lost"].as_u64().unwrap())
+    };
+    // Only what this computer holds is counted, and a dry run brings nothing in.
+    assert_eq!(keeps(run(&two, p, &["cosign", &end, "--dry-run"])), (0, 0));
+    // What comes in while the person reads was not in what they read: nothing is signed.
+    let mut asked_now = env(&two, p);
+    let late_writer = writer.clone();
+    asked_now.confirm = Some(Rc::new(RefCell::new(move |_: &str| {
+        run(&late_writer, p, &["say", "too late"]);
+        true
+    })));
+    let no = colophon_cli::commands::run(&mut asked_now, &args::parse(&strs(&["cosign", &end])).unwrap()).unwrap_err();
+    drop(asked_now);
+    assert!(no.reason() == "conflict" && no.detail().contains("wrote more while you were asked"), "{no:?}");
+    // Signing syncs first, so it counts that one too.
+    let no = refused(&two, p, &["cosign", &end, "--yes"]);
+    assert!(no.starts_with("losesRecords") && no.contains("lose 1 record "), "{no}");
+    assert_eq!(keeps(run(&two, p, &["cosign", &end, "--dry-run"])), (1, 1));
+    let answer = line(&run(&two, p, &["cosign", &end, "--yes", "--drop-late-writes"]), "answer");
+    assert_eq!(run(&one, p, &["cosign", &answer, "--drop-late-writes"])["done"], true);
+    run(&two, p, &["sync"]);
+    let notes = run(&two, p, &["read", "notes"]).to_string();
+    assert!(notes.contains("in time") && !notes.contains("too late"), "{notes}");
 
     // Robin leaves, one key at a time; after the last, the first owner decides alone again.
     for label in ["Robin's laptop", "Robin"] {

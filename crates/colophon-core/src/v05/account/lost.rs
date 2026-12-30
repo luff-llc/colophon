@@ -178,6 +178,18 @@ impl Account {
         Ok(heads.iter().filter_map(|h| persisted.check_head(h, ctx()).ok()).any(|h| h.by() == home && h.seq() > at as u64))
     }
 
+    /// The seq up to which `home` signs, by one of its heads, that it holds this library's history.
+    pub(crate) fn signed_up_to(&self, home: &str, head: &[u8]) -> Option<u64> {
+        let state = self.d.auth.state();
+        let ctx = crate::v05::heads::HeadContext {
+            account: self.d.auth.account(),
+            history: state.history(),
+            homes: &state.current_home_keys(self.now_ms),
+            now_ms: self.now_ms,
+        };
+        self.persisted.check_head(head, ctx).ok().filter(|h| h.by() == home).map(|h| h.seq())
+    }
+
     /// The entries that this device holds as too late for the home.
     pub(crate) fn late_entries(&self) -> Vec<String> {
         self.persisted.late_entries().cloned().collect()
@@ -362,6 +374,15 @@ impl Account {
     pub(crate) fn change_told(&self, digest: &str) -> Option<LostChange> {
         let mut held = self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok());
         held.find(|e| e.env.digest == digest).map(|e| self.told(&e))
+    }
+
+    /// The entry `digest` and all that follow it, oldest first, as the person is told of them.
+    pub(super) fn side_told(&self, digest: &str) -> Vec<LostChange> {
+        let held: Vec<_> = self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok()).collect();
+        let after = crate::v05::history::descendants(&held.iter().collect::<Vec<_>>(), digest);
+        let mut side: Vec<_> = held.iter().filter(|e| after.contains(&e.env.digest)).collect();
+        side.sort_by_key(|e| e.seq);
+        side.into_iter().map(|e| self.told(e)).collect()
     }
 
     fn told(&self, e: &Entry) -> LostChange {
