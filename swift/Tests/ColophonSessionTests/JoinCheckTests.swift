@@ -22,6 +22,8 @@ import Testing
         var offline = false
         /// A home at this address holds less of a history than it is asked for.
         var behind: String?
+        /// Where that home's own head says its history ends.
+        var behindEnds: UInt64 = 1
         var openMeetings: Int { lock.withLock { meetings.count } }
         init(_ homes: SimHome...) { self.homes = homes }
 
@@ -37,7 +39,10 @@ import Testing
             if offline { throw HomeTransportError.offline("test") }
             if let handled = lock.withLock({ meeting(request) ?? inbox(request) }) { return handled }
             if offline { throw HomeTransportError.offline("test") }
-            if let behind, request.url.hasPrefix(behind) { return answer(403, ["result": "unavailable"]) }
+            if let behind, request.url.hasPrefix(behind) {
+                if request.url.hasSuffix("/head") { return answer(200, ["body": Data(#"{"authority":{"seq":\#(behindEnds)}}"#.utf8).base64EncodedString()]) }
+                return answer(403, ["result": "unavailable"])
+            }
             guard let home = homes.first(where: { request.url.hasPrefix($0.base) }) else { return answer(404, [String: Any]()) }
             return try await home.send(request)
         }

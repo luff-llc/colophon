@@ -555,8 +555,8 @@ extension DeviceKeychain {
 // How far the history of each library went at its homes, as they told the apps of this device: one item for each library in
 // the device's shared group, as the apps share the records. It only ever goes on, and stays when the library is left or its
 // records are set aside, so a home that later serves less is found out by whichever app asks it. Only `forget()`, which
-// erases all this device keeps, removes it: after that the device knows nothing of what a home had. That is also the one way
-// on from an item that can't be read, as the device asks no library again without knowing.
+// erases all this device keeps, removes it: after that the device knows nothing of what a home had. An item that says nothing
+// counts as none, as on Android, and the next sync writes it anew; a Keychain that can't be read now is thrown as it came.
 extension DeviceKeychain {
     private static let historyMarks = service + ".history"
     private func historyMarkItem(_ library: String) -> KeychainItem {
@@ -570,7 +570,8 @@ extension DeviceKeychain {
         var tag: Data { Data((["\(seq)", digest] + (homes ?? [])).joined(separator: " ").utf8) }
     }
     private func readHistoryMark(of library: String) throws -> HistoryMark? {
-        try items.read(historyMarkItem(library)).map { try JSONDecoder().decode(HistoryMark.self, from: $0.withUnsafeBytes { Data($0) }) }
+        guard let bytes = try items.read(historyMarkItem(library)) else { return nil }
+        return try? JSONDecoder().decode(HistoryMark.self, from: bytes.withUnsafeBytes { Data($0) })
     }
 
     func historyMark(of library: String) throws -> KnownHead? { try readHistoryMark(of: library)?.head }
@@ -599,6 +600,11 @@ extension DeviceKeychain {
                 items.update(historyMarkItem(library), data: bytes, matchingTag: old.tag, newTag: new.tag)
             } else {
                 items.add(historyMarkItem(library), secret: SecretBytes(copying: bytes), tag: new.tag)
+            }
+            if status == errSecDuplicateItem, try readHistoryMark(of: library) == nil {
+                // One that says nothing makes room for one that does.
+                try items.remove(historyMarkItem(library))
+                continue
             }
             if status == errSecSuccess { return }
             // Another app was here first: what it noted is read again.

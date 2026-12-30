@@ -16,6 +16,9 @@ internal fun asOf(request: HttpRequest): Long? = request.headers.firstOrNull { i
 
 /** What a home answers a read at an entry it doesn't hold. */
 internal val HOLDS_LESS = HttpAnswer(403u, listOf(), """{"result":"unavailable"}""".toByteArray())
+/** What a home answers `GET /head` whose history ends at [seq]; only what a join reads before it believes nothing of it. */
+internal fun headAt(seq: Long) = HttpAnswer(200u, listOf(),
+    Json.write(mapOf("body" to java.util.Base64.getEncoder().encodeToString("""{"authority":{"seq":$seq}}""".toByteArray()))).toByteArray())
 
 /**
  * Phones of one person at one REAL relay, all on one clock ([now]): each is a LUFF app with its own files and the shared

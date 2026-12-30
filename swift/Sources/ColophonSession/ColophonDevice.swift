@@ -219,8 +219,8 @@ public struct DeviceRequest: Sendable {
         catch JoinError.rejected(code: "refused:rollback", detail: let detail) {
             for address in try app.keychain.historyHomes(of: note.account)
             where SessionWorker.base(address) != SessionWorker.base(join.home.absoluteString) {
-                guard let other = URL(string: address) else { continue }
-                let there = try joining(app, note: note, at: other, configuration: configured(other))
+                guard let other = URL(string: address),
+                      let there = try? joining(app, note: note, at: other, configuration: configured(other)) else { continue }
                 if let history = try? await there.fetchDeviceHistory(), case .admitted = history { return (history, other) }
                 try Task.checkCancellation()
             }

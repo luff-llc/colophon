@@ -308,7 +308,7 @@ public struct ColophonJoin: Sendable {
             } catch { throw ColophonError.wrap(error) }
             let answer = try await get(path, authorization: call.authorization)
             if answer.status == 403, HomeRefusal.result(of: answer.body) == Self.waitingCode { return nil }
-            guard answer.status == 200 else { throw unread(answer) }
+            guard answer.status == 200 else { throw try await unread(answer) }
             try history.append(answer.body)
         }
         return history.objects
@@ -589,7 +589,7 @@ public struct ColophonJoin: Sendable {
             }
             guard let call else { continue }
             let answer = try await get(path, authorization: call.authorization)
-            guard answer.status == 200 else { throw unread(answer) }
+            guard answer.status == 200 else { throw try await unread(answer) }
             try history.append(answer.body)
         }
         return (point, history.objects)
@@ -622,9 +622,20 @@ public struct ColophonJoin: Sendable {
         return .rejected(code: e.code, detail: e.detail)
     }
 
-    /// A home answers no read at an entry it doesn't hold. One that had it goes back with that.
-    private func unread(_ answer: HttpAnswer) -> JoinError {
-        homeHadIt && answer.status == 403 && HomeRefusal.result(of: answer.body) == "unavailable" ? Self.showsLess : refused(answer)
+    /// A home answers no read at an entry it doesn't hold, and says the same where it can't judge the read for another cause, as
+    /// one that is no home of the library any more. Its own head tells: one that had the entry went back only where that ends
+    /// before it.
+    private func unread(_ answer: HttpAnswer) async throws -> JoinError {
+        guard homeHadIt, answer.status == 403, HomeRefusal.result(of: answer.body) == "unavailable" else { return refused(answer) }
+        let now = try await get("/head", authorization: nil)
+        guard now.status == 200, let envelope = try? JSONDecoder().decode(VerifiedTip.Envelope.self, from: now.body),
+              let ends = try? JSONDecoder().decode(ShownTip.self, from: envelope.body), ends.authority.seq < seq else { return refused(answer) }
+        return Self.showsLess
+    }
+    /// How far a home says its history goes, before anything of it is believed.
+    private struct ShownTip: Decodable {
+        struct Position: Decodable { let seq: UInt64 }
+        let authority: Position
     }
 
     private func refused(_ answer: HttpAnswer) -> JoinError { .refused(status: answer.status, code: HomeRefusal.result(of: answer.body)) }
