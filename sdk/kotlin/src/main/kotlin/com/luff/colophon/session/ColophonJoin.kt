@@ -263,14 +263,17 @@ class ColophonJoin(
             } catch (e: com.luff.colophon.AccountException) {
                 if (signedHead.status.toInt() != 200) throw refused(signedHead)
                 if ((e.code == "unavailable" || e.code == "refused:rollback") && attempt < ATTEMPTS) continue
-                if (homeHadIt && e.code == "unavailable" && entries.mapNotNull { KnownHead.of(it.bytes)?.seq }.none { it >= seq })
-                    throw JoinError.Rejected("refused:rollback", "the home serves less than it did")
-                throw JoinError.Rejected(e.code, e.message ?: "")
+                throw rejected(e, entries)
             }
             if (!verdict.admitted) return JoinHistory.NotAdmitted
             return JoinHistory.Admitted.accepted(verdict.stores.associate { it.path to it.bytes }, request)
         }
     }
+
+    private fun rejected(e: com.luff.colophon.AccountException, entries: List<ByteString>) =
+        if (homeHadIt && e.code == "unavailable" && entries.mapNotNull { KnownHead.of(it.bytes)?.seq }.none { it >= seq })
+            JoinError.Rejected("refused:rollback", "the home serves less than it did")
+        else JoinError.Rejected(e.code, e.message ?: "")
 
     // This only selects a candidate. The core binds it to the key and verified history at the head.
     private fun grantedRequest(entries: List<ByteString>, member: String): ByteArray? {
@@ -469,7 +472,7 @@ class ColophonJoin(
                 accountVerifyWithPasskey(account, seq.toULong(), head, point, base, signedHead.body, entries, now)
             } catch (e: com.luff.colophon.AccountException) {
                 if ((e.code == "unavailable" || e.code == "refused:rollback") && attempt < ATTEMPTS) continue
-                throw JoinError.Rejected(e.code, e.message ?: "")
+                throw rejected(e, entries)
             }
             val signer = OwnerPasskey.of(verdict.signer.key)
                 ?: throw JoinError.Rejected("malformed", "the signer is not a passkey the history names")

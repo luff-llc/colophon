@@ -553,8 +553,12 @@ class ComeBackTest {
         asker.flow.letIn()
         assertIs<LibraryFlowState.Waiting>(asker.flow.state.value)
         val signed = passkey.changeCount
-        val why = assertFailsWith<JoinError.Rejected> { ColophonDevice.letIn(asker.device, passkey.authenticator()) { passkey } }
-        assertEquals("refused:conflict", why.code)
+        // As the app noted how far the home had it, and by the records alone where that note is gone.
+        for (code in listOf("refused:rollback", "refused:conflict")) {
+            val why = assertFailsWith<JoinError.Rejected> { ColophonDevice.letIn(asker.device, passkey.authenticator()) { passkey } }
+            assertEquals(code, why.code)
+            asker.device.privateDirectory.listFiles()!!.filter { it.name.startsWith("history-") }.forEach { it.delete() }
+        }
         assertEquals(signed, passkey.changeCount, "the passkey signed no change")
         assertEquals(held, entries(asker.medium), "nothing is signed here")
         settled(library)
