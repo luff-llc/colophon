@@ -35,6 +35,10 @@ struct SyncOutcome: Sendable {
     private(set) var heldAndRefused = (held: 0, refused: 0)
     private(set) var lastSync: SyncOutcome?
     private(set) var busy: String?
+    /// A note is to be written while the phone is locked (`writeWhileLocked`).
+    private(set) var writingWhileLocked = false
+    /// The copy of the library here doesn't check out: the SDK's own flow, which says so and has the way back.
+    private(set) var damaged: DeviceLibraryFlow?
     /// The last action's error, in full.
     var actionError: String?
     /// The last pairing payload this device showed (an invite or its request).
@@ -181,9 +185,68 @@ struct SyncOutcome: Sendable {
 
     private func reopen() async throws {
         let app = try deviceApp(settings)
-        if isOwner { accept(try await ColophonDevice.open(app, owner: ownerKeys())) }
-        else { accept(try await ColophonDevice.open(app)) }
+        do {
+            if isOwner { accept(try await ColophonDevice.open(app, owner: ownerKeys())) }
+            else { accept(try await ColophonDevice.open(app)) }
+        } catch {
+            guard settings.slot != nil, let flow = await damagedCopy(app) else { throw error }
+            show(flow)
+        }
     }
+
+    // MARK: A damaged copy
+
+    static let words = LibraryFlowWords(appName: "Colophon Test", collection: "notes", items: "notes", device: "iPhone")
+
+    /// The flow of `app` when it says that the copy here is damaged.
+    private func damagedCopy(_ app: DeviceApp) async -> DeviceLibraryFlow? {
+        guard let home = URL(string: settings.homePrefix), let host = home.host() else { return nil }
+        let flow = DeviceLibraryFlow(app: app, settings: LibraryFlowSettings(
+            appName: "Colophon Test", defaultHomeBase: home, defaultHomeLabel: "Test home", relyingParty: host))
+        await flow.start()
+        if case .cannotOpen(.copyDamaged) = flow.state { return flow }
+        await flow.session?.lock()
+        return nil
+    }
+    private func show(_ flow: DeviceLibraryFlow) {
+        session = nil; waiting = nil; notes = []; seen = nil
+        damaged = flow
+        record("the copy of the library on this device is damaged")
+    }
+
+    /// What the person chose on the damaged copy's screen. Once the flow has the library again, the app opens it as always.
+    func perform(_ action: LibraryFlowAction) async {
+        guard let flow = damaged else { return }
+        await perform("Get a fresh copy") {
+            await action.perform(on: flow)
+            record("the way back: \(flow.state)")
+            guard let opened = flow.session else { return }
+            opened.stopSync()
+            await opened.lock()
+            damaged = nil
+            try await reopen()
+            await reloadNotes()
+        }
+    }
+
+    #if DEBUG
+    /// Writes over the library's first record on this device, as a fault of its storage would. Only once the home has
+    /// everything: a note that wasn't sent would stay in the damaged copy.
+    func damageCopy() async {
+        await perform("Damage this copy") {
+            guard let session else { throw SessionError.notReady }
+            guard await session.syncNow(), session.homeFaults.isEmpty, session.homeIssues.isEmpty else {
+                throw Provisioner.Failure(text: "Not everything is at the home yet. Sync, then try again.")
+            }
+            session.stopSync()
+            await session.lock()
+            try Data("{}".utf8).write(to: Paths.records.appendingPathComponent("authority/00000001.json"))
+            record("the first record here is written over")
+            guard let flow = await damagedCopy(try deviceApp(settings)) else { throw Provisioner.Failure(text: "The app didn't notice the damage.") }
+            show(flow)
+        }
+    }
+    #endif
 
     private func accept(_ result: DeviceOpening) {
         switch result {
@@ -583,6 +646,27 @@ struct SyncOutcome: Sendable {
         return saved
     }
 
+    /// Writes one note 25 seconds from now, which is after a phone locked at once has put its protected files and keys away
+    /// (about 10 seconds). The note says whether the phone was locked when the key signed it.
+    func writeWhileLocked() async {
+        guard !writingWhileLocked else { return }
+        writingWhileLocked = true
+        defer {
+            writingWhileLocked = false
+            if UIApplication.shared.applicationState == .background { Task { await lock() } }
+        }
+        record("lock the phone now: a note will be written in 25 seconds")
+        let task = UIApplication.shared.beginBackgroundTask(withName: "write-while-locked")
+        defer { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
+        do { try await Task.sleep(for: .seconds(25)) } catch { return }
+        guard let session else { record("no session to write to"); return }
+        let locked = !UIApplication.shared.isProtectedDataAvailable
+        let time = Date.now.formatted(date: .omitted, time: .standard)
+        let saved = await saveNote(id: nil, text: locked ? "Written while locked, \(time)" : "Written while unlocked, \(time): try again and lock at once",
+                                   photo: nil, keepPhoto: nil, observed: session.observedRevision)
+        record("write while \(locked ? "locked" : "unlocked"): \(saved ? "saved" : "failed")")
+    }
+
     func deleteNote(_ note: Note) async {
         await perform("Delete note") {
             guard let session else { throw SessionError.notReady }
@@ -611,7 +695,7 @@ struct SyncOutcome: Sendable {
         await perform("Sign out") {
             if let session { session.stopSync(); await session.lock() }
             try await ColophonDevice.leave(deviceApp(settings))
-            session = nil; waiting = nil; notes = []; lastSync = nil; shownPayload = nil; seen = nil
+            session = nil; waiting = nil; damaged = nil; notes = []; lastSync = nil; shownPayload = nil; seen = nil
             observer.reset()
             try await Self.wipeAccount()
             var next = settings
@@ -627,7 +711,7 @@ struct SyncOutcome: Sendable {
         await perform("Reset this device") {
             if let session { session.stopSync(); await session.lock() }
             try deviceApp(settings).keychain.forget()
-            session = nil; waiting = nil; notes = []; lastSync = nil; shownPayload = nil; seen = nil
+            session = nil; waiting = nil; damaged = nil; notes = []; lastSync = nil; shownPayload = nil; seen = nil
             observer.reset()
             try await Self.wipeAccount()
             try await Task.detached {

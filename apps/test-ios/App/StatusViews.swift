@@ -112,6 +112,12 @@ struct StatusView: View {
                     Button("Sync now") { Task { await model.sync() } }.accessibilityIdentifier("syncNow")
                 }
                 Section("This device") {
+                    Button(model.writingWhileLocked ? "Lock the phone now" : "Write a note while the phone is locked") { Task { await model.writeWhileLocked() } }
+                        .disabled(model.writingWhileLocked || model.session?.hasUsableContent != true).accessibilityIdentifier("writeWhileLocked")
+                    #if DEBUG
+                    Button("Damage the copy on this phone") { Task { await model.damageCopy() } }
+                        .disabled(model.busy != nil || model.session?.hasUsableContent != true).accessibilityIdentifier("damageCopy")
+                    #endif
                     Button("Lock") { Task { await model.lock() } }.accessibilityIdentifier("lock")
                     Button("Unlock") { Task { await model.unlock() } }
                     Button("Sign out (wipe local state)", role: .destructive) { confirmSignOut = true }.accessibilityIdentifier("signOut")
@@ -185,6 +191,51 @@ struct StatusView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption).foregroundStyle(.secondary)
             Text(value).font(.footnote).textSelection(.enabled).accessibilityValue(value)
+        }
+    }
+}
+
+/// The copy of the library here is damaged: the SDK's words and ways on, as an app of its own would show them.
+struct DamagedCopyView: View {
+    @Environment(AppModel.self) private var model
+    let flow: DeviceLibraryFlow
+    @State private var asking: LibraryFlowAction?
+
+    var body: some View {
+        List {
+            if case .message(let message) = LibraryFlowScreen.decide(flow.state, words: AppModel.words, canAskAnotherDevice: false) {
+                Section {
+                    Label(message.title, systemImage: message.symbol).font(.headline)
+                    ForEach(message.lines, id: \.self) { Text($0) }
+                }
+                Section {
+                    ForEach(message.controls) { control in
+                        Button(control.title) {
+                            if control.action == .getFreshCopy || control.action == .leave { asking = control.action }
+                            else { Task { await model.perform(control.action) } }
+                        }
+                        .accessibilityIdentifier(control.identifier)
+                    }
+                }
+            } else {
+                ProgressView()
+            }
+            Section { NavigationLink("Log") { LogView() } }
+        }
+        .navigationTitle("Colophon test")
+        .disabled(model.busy != nil)
+        .confirmationDialog(ask?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), titleVisibility: .visible) {
+            if let action = asking {
+                Button(ask?.button ?? "Continue") { Task { await model.perform(action) } }.accessibilityIdentifier("confirmWayBack")
+            }
+        } message: { Text(ask?.message ?? "") }
+    }
+
+    private var ask: (title: String, message: String, button: String)? {
+        switch asking {
+        case .getFreshCopy: AppModel.words.freshCopyConfirmation
+        case .leave: AppModel.words.leaveDamagedConfirmation
+        default: nil
         }
     }
 }
