@@ -74,8 +74,10 @@ internal class DeviceMachine {
     }
 
     /** How the launch's short sync went. */
-    class SyncResult(val finished: Boolean = false, val behind: Boolean = false, val refused: String? = null, val unauthorized: Boolean = false) {
-        fun json(): Map<String, Any?> = mapOf("finished" to finished, "behind" to behind, "refused" to refused, "unauthorized" to unauthorized)
+    class SyncResult(val finished: Boolean = false, val behind: Boolean = false, val refused: String? = null, val unauthorized: Boolean = false,
+                     val keysOwed: Boolean = false) {
+        fun json(): Map<String, Any?> = mapOf("finished" to finished, "behind" to behind, "refused" to refused, "unauthorized" to unauthorized,
+            "keysOwed" to keysOwed)
     }
 
     /** What the engine opened, as the host reports it. `phase`: ready, waitingForApproval, updateRequired, keysUnavailable, other. */

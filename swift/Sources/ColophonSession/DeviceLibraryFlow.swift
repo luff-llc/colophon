@@ -3506,6 +3506,7 @@ import os
                 OpenTiming.note("launch.syncWait", since: waited, detail: inTime ? "finished" : "behind")
                 if inTime {
                     sync = Self.syncResult(of: candidate, passed: await pass.value)
+                    if !candidate.hasUsableContent { sync.keysOwed = (try? await candidate.worker.isOwedKeys()) ?? false }
                 } else {
                     sync.behind = true
                     finishLaunchSync(pass, for: candidate)

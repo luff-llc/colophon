@@ -278,14 +278,15 @@ class ColophonJoin(
 
     /**
      * A home answers no read at an entry it doesn't hold, and says the same where it can't judge the read for another cause, as
-     * one that is no home of the library any more. Its own head tells: one that had the entry went back only where that ends before it.
+     * one that is no home of the library any more. Its own head tells: one that had the entry went back only where that ends before
+     * it. A head of another library says nothing of this one.
      */
     private suspend fun unread(answer: HttpAnswer): JoinError {
         if (!homeHadIt || answer.status.toInt() != 403 || HomeRefusal.result(answer.body) != "unavailable") return refused(answer)
         val now = get("/head", null)
         val ends = if (now.status.toInt() != 200) null else try {
             Json.obj(now.body.toString(Charsets.UTF_8))?.string("body")?.let { Json.obj(java.util.Base64.getDecoder().decode(it).toString(Charsets.UTF_8)) }
-                ?.obj("authority")?.get("seq") as? Number
+                ?.takeIf { it.string("account") == account }?.obj("authority")?.get("seq") as? Number
         } catch (_: IllegalArgumentException) { null }
         return if (ends != null && ends.toLong() < seq) showsLess() else refused(answer)
     }

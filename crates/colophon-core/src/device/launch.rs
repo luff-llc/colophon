@@ -206,6 +206,8 @@ pub struct SyncResult {
     pub refused: Option<HomeRefusal>,
     /// The home answered that the device isn't authorised.
     pub unauthorized: bool,
+    /// The pass ended, and the library let this device in but the device still lacks the library's keys.
+    pub keys_owed: bool,
 }
 
 /// The verified history removes this device, or ends its access.
@@ -561,6 +563,9 @@ pub struct Device {
     /// this device is in: the launch tries again when that may have changed.
     #[serde(default)]
     found_wait_for_home: bool,
+    /// The library let this device in and can't open yet: its keys come from its home, or from another device through it.
+    #[serde(default)]
+    keys_owed: bool,
     /// The machine tries again behind found records: nobody asked for it, so they stay in front of the person.
     #[serde(default)]
     behind_found: Option<BehindFound>,
@@ -577,6 +582,7 @@ impl Default for Device {
             quiet_passkey_tried: false,
             by_passkey: false,
             found_wait_for_home: false,
+            keys_owed: false,
             behind_found: None,
             retry_delay_s: FIRST_RETRY_S,
         }
@@ -653,6 +659,7 @@ impl Device {
                     }
                 ) || matches!(self.state, DeviceState::WaitingForDevice { .. })
                     || self.found_waits()
+                    || self.waits_for_keys()
                 {
                     self.relaunch(BehindFound::Wake, &mut effects);
                 }
@@ -698,7 +705,7 @@ impl Device {
                         true
                     }
                     _ => self.found_waits(),
-                };
+                } || self.waits_for_keys();
                 if again {
                     self.relaunch(BehindFound::Return, &mut effects);
                 }
@@ -740,6 +747,14 @@ impl Device {
 
     fn found_waits(&self) -> bool {
         self.found_wait_for_home && self.state == DeviceState::FoundRecords
+    }
+
+    fn waits_for_keys(&self) -> bool {
+        self.keys_owed
+            && self.state
+                == DeviceState::CannotOpen {
+                    reason: Reason::LibraryChanged,
+                }
     }
 
     /// Asks the host for fresh facts; it answers with [`DeviceEvent::Launch`]. The screen stays as
@@ -928,12 +943,17 @@ impl Device {
                 self.found_records(unanswered.then_some(now_ms), effects);
                 return;
             }
-            // The time ran out before its home was heard to the end, and what the device lacks can be there: it is asked
-            // again. A sync that ended without it, as where the device's access ran out, brings nothing the next time.
+            // Its home wasn't heard to the end, and what the device lacks can be there: it is asked again. A sync that
+            // ended for a device that is owed nothing, as one whose access ran out, brings nothing the next time.
+            let sync = &opened.sync;
+            let unanswered = sync.keys_owed
+                && !sync.finished
+                && !sync.unauthorized
+                && sync.refused.is_none();
             if opened.phase == OpenPhase::Other
                 && member_ok
                 && opened.library == expected
-                && opened.sync.behind
+                && (sync.behind || unanswered)
             {
                 self.failed(Fault::Offline, now_ms, effects);
                 return;
@@ -945,6 +965,7 @@ impl Device {
                     Reason::LibraryChanged
                 }
             };
+            self.keys_owed = sync.keys_owed;
             self.cannot_open(reason);
             return;
         }

@@ -1458,6 +1458,38 @@ class ComeBackTest {
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
     }
 
+    /** Let in and without the library's keys, an app opens once they are at its home and it reaches that: nobody presses anything. */
+    @Test(timeout = 300_000)
+    fun anAppThatIsOwedItsKeysOpensByItself() = inWorld {
+        library.performAct("delay.set", """{"seconds":10,"veto":{"key":"${library.libraryKeys.first().id}"}}""")
+        settled(library)
+        for (name in listOf("Fawn", "Olive")) {
+            val phone = Phone(name, relay, passkey, base)
+            try {
+                phone.flow.start()
+                phone.flow.signInWithPasskey(address)
+                val until = assertNotNull(assertIs<LibraryFlowNotice.WaitsToBeLetIn>(phone.flow.notice.value).untilMs)
+                delay(until + 1_500 - System.currentTimeMillis())
+                phone.flow.signInWithPasskey(address)
+                assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(), phone.flow.notice.value)
+                phone.restart()
+                assertIs<LibraryFlowState.Unavailable>(phone.flow.state.value)
+                // One of them has no network at its next start.
+                if (name == "Olive") {
+                    phone.online = false
+                    phone.restart()
+                    assertEquals("offline", phone.flow.reason.value?.code)
+                    assertIs<DeviceMachine.Trigger.AtOrNetwork>(phone.flow.wakeTrigger.value)
+                    phone.online = true
+                }
+                // Another device hands them on.
+                settled(library); settled(library)
+                if (name == "Olive") phone.flow.wake() else phone.flow.foreground()
+                assertEquals(library.libraryId, phone.open().libraryId)
+            } finally { runCatching { phone.flow.session?.shutdown() }; phone.dir.deleteRecursively() }
+        }
+    }
+
     /** An app that let itself in with the passkey left, and was removed: the passkey lets its new key in at once, however often that goes. */
     @Test(timeout = 300_000)
     fun leavingNeverKeepsThePasskeyFromLettingTheAppIn() = inWorld {
@@ -1547,10 +1579,14 @@ class ComeBackTest {
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = false), fawn.flow.notice.value)
             fawn.restart()
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = false), fawn.flow.notice.value)
-            // A device can have become a key since: without the home the app doesn't say that there is none.
+            // A device can have become a key since: without the home the app says only that it can't reach it.
             fawn.online = false
             fawn.restart()
-            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = true), fawn.flow.notice.value)
+            assertIs<LibraryFlowState.Unreachable>(fawn.flow.state.value)
+            assertNull(fawn.flow.notice.value)
+            fawn.online = true
+            fawn.flow.foreground()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(exists = false), fawn.flow.notice.value)
         } finally { runCatching { fawn.flow.session?.shutdown() }; fawn.dir.deleteRecursively() }
     }
 
