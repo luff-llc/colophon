@@ -672,18 +672,23 @@ fn a_device_that_is_owed_the_librarys_keys_goes_on_asking() {
         panic!("{:?}", s.state)
     };
     assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } }]);
-    // It answered, and nobody handed them on yet: at a return to the app, or when the network comes back.
+    // It answered, and nobody handed them on yet: by itself too, less and less often, and at a return to the app.
     for sync in [SyncResult { finished: true, ..owed() }, SyncResult { unauthorized: true, ..owed() }, SyncResult { refused: Some(HomeRefusal::Full), ..owed() }] {
         for event in [DeviceEvent::Foreground, DeviceEvent::Wake] {
             let mut s = step(sync);
+            let at = |s: u64| vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: NOW + s * 1_000 } }];
             assert_eq!(s.state, DeviceState::CannotOpen { reason: Reason::LibraryChanged });
+            assert_eq!(s.effects, at(30));
             assert_eq!(s.machine.step(event, NOW).effects, vec![Effect::GatherFacts]);
+            launch(&mut s.machine, facts(Some("L"), Some(note("L", true))));
+            let opened = OpenedLibrary { usable: false, phase: OpenPhase::Other, sync, ..opened("L") };
+            assert_eq!(s.machine.step(DeviceEvent::Opened { opened }, NOW).effects, at(60));
         }
         // Not once it rests for another cause.
         let mut m = step(sync).machine;
         launch(&mut m, facts(Some("L"), Some(note("L", true))));
         let gone = OpenedLibrary { usable: false, phase: OpenPhase::Other, sync: SyncResult { finished: true, ..Default::default() }, ..opened("L") };
-        m.step(DeviceEvent::Opened { opened: gone }, NOW);
+        assert_eq!(m.step(DeviceEvent::Opened { opened: gone }, NOW).effects, vec![]);
         assert_eq!(m.step(DeviceEvent::Foreground, NOW).effects, vec![]);
     }
 }

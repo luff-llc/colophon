@@ -445,7 +445,9 @@ import os
         // Another library's records are the journey's (`arrive`), not the launch machine's: the machine still stands
         // where the launch handed them over, so a return to the front would show the opening screen over Found and
         // never finish it (gate, Dec 16: Found withdrawn to Taupe's opening screen 10 s after the return).
-        if asideLibraries != nil || pendingAdoption != nil {
+        // Not where the machine rests and named a time to try again: an app that switched to another library keeps its
+        // earlier one beside it, and still waits for that library to open.
+        if pendingAdoption != nil || (asideLibraries != nil && !(wakesByItself && restsUnopened)) {
             Self.trace("launch pass skipped on \(trigger): the journey owns this screen")
             return .idle
         }
@@ -459,6 +461,13 @@ import os
         if trigger == .foreground, notice != behindFound?.machine { behindFound = nil }
         await drive(trigger == .foreground ? .foreground : .wake)
         return .idle
+    }
+
+    private var restsUnopened: Bool {
+        switch state {
+        case .unreachable, .cannotOpen(.other): true
+        default: false
+        }
     }
 
     private func journeyPass() async -> JobNext {

@@ -1474,6 +1474,8 @@ class ComeBackTest {
                 assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.OpensWithAnotherDevice(), phone.flow.notice.value)
                 phone.restart()
                 assertIs<LibraryFlowState.Unavailable>(phone.flow.state.value)
+                // It looks again by itself, also while the app stays open.
+                assertIs<DeviceMachine.Trigger.AtOrNetwork>(phone.flow.wakeTrigger.value)
                 // One of them has no network at its next start.
                 if (name == "Olive") {
                     phone.online = false

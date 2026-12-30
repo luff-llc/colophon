@@ -967,6 +967,11 @@ impl Device {
             };
             self.keys_owed = sync.keys_owed;
             self.cannot_open(reason);
+            // Another device hands the keys on, and nothing tells this one when: it looks again, less and less often.
+            if self.waits_for_keys() {
+                let at_ms = self.next_retry(now_ms);
+                effects.push(Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms } });
+            }
             return;
         }
         if let Some(ends) = opened.test_ends_ms {
