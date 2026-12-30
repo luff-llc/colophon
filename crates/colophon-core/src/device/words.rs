@@ -68,8 +68,10 @@ impl Reason {
             );
         }
         if matches!(self, Reason::HomeShowsLess { .. }) {
-            way = format!("{this} saw newer changes there before, so {} doesn’t open the older one. {way}", place.app)
-                .replacen("this", "This", 1);
+            way = format!(
+                "The home is missing changes your library already had, so {} doesn’t open the older one. Another device that has your library can bring it up to date. {way}",
+                place.app
+            );
         }
         ReasonWords {
             title: self.title(place, &this),

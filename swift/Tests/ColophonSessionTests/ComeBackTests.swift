@@ -780,6 +780,13 @@ import Testing
         try keychain.raiseHistoryMark(of: "one", to: KnownHead(seq: 9, digest: "cc"))
         #expect(try keychain.historyMark(of: "one") == later)
         #expect(try keychain.historyMark(of: "two") == nil)
+        // With it, the homes that had it that far.
+        try keychain.raiseHistoryMark(of: "one", to: later, at: ["https://a.test"])
+        try other.raiseHistoryMark(of: "one", to: later, at: ["https://a.test", "https://b.test"])
+        try other.raiseHistoryMark(of: "one", to: first, at: ["https://c.test"])
+        #expect(try keychain.historyHomes(of: "one") == ["https://a.test", "https://b.test"])
+        try other.raiseHistoryMark(of: "one", to: KnownHead(seq: 10, digest: "dd"), at: ["https://c.test"])
+        #expect(try keychain.historyHomes(of: "one") == ["https://c.test"])
         let damaged = KeychainItem(service: "works.luff.colophon.device.history", account: "three", accessGroup: "group")
         #expect(items.add(damaged, secret: SecretBytes(copying: Data("no".utf8)), tag: nil) == errSecSuccess)
         #expect(throws: (any Error).self) { _ = try keychain.historyMark(of: "three") }
@@ -997,6 +1004,26 @@ import Testing
 
         world.home.showsUpTo = nil
         await next.start()
+        #expect(next.session?.libraryID == world.library, "\(next.state)")
+        await next.session?.lock()
+        await world.lock()
+    }
+
+    /// The library moved: where its new home is behind, the one that had it all is read.
+    @Test func aNewHomeThatIsBehindLeavesTheOneBefore() async throws {
+        let (world, app, flow, _) = try await letInDevice()
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        let session = try #require(flow.session)
+        #expect(await session.syncNow())
+        await session.lock()
+        let homes = try app.keychain.historyHomes(of: world.library)
+        #expect(!homes.isEmpty)
+        try app.keychain.updateAccount(world.library) { $0.home = URL(string: "https://moved.test/v1/accounts/moved") }
+        world.place.behind = "https://moved.test/"
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("authority/00000001.json"))
+        let next = world.fixture.flow(app, named: "Moved")
+        await next.start()
+        await next.getFreshCopy()
         #expect(next.session?.libraryID == world.library, "\(next.state)")
         await next.session?.lock()
         await world.lock()

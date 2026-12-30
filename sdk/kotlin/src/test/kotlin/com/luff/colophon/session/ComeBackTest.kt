@@ -77,6 +77,8 @@ class ComeBackTest {
                 }
                 val (count, head) = wentBack?.takeIf { answer.status == 200u } ?: return answer
                 if (request.url.endsWith("/head")) return head
+                // As a home does: it answers no read at an entry it doesn't hold.
+                if (asOf(request).let { it != null && it > count }) return HOLDS_LESS
                 if ("/authority?after=0&" !in request.url) return answer
                 val page = Json.obj(answer.body.toString(Charsets.UTF_8))!!
                 return answer.copy(body = Json.write(mapOf("entries" to (page["entries"] as List<*>).take(count), "more" to false)).toByteArray())
@@ -127,7 +129,7 @@ class ComeBackTest {
                 override fun restore(descriptor: ByteArray): AsyncKeyProvider { onRestored(); return passkey }
                 override fun isCancellation(error: Throwable) = error is Closed
             }, SoftwareKeys())
-        fun open(): ColophonSession = assertIs<LibraryFlowState.Open>(flow.state.value, "${flow.state.value} ${flow.notice.value}").session
+        fun open(): ColophonSession = assertIs<LibraryFlowState.Open>(flow.state.value, "${flow.state.value} ${flow.notice.value} ${flow.reason.value?.code}").session
     }
 
     /** The app ends someone else's access with the key of the library it holds, which first hands in all that the home lacks. */

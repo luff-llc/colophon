@@ -571,7 +571,8 @@ actor SessionWorker {
                 if answer?.status == 200, let taken = KnownHead(sent: request.body) {
                     // The home has it from here on, whatever it says before the next sync, and takes the next change after it.
                     tookOffer.homes[request.home] = taken.seq
-                    do { try deviceKeychain?.raiseHistoryMark(of: owner.account, to: taken) } catch { await DeviceLibraryFlow.trace(error) }
+                    do { try deviceKeychain?.raiseHistoryMark(of: owner.account, to: taken,
+                                                               at: homes.first { $0.id == request.home }?.endpoints ?? []) } catch { await DeviceLibraryFlow.trace(error) }
                 }
                 try offer.answered(answer: answer)
             }
@@ -4806,20 +4807,22 @@ actor SessionWorker {
         do {
             try await gated {
                 guard let engine, let account = accountID else { return }
-                let (seq, digest, known) = try await engine.run { (try $0.headSeq(), try $0.headDigest(), try $0.homesHold().map(\.seq).max()) }
-                guard let known, known > 0 else { return }
+                let (seq, digest, holds, homes) = try await engine.run { (try $0.headSeq(), try $0.headDigest(), try $0.homesHold(), try $0.homes()) }
+                guard let known = holds.map(\.seq).max(), known > 0 else { return }
+                let further = Set(holds.filter { $0.seq == known }.map(\.home))
+                let at = homes.filter { further.contains($0.id) }.flatMap(\.endpoints)
                 var head = KnownHead(seq: seq, digest: digest)
                 if known < seq {
                     guard let entry = try KnownHead(entry: storage().read(String(format: "authority/%08llu.json", known))) else { throw SessionError.notReady }
                     head = entry
                 }
-                guard head != keptHistory else { return }
-                try deviceKeychain.raiseHistoryMark(of: account, to: head)
-                keptHistory = head
+                guard head != keptHistory?.head || at != keptHistory?.homes else { return }
+                try deviceKeychain.raiseHistoryMark(of: account, to: head, at: at)
+                keptHistory = (head, at)
             }
         } catch { await DeviceLibraryFlow.trace(error) }
     }
-    private var keptHistory: KnownHead?
+    private var keptHistory: (head: KnownHead, homes: [String])?
 
     private static func signingInputs(_ entries: [MediumEntry]) throws -> Set<MediumEntry> {
         try Set(entries.filter { entry in

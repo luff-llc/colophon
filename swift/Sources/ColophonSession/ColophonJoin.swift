@@ -212,10 +212,7 @@ public struct ColophonJoin: Sendable {
                 let e = ColophonError.wrap(error)
                 guard let typed = e as? ColophonError else { throw e }
                 if typed.code == "unavailable" || typed.code == "refused:rollback", attempt < Self.attempts { continue }
-                if homeHadIt, readback == nil, typed.code == "unavailable",
-                   !entries.contains(where: { (KnownHead(entry: $0.bytes)?.seq ?? 0) >= seq }) {
-                    throw JoinError.rejected(code: "refused:rollback", detail: "the home serves less than it did")
-                }
+                if readback == nil { throw rejected(typed, entries: entries) }
                 throw JoinError.rejected(code: typed.code, detail: typed.detail)
             }
             // This is a verified absence, unlike a refusal to read the history. A signed
@@ -311,7 +308,7 @@ public struct ColophonJoin: Sendable {
             } catch { throw ColophonError.wrap(error) }
             let answer = try await get(path, authorization: call.authorization)
             if answer.status == 403, HomeRefusal.result(of: answer.body) == Self.waitingCode { return nil }
-            guard answer.status == 200 else { throw refused(answer) }
+            guard answer.status == 200 else { throw unread(answer) }
             try history.append(answer.body)
         }
         return history.objects
@@ -384,7 +381,7 @@ public struct ColophonJoin: Sendable {
                 let e = ColophonError.wrap(error)
                 guard let typed = e as? ColophonError else { throw e }
                 if typed.code == "unavailable" || typed.code == "refused:rollback", attempt < Self.attempts { continue }
-                throw JoinError.rejected(code: typed.code, detail: typed.detail)
+                throw rejected(typed, entries: entries)
             }
             guard let signer = OwnerPasskey(view: verdict.signer.key) else {
                 throw JoinError.rejected(code: "malformed", detail: "the signer is not a passkey the history names")
@@ -592,7 +589,7 @@ public struct ColophonJoin: Sendable {
             }
             guard let call else { continue }
             let answer = try await get(path, authorization: call.authorization)
-            guard answer.status == 200 else { throw refused(answer) }
+            guard answer.status == 200 else { throw unread(answer) }
             try history.append(answer.body)
         }
         return (point, history.objects)
@@ -616,6 +613,18 @@ public struct ColophonJoin: Sendable {
         let limit = HomeLimits.responseBytes(for: url)
         if answer.body.count > limit { throw HomeTransportError.responseTooLarge(limit: limit) }
         return answer
+    }
+
+    private static let showsLess = JoinError.rejected(code: "refused:rollback", detail: "the home serves less than it did")
+
+    private func rejected(_ e: ColophonError, entries: [ByteString]) -> JoinError {
+        if homeHadIt, e.code == "unavailable", !entries.contains(where: { (KnownHead(entry: $0.bytes)?.seq ?? 0) >= seq }) { return Self.showsLess }
+        return .rejected(code: e.code, detail: e.detail)
+    }
+
+    /// A home answers no read at an entry it doesn't hold. One that had it goes back with that.
+    private func unread(_ answer: HttpAnswer) -> JoinError {
+        homeHadIt && answer.status == 403 && HomeRefusal.result(of: answer.body) == "unavailable" ? Self.showsLess : refused(answer)
     }
 
     private func refused(_ answer: HttpAnswer) -> JoinError { .refused(status: answer.status, code: HomeRefusal.result(of: answer.body)) }

@@ -4295,8 +4295,9 @@ import os
             staging.records = .memory(MemoryMedium())
             staging.privateContainer = app.privateContainer.appendingPathComponent("Passkey sign-in " + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: staging.privateContainer) }
-            let join = ColophonJoin(configuration: staging.configuration(home: configuration), account: account,
+            var join = ColophonJoin(configuration: staging.configuration(home: configuration), account: account,
                                     home: address, seq: anchor.seq, head: anchor.digest)
+            join.homeHadIt = known != nil
             let history = try await join.readHistoryWithPasskey(passkeys, first: discovery)
             guard history.signerController.roles.contains(.control), history.signerController.ownSlot else {
                 throw SessionError.ownerRequired
@@ -4396,7 +4397,7 @@ import os
         guard try app.keychain.selected() == nil, !latest.hasRecords || latest.account == account else {
             throw SessionError.destinationChanged
         }
-        try app.keychain.keepShownHistory(of: account, accepted.files)
+        try app.keychain.keepShownHistory(of: account, accepted.files, at: address)
         try await ColophonJoin.store(accepted.files, request: accepted.request, member: member, medium: app.records.resolve())
         var note = DeviceAccount(account: account, home: address, homeLabel: homeLabel)
         note.apps = [settings.appName]

@@ -143,6 +143,7 @@ class DamagedCopyTest {
             maker.answered = { request, answer -> of(request)?.let { then.putIfAbsent(it.substringBefore('?'), answer) }; answer }
             maker.flow.getFreshCopy()
             assertEquals(setOf("/head", "/authority"), then.keys, "${maker.flow.notice.value}")
+            val had = (Json.obj(then.getValue("/authority").body.toString(Charsets.UTF_8))!!["entries"] as List<*>).size.toLong()
             maker.answered = { _, answer -> answer }
             test.pass(1000); assertTrue(maker.session.syncNow())
             fun ended() = maker.session.state.value.members.single { it.id == lost }.revokedAt != null
@@ -153,7 +154,10 @@ class DamagedCopyTest {
             maker.session.saveForNextOpen()
 
             maker.damage("{}"); maker.launch().start()
-            maker.answered = { request, answer -> of(request)?.let { then[it.substringBefore('?')] } ?: answer }
+            maker.answered = { request, answer -> of(request)?.let { path ->
+                // As a home does: it answers no read at an entry it doesn't hold.
+                if (path != "/head" && checkNotNull(asOf(request)) > had) HOLDS_LESS else then[path.substringBefore('?')]
+            } ?: answer }
             val known = File(maker.dir, "session/history-$library.json")
             maker.flow.getFreshCopy()
             assertNull(maker.flow.session, "the home had more")
@@ -162,7 +166,7 @@ class DamagedCopyTest {
                 assertEquals(listOf(LibraryFlowWords.WayOn.TRY_AGAIN), words.cannotOpenWays(maker.flow.state.value, maker.flow.reason.value))
                 val said = checkNotNull(words.screen(maker.flow.state.value, reason = maker.flow.reason.value))
                 assertEquals("Your library’s home shows an older version of it", said.title)
-                assertTrue("This phone saw newer changes there before, so Taupe doesn’t open the older one." in said.lines.single(), "$said")
+                assertTrue("The home is missing changes your library already had, so Taupe doesn’t open the older one." in said.lines.single(), "$said")
             }
             saysTheHomeShowsLess()
             assertFalse(File(maker.dir, "records/$genesis").exists(), "nothing older is kept")
@@ -185,6 +189,65 @@ class DamagedCopyTest {
             assertEquals(2, maker.asides().size)
             // Nothing of what the engine had read is deleted either.
             assertEquals(2, File(maker.dir, "session").listFiles()!!.count { it.name.startsWith("engine set aside ") })
+        } finally { test.close() }
+    }
+
+    /**
+     * The home itself holds less than this phone knows it had. It is asked again by itself, and another address that had it all
+     * serves it meanwhile. A note of that which was changed counts as none.
+     */
+    @Test(timeout = 240_000)
+    fun aHomeThatHoldsLessIsSaidAndAskedAgain() = runBlocking<Unit> {
+        val test = PhonesAtAHome("damaged-less")
+        try {
+            val maker = test.Phone("Phone")
+            test.library(maker)
+            maker.session.note("sent"); assertTrue(maker.session.syncNow())
+            val library = checkNotNull(maker.session.libraryId)
+            val marks = maker.app.historyMarks
+            val had = checkNotNull(marks.read(library))
+            assertEquals(listOf(test.base), had.homes.map { it.trimEnd('/') })
+            val file = File(maker.dir, "session/history-$library.json")
+            val whole = file.readText()
+            // Changed by one digit it says nothing, and the next sync writes it anew.
+            file.writeText(whole.replace("\"seq\":\"${had.head.seq}\"", "\"seq\":\"${had.head.seq + 1}\""))
+            assertTrue(file.readText() != whole)
+            assertNull(marks.read(library))
+            file.writeText(whole)
+            assertEquals(had, marks.read(library))
+
+            marks.raise(library, KnownHead(had.head.seq + 1, had.head.digest), listOf(test.base))
+            maker.damage("{}"); maker.launch().start(); maker.flow.getFreshCopy()
+            assertNull(maker.flow.session)
+            assertEquals("homeShowsLess", maker.flow.reason.value?.code, "${maker.flow.notice.value}")
+            maker.flow.foreground()
+            assertEquals("homeShowsLess", maker.flow.reason.value?.code, "${maker.flow.notice.value}")
+            assertFalse(File(maker.dir, "records/$genesis").exists(), "nothing older is kept")
+            // The home has it again: the return to the app is enough.
+            file.writeText(whole)
+            maker.flow.foreground()
+            assertEquals(library, maker.flow.session?.libraryId, "${maker.flow.reason.value?.code} ${maker.flow.notice.value}")
+        } finally { test.close() }
+    }
+
+    /** The library moved: where its new home is behind, the one that had it all is read. */
+    @Test(timeout = 240_000)
+    fun aNewHomeThatIsBehindLeavesTheOneBefore() = runBlocking<Unit> {
+        val test = PhonesAtAHome("damaged-moved")
+        try {
+            val maker = test.Phone("Phone")
+            test.library(maker)
+            maker.session.note("sent"); assertTrue(maker.session.syncNow())
+            val library = checkNotNull(maker.session.libraryId)
+            maker.session.flushCheckpoint()
+            val note = checkNotNull(maker.app.notes.read())
+            val moved = "https://moved.test/v1/accounts/moved"
+            maker.app.notes.write(note.copy(home = moved))
+            maker.damage("{}")
+            maker.heard = { request -> if (request.url.startsWith(moved)) HOLDS_LESS else null }
+            maker.launch().start(); maker.flow.getFreshCopy()
+            assertEquals(library, maker.flow.session?.libraryId, "${maker.flow.reason.value?.code} ${maker.flow.notice.value}")
+            assertTrue(maker.sent.any { "moved.test" in it })
         } finally { test.close() }
     }
 

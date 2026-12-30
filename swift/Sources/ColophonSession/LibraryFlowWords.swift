@@ -143,7 +143,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     var freshCopyLine: String { "Your library at its home and on your other devices isn’t touched. Get a fresh copy: this one is kept aside, not deleted." }
     var noFreshCopy: String { "\(appName) knows no home to get a fresh copy from. Without another device that has your library, it can’t be opened again on \(thisDevice)." }
     var homeShowsLessTitle: String { "Your library’s home shows an older version of it" }
-    var homeShowsLessLine: String { "\(capitalThisDevice) saw newer changes there before, so \(appName) doesn’t open the older one." }
+    var homeShowsLessLine: String { "The home is missing changes your library already had, so \(appName) doesn’t open the older one. Another device that has your library can bring it up to date." }
     func cannotOpen(_ problem: LibraryProblem, now: Date = Date()) -> (title: String, lines: [String]) {
         switch problem {
         case .updateRequired:

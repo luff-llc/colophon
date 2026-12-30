@@ -643,6 +643,11 @@ fn a_home_that_shows_less_is_said_and_tried_again() {
         panic!("{:?}", s.state)
     };
     assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } }]);
+    // The wake, and a return to the app, look at the library again.
+    for event in [DeviceEvent::Wake, DeviceEvent::Foreground] {
+        let mut m = m.clone();
+        assert!(m.step(event, at).effects.contains(&Effect::GatherFacts));
+    }
 }
 
 #[test]

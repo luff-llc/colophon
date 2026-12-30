@@ -20,6 +20,8 @@ import Testing
         var otherRequest: Data?
         /// Nothing answers.
         var offline = false
+        /// A home at this address holds less of a history than it is asked for.
+        var behind: String?
         var openMeetings: Int { lock.withLock { meetings.count } }
         init(_ homes: SimHome...) { self.homes = homes }
 
@@ -35,6 +37,7 @@ import Testing
             if offline { throw HomeTransportError.offline("test") }
             if let handled = lock.withLock({ meeting(request) ?? inbox(request) }) { return handled }
             if offline { throw HomeTransportError.offline("test") }
+            if let behind, request.url.hasPrefix(behind) { return answer(403, ["result": "unavailable"]) }
             guard let home = homes.first(where: { request.url.hasPrefix($0.base) }) else { return answer(404, [String: Any]()) }
             return try await home.send(request)
         }

@@ -134,10 +134,9 @@ internal suspend fun memberReadiness(member: AccountMember?, nowMs: Long, namesp
 }
 
 /** The place in the library's history of the last change in what is sent to a home's `/authority`; null where it can't be read. */
-private fun lastSent(sent: ByteArray): ULong? = try {
+private fun lastSent(sent: ByteArray): KnownHead? = try {
     val last = (Json.obj(sent.toString(Charsets.UTF_8))?.get("entries") as? List<*>)?.lastOrNull() as? Map<*, *>
-    val body = (last?.get("body") as? String)?.let { Base64.getDecoder().decode(it).toString(Charsets.UTF_8) }
-    (body?.let(Json::obj)?.get("seq") as? Number)?.toLong()?.toULong()
+    last?.let { KnownHead.of(Json.write(it).toByteArray()) }
 } catch (_: IllegalArgumentException) { null }
 
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
@@ -281,7 +280,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                         val problem = refusal.code?.takeIf { it.startsWith("refused:") }?.let { HomeProblem.RemoteCallRefused(it, wait) } ?: HomeProblem.HomeUnavailable(wait)
                         waits[request.home] = Retry(nowMs + wait * 1000L, HomeIssue(request.home, problem))
                     }
-                    if (answer?.status?.toInt() == 200) lastSent(request.body)?.let { tookOffer[owner.account to request.home] = it }
+                    if (answer?.status?.toInt() == 200) lastSent(request.body)?.let { taken ->
+                        // The home has it from here on, whatever it says before the next sync.
+                        tookOffer[owner.account to request.home] = taken.seq.toULong()
+                        val at = homes.firstOrNull { it.id == request.home }?.endpoints.orEmpty()
+                        try { historyMarks.raise(owner.account, taken, at) } catch (_: Exception) { /* the next sync notes it */ }
+                    }
                     offer.answered(answer)
                 }
                 offer.end()
@@ -446,17 +450,21 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         gated {
             val engine = engine ?: return@gated
             val account = accountId ?: return@gated
-            val known = engine.run { it.homesHold() }.maxOfOrNull { it.seq.toLong() }?.takeIf { it > 0 } ?: return@gated
-            if (known == keptHistory) return@gated
+            val holds = engine.run { it.homesHold() }
+            val known = holds.maxOfOrNull { it.seq.toLong() }?.takeIf { it > 0 } ?: return@gated
+            val further = holds.filter { it.seq.toLong() == known }.map { it.home }
+            val at = engine.run { it.homes() }.filter { it.id in further }.flatMap { it.endpoints }
+            if (known to at == keptHistory) return@gated
             val (seq, digest) = engine.run { it.headSeq().toLong() to it.headDigest() }
             val head = if (known >= seq) KnownHead(seq, digest) else {
                 KnownHead.of(storage().read("authority/%08d.json".format(java.util.Locale.ROOT, known))) ?: throw SessionError.NotReady()
             }
-            HistoryMarks(configuration.privateDirectory).raise(account, head)
-            keptHistory = known
+            historyMarks.raise(account, head, at)
+            keptHistory = known to at
         }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next sync notes it */ }
-    private var keptHistory = 0L
+    private var keptHistory: Pair<Long, List<String>>? = null
+    private val historyMarks get() = HistoryMarks(configuration.privateDirectory, configuration.deviceSecrets)
 
     suspend fun saveCheckpoint() = gated {
         val engine = engine ?: return@gated

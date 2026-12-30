@@ -161,6 +161,8 @@ class DeviceApp(
         libraryNamespaces, medium, directory, memberKeys, deviceSecrets, notes, siblings, homeTransport, now, scheduler, otherLibraryMedium, appVersion)
         .also { it.first = own }
 
+    internal val historyMarks: HistoryMarks get() = HistoryMarks(privateDirectory, deviceSecrets)
+
     private var first: DeviceApp? = null
     /** The app itself, also when this is that app [over] another library's records: they have one key. */
     internal val own: DeviceApp get() = first ?: this
@@ -276,14 +278,15 @@ object ColophonDevice {
             val join = joining(app, app.configuration(note, owner), note.account, home)
             // The note says which request is asked now; the records follow it.
             note.asked?.let { asked -> DeviceLibraryFlow.requestEnvelope(asked.code)?.let { OwnRequest.keep(it, app.medium, join.memberId()) } }
-            when (val history = join.fetchDeviceHistory()) {
+            val (history, from) = deviceHistory(app, note, owner, join)
+            when (history) {
                 is JoinHistory.NotAdmitted -> return OwnOpening.NotLetIn()
                 is JoinHistory.Admitted -> {
                     // Given up or asked anew while its home answered: that stands.
                     if (app.notes.read() != note) throw SessionError.DestinationChanged()
-                    // Its home signed and served it: from here on it shows no less.
+                    // The home served it: from here on it shows no less. A note of that which can't be written now is made by the next sync.
                     history.files.filterKeys { it.startsWith("authority/") }.maxByOrNull { it.key }?.let { (_, entry) -> KnownHead.of(entry) }
-                        ?.let { HistoryMarks(app.privateDirectory).raise(note.account, it) }
+                        ?.let { attempt { app.historyMarks.raise(note.account, it, listOf(from)) } }
                     join.store(history.files, history.request, join.memberId())
                 }
             }
@@ -311,8 +314,26 @@ object ColophonDevice {
 
     /** How this app reads [library] at [home]: never less of the history than it knows the home had. */
     private fun joining(app: DeviceApp, configuration: SessionConfiguration, library: String, home: String): ColophonJoin {
-        val known = HistoryMarks(app.privateDirectory).read(library)
+        val known = app.historyMarks.read(library)?.head
         return ColophonJoin(configuration, library, home, known?.seq ?: 1, known?.digest ?: library).also { it.homeHadIt = known != null }
+    }
+
+    /**
+     * The history as [join] reads it at the note's home, and the address that served it. Where that home shows less than this app
+     * knows (the library moved there, or another of its homes was first), one that had it all is asked too; only a history that
+     * lets this app in counts there.
+     */
+    private suspend fun deviceHistory(app: DeviceApp, note: DeviceNote, owner: AsyncKeyProvider, join: ColophonJoin): Pair<JoinHistory, String> {
+        try { return join.fetchDeviceHistory() to join.home } catch (less: JoinError.Rejected) {
+            if (less.code != "refused:rollback") throw less
+            for (other in app.historyMarks.read(note.account)?.homes.orEmpty()) {
+                if (LibraryAddress.samePlace(other, join.home)) continue
+                val there = try { joining(app, app.configuration(note.copy(home = other), owner), note.account, other).fetchDeviceHistory() }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
+                if (there is JoinHistory.Admitted) return there to other
+            }
+            throw less
+        }
     }
 
     /** Whether the library's home lets this app read, asked without keeping anything of what it answers. */
@@ -320,7 +341,7 @@ object ColophonDevice {
         val home = note.home ?: return false
         val join = joining(app, app.configuration(note, NoOwner), note.account, home)
         DeviceLibraryFlow.requestEnvelope(asked.code)?.let { OwnRequest.keep(it, app.medium, join.memberId()) }
-        return join.fetchDeviceHistory() is JoinHistory.Admitted
+        return deviceHistory(app, note, NoOwner, join).first is JoinHistory.Admitted
     }
 
     /** The first verified history another app holds for a library without a home, stored here; false when none has one. */
@@ -539,7 +560,7 @@ object ColophonDevice {
      * ([HistoryMarks]), or can read what it had verified without the records. Where it can do neither, nothing here tells an older history the home shows from a current one, and that is noted for the person.
      */
     internal suspend fun noteUnlessCheckable(app: DeviceApp, library: String) {
-        if (HistoryMarks(app.privateDirectory).read(library) != null) return
+        if (attempt { app.historyMarks.read(library) } != null) return
         val saved = SavedStateCache(app.privateDirectory).load(library)?.let { SavedState(it.verifier, ByteArray(0), listOf(), listOf()) }
         val reads = saved != null && try {
             val me = app.memberKeyId()

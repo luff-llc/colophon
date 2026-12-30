@@ -562,26 +562,43 @@ extension DeviceKeychain {
     private func historyMarkItem(_ library: String) -> KeychainItem {
         KeychainItem(service: Self.historyMarks, account: library, accessGroup: accessGroup)
     }
-    private static func tag(_ head: KnownHead) -> Data { Data("\(head.seq) \(head.digest)".utf8) }
-
-    func historyMark(of library: String) throws -> KnownHead? {
-        try items.read(historyMarkItem(library)).map { try JSONDecoder().decode(KnownHead.self, from: $0.withUnsafeBytes { Data($0) }) }
+    private struct HistoryMark: Codable, Equatable {
+        var seq: UInt64
+        var digest: String
+        var homes: [String]?
+        var head: KnownHead { KnownHead(seq: seq, digest: digest) }
+        var tag: Data { Data((["\(seq)", digest] + (homes ?? [])).joined(separator: " ").utf8) }
+    }
+    private func readHistoryMark(of library: String) throws -> HistoryMark? {
+        try items.read(historyMarkItem(library)).map { try JSONDecoder().decode(HistoryMark.self, from: $0.withUnsafeBytes { Data($0) }) }
     }
 
-    /// Notes a history that its home signed and served, as it was verified here.
-    func keepShownHistory(of library: String, _ files: [String: Data]) throws {
-        if let head = KnownHead(verified: files) { try raiseHistoryMark(of: library, to: head) }
+    func historyMark(of library: String) throws -> KnownHead? { try readHistoryMark(of: library)?.head }
+
+    /// The addresses of the homes that had the library's history as far as its mark goes.
+    func historyHomes(of library: String) throws -> [String] { try readHistoryMark(of: library)?.homes ?? [] }
+
+    /// Notes a history that the home at `home` served, as it was verified here.
+    func keepShownHistory(of library: String, _ files: [String: Data], at home: URL) throws {
+        if let head = KnownHead(verified: files) { try raiseHistoryMark(of: library, to: head, at: [home.absoluteString]) }
     }
 
-    func raiseHistoryMark(of library: String, to head: KnownHead) throws {
+    /// `homes`: the addresses that had the history as far as `head`.
+    func raiseHistoryMark(of library: String, to head: KnownHead, at homes: [String] = []) throws {
         for _ in 0..<8 {
-            let old = try historyMark(of: library)
-            guard KnownHead.further(old, head) != old else { return }
-            let bytes = try JSONEncoder().encode(head)
+            let old = try readHistoryMark(of: library)
+            var new = HistoryMark(seq: head.seq, digest: head.digest)
+            if let old, KnownHead.further(old.head, head) == old.head {
+                guard old.head == head else { return }
+                new = old
+            }
+            for home in homes where new.homes?.contains(home) != true && (new.homes?.count ?? 0) < 8 { new.homes = (new.homes ?? []) + [home] }
+            guard new != old else { return }
+            let bytes = try JSONEncoder().encode(new)
             let status = if let old {
-                items.update(historyMarkItem(library), data: bytes, matchingTag: Self.tag(old), newTag: Self.tag(head))
+                items.update(historyMarkItem(library), data: bytes, matchingTag: old.tag, newTag: new.tag)
             } else {
-                items.add(historyMarkItem(library), secret: SecretBytes(copying: bytes), tag: Self.tag(head))
+                items.add(historyMarkItem(library), secret: SecretBytes(copying: bytes), tag: new.tag)
             }
             if status == errSecSuccess { return }
             // Another app was here first: what it noted is read again.
