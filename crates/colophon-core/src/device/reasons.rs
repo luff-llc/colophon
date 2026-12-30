@@ -35,6 +35,8 @@ pub enum WayOn {
     SeeHome,
     /// Leave this library here; its records stay aside on the device.
     LeaveLibrary,
+    /// Set the copy here aside, and get the library from its home again.
+    GetFreshCopy,
     /// Open the other library from Use a Library You Already Have.
     UseExistingLibrary,
     /// Ask a device or person that holds a key of the library.
@@ -124,6 +126,13 @@ pub enum Reason {
     StorageUnavailable,
     /// The home no longer has the library.
     HomeGone,
+    /// This device's copy of the library isn't what it was: its first record can be read, but doesn't verify. The library
+    /// itself, at its home and on other devices, isn't touched.
+    #[serde(rename_all = "camelCase")]
+    CopyDamaged {
+        /// This device knows the library's home and has a key for it, so it can get a fresh copy.
+        home_has_it: bool,
+    },
     /// A test library reached its end.
     #[serde(rename_all = "camelCase")]
     TestLibraryEnded {
@@ -208,6 +217,7 @@ impl Reason {
             | DeviceFull
             | StorageUnavailable
             | LibraryChanged
+            | CopyDamaged { .. }
             | Unexpected { .. } => StillWorks::Nothing,
         }
     }
@@ -231,7 +241,10 @@ impl Reason {
             UpdateRequired | CannotFollow { .. } => WayOn::Update,
             KeysUnavailable => WayOn::UnlockDevice,
             DeviceFull => WayOn::FreeSpace,
-            HomeGone | TestLibraryEnded { .. } => WayOn::LeaveLibrary,
+            HomeGone | TestLibraryEnded { .. } | CopyDamaged { home_has_it: false } => {
+                WayOn::LeaveLibrary
+            }
+            CopyDamaged { home_has_it: true } => WayOn::GetFreshCopy,
             Removed { .. } | AppAccessEnded { .. } | WriteRefused => WayOn::AskKeyHolder,
             TooManyWaiting => WayOn::WaitsByItself { retry_at_ms: None },
             ForAnotherLibrary => WayOn::Nothing,

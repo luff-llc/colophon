@@ -31,6 +31,9 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
     case deviceFull
     case storageUnavailable
     case homeGone
+    /// This device's copy of the library isn't what it was: its first record can be read, but doesn't verify. The library
+    /// itself, at its home and on other devices, isn't touched. `homeHasIt`: this device can get a fresh copy from its home.
+    case copyDamaged(homeHasIt: Bool)
     case testLibraryEnded(Date)
     case removed(since: Date?, canStillRead: Bool)
     case libraryChanged
@@ -69,6 +72,7 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
         case .deviceFull: "deviceFull"
         case .storageUnavailable: "storageUnavailable"
         case .homeGone: "homeGone"
+        case .copyDamaged: "copyDamaged"
         case .testLibraryEnded: "testLibraryEnded"
         case .removed: "removed"
         case .libraryChanged: "libraryChanged"
@@ -92,7 +96,7 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
     public static let allCodes: [String] = [
         "offline", "homeBusy", "notSyncing", "homeRefusedChanges", "updateRequired", "cannotFollow", "appAccessEnded",
         "keysUnavailable", "deviceFull",
-        "storageUnavailable", "homeGone", "testLibraryEnded", "removed", "libraryChanged", "passkeyCancelledMadeLibrary",
+        "storageUnavailable", "homeGone", "copyDamaged", "testLibraryEnded", "removed", "libraryChanged", "passkeyCancelledMadeLibrary",
         "passkeyLibraryNotReached", "passkeyNotForLibrary", "passkeyForAnotherLibrary", "earlierHomeUnreachable",
         "keptHomeUnreachable", "bringInStopped", "writeRefused", "changedSinceSeen", "forAnotherLibrary", "invalidChange",
         "tooManyWaiting", "unexpected",
@@ -100,7 +104,7 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
 }
 
 extension LibraryReason: Codable {
-    private enum Keys: String, CodingKey { case code, retryAtMs, refusal, endedMs, sinceMs, canStillRead, removed, typeName }
+    private enum Keys: String, CodingKey { case code, retryAtMs, refusal, endedMs, sinceMs, canStillRead, removed, typeName, homeHasIt }
 
     private static func date(_ ms: Int64?) -> Date? { ms.map { Date(timeIntervalSince1970: TimeInterval($0) / 1_000) } }
     private static func ms(_ date: Date?) -> Int64? { date.map { Int64(($0.timeIntervalSince1970 * 1_000).rounded()) } }
@@ -123,6 +127,7 @@ extension LibraryReason: Codable {
         case "deviceFull": self = .deviceFull
         case "storageUnavailable": self = .storageUnavailable
         case "homeGone": self = .homeGone
+        case "copyDamaged": self = .copyDamaged(homeHasIt: try c.decode(Bool.self, forKey: .homeHasIt))
         case "testLibraryEnded":
             self = .testLibraryEnded(Self.date(try c.decode(Int64.self, forKey: .endedMs)) ?? .distantPast)
         case "removed":
@@ -154,6 +159,7 @@ extension LibraryReason: Codable {
         switch self {
         case .offline(let at), .homeBusy(let at): try c.encodeIfPresent(Self.ms(at), forKey: .retryAtMs)
         case .homeRefusedChanges(let refusal): try c.encode(refusal, forKey: .refusal)
+        case .copyDamaged(let homeHasIt): try c.encode(homeHasIt, forKey: .homeHasIt)
         case .testLibraryEnded(let ended): try c.encode(Self.ms(ended), forKey: .endedMs)
         case .removed(let since, let canStillRead):
             try c.encodeIfPresent(Self.ms(since), forKey: .sinceMs)

@@ -425,6 +425,12 @@ import Observation
         state = .open(.created)
     }
 
+    public func getFreshCopy() async {
+        calls.append("getFreshCopy")
+        guard case .cannotOpen(.copyDamaged(homeHasIt: true)) = state else { return }
+        state = .open(.returning)
+    }
+
     public func leave() async {
         calls.append("leave")
         state = .open(.created)

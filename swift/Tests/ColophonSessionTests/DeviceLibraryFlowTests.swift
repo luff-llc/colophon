@@ -3712,8 +3712,11 @@ import ColophonHosts
         guard case .foundRecords = away.state else { Issue.record("Found went away: \(away.state)"); return }
         #expect(away.notice != nil && away.notice != said)
         items.mend()
-        await away.scheduler.fire(away.launchJob, .time)
-        await away.scheduler.settled(away.launchJob)
+        // A try behind Found waits two seconds for its sync. Where that takes longer, Found stays and the next try opens it.
+        for _ in 1...5 where away.session == nil {
+            await away.scheduler.fire(away.launchJob, .time)
+            await away.scheduler.settled(away.launchJob)
+        }
         let opened = try #require(away.session, "\(away.state) \(String(describing: away.lastFailure))")
         await opened.lock()
     }

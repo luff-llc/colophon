@@ -19,6 +19,7 @@ fn facts(records: Option<&str>, note: Option<DeviceNote>) -> DeviceFacts {
         records: RecordsOnDevice {
             present: records.is_some(),
             library: records.map(Into::into),
+            damaged: false,
         },
         member_key: note.as_ref().map(|_| "k1".into()),
         note,
@@ -311,6 +312,8 @@ fn every_reason_has_what_still_works_and_a_way_on() {
         Reason::DeviceFull,
         Reason::StorageUnavailable,
         Reason::HomeGone,
+        Reason::CopyDamaged { home_has_it: true },
+        Reason::CopyDamaged { home_has_it: false },
         Reason::TestLibraryEnded { ended_ms: 1 },
         Reason::Removed {
             since_ms: None,
@@ -469,6 +472,8 @@ fn the_reason_vectors_match_the_core() {
         Reason::DeviceFull,
         Reason::StorageUnavailable,
         Reason::HomeGone,
+        Reason::CopyDamaged { home_has_it: true },
+        Reason::CopyDamaged { home_has_it: false },
         Reason::TestLibraryEnded { ended_ms: NOW },
         Reason::Removed {
             since_ms: Some(NOW),
@@ -625,6 +630,36 @@ fn a_join_that_kept_the_earlier_records_still_waits_after_a_relaunch() {
             s.state
         );
     }
+}
+
+#[test]
+fn a_copy_that_does_not_check_out_is_said_and_waits_for_the_person() {
+    let damaged = |note: Option<DeviceNote>| {
+        let mut facts = facts(None, note);
+        facts.records = RecordsOnDevice { present: true, library: None, damaged: true };
+        facts
+    };
+    for (known, home_has_it) in [(Some(note("L", true)), true), (Some(note("L", false)), false), (None, false)] {
+        let mut m = Device::default();
+        let s = launch(&mut m, damaged(known.clone()));
+        let reason = Reason::CopyDamaged { home_has_it };
+        assert_eq!(s.state, DeviceState::CannotOpen { reason });
+        assert_eq!((s.effects, s.notice), (vec![], None));
+        // Nothing goes on by itself.
+        for event in [DeviceEvent::Wake, DeviceEvent::Foreground] {
+            assert_eq!(m.step(event, NOW).effects, vec![]);
+        }
+        // Once it was set aside, the library opens from its home.
+        if home_has_it {
+            let s = launch(&mut m, facts(None, known));
+            assert!(matches!(s.effects[..], [Effect::OpenLibrary { .. }]), "{:?}", s.effects);
+        }
+    }
+    // A note of a key this device no longer holds gets no copy from the home.
+    let mut stale = damaged(Some(note("L", true)));
+    stale.member_key = Some("another".into());
+    let s = launch(&mut Device::default(), stale);
+    assert_eq!(s.state, DeviceState::CannotOpen { reason: Reason::CopyDamaged { home_has_it: false } });
 }
 
 #[test]

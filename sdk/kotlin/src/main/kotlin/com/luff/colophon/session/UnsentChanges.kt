@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.Store
 import com.luff.colophon.Unsent
 import com.luff.colophon.WrittenAgain
 import java.io.File
@@ -52,6 +53,10 @@ data class UnsentChange(
     /** Something this device wrote since has no effect for others until this one is picked, or until enough was written there. Say so when asking. */
     val holdsBack: Boolean = false,
 ) {
+    /** The paths of the file chunks that go with it, when it publishes a file. */
+    internal val chunks: List<String> get() = if (kind != "colophon.blobPublish") listOf() else
+        ((Json.obj(payload)?.get("manifest") as? Map<*, *>)?.get("chunks") as? List<*>).orEmpty().mapNotNull { (it as? Map<*, *>)?.get("path") as? String }
+
     /** What someone wrote to the same record since. */
     data class Newer(
         /** Its operation ID. */
@@ -122,8 +127,34 @@ internal class WrittenAgainFile(privateDirectory: File) {
 
     fun note(written: WrittenAgain) =
         AtomicFile.write(file, Json.write((read() + written).associate { it.old to it.new }).toByteArray())
+}
 
-    fun unsent(earlier: List<String>) = Unsent(earlier, listOf(), listOf(), read())
+/**
+ * What earlier keys of this app left in the records [RecordMedium.setAside] moved. A copy there that can't be read, or a
+ * record in it, is passed over: it was set aside because it was damaged, and the others are still to be found.
+ */
+internal class ApartRecords(medium: RecordMedium, private val earlier: List<String>) {
+    private val files = java.util.TreeMap<String, RecordsAside>()
+    private val records: List<Store>
+
+    init {
+        val found = java.util.TreeMap<String, ByteArray>()
+        val asides = if (earlier.isEmpty()) listOf() else medium.asides()
+        val held = if (asides.isEmpty()) setOf() else medium.listing().mapTo(HashSet()) { it.path }
+        for (aside in asides) {
+            for (path in try { aside.paths() } catch (_: StorageException) { continue }) {
+                if (RecordPaths.isBlob(path)) files.putIfAbsent(path, aside)
+                if (path in held || path in found || earlier.none { path.startsWith("ops/$it/") }) continue
+                try { found[path] = aside.read(path) } catch (_: StorageException) {}
+            }
+        }
+        records = found.map { (path, bytes) -> Store(path, bytes) }
+    }
+
+    fun unsent(again: List<WrittenAgain>) = Unsent(earlier, records, files.keys.toList(), again)
+
+    /** The chunk at [path], when a copy here has it. */
+    fun chunk(path: String): ByteArray? = files[path]?.read(path)
 }
 
 /**

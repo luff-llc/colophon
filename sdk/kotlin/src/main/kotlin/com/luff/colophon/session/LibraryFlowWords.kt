@@ -116,17 +116,26 @@ class LibraryFlowWords(
     }
 
     /** What a person can do on the screen of a library that can't open, in order. Leaving is never offered where waiting or an update helps. */
-    enum class WayOn { UPDATE, LEAVE, TRY_AGAIN }
+    enum class WayOn { UPDATE, FRESH_COPY, LEAVE, TRY_AGAIN }
     fun cannotOpenWays(state: LibraryFlowState, reason: LibraryReason?): List<WayOn> = when (state) {
         LibraryFlowState.Unreachable -> listOf(WayOn.TRY_AGAIN)
         is LibraryFlowState.TestLibraryEnded -> listOf(WayOn.LEAVE)
         LibraryFlowState.Unavailable -> when {
             reason?.info?.wayOn == "update" -> listOf(WayOn.UPDATE, WayOn.TRY_AGAIN)
+            reason?.info?.wayOn == "getFreshCopy" -> listOf(WayOn.FRESH_COPY, WayOn.TRY_AGAIN)
             reason?.info?.wayOn == "leaveLibrary" || reason?.info?.bug == true -> listOf(WayOn.LEAVE, WayOn.TRY_AGAIN)
             else -> listOf(WayOn.TRY_AGAIN)
         }
         else -> listOf()
     }
+
+    /** Before `flow.getFreshCopy()`, from [WayOn.FRESH_COPY]. */
+    val confirmFreshCopy: Screen get() = Screen("Get a fresh copy of your library?", listOf(
+        "Changes made on $thisDevice that weren’t sent yet stay in the damaged copy and won’t reach your other devices. The damaged copy is kept on $thisDevice, not deleted."))
+
+    /** Before `flow.leave()`, from [WayOn.LEAVE], when the reason is `copyDamaged`. */
+    val confirmLeaveDamaged: Screen get() = Screen("Leave this library on $thisDevice?", listOf(
+        "The damaged copy is kept on $thisDevice, not deleted, but $appName can’t open it again. If another device has your library, use that device to come back to it."))
 
     /** Where the journey stands, for its screen and its row in Library. */
     fun journey(journey: LibraryJourney, nowMs: Long = System.currentTimeMillis()): Screen {
@@ -200,6 +209,7 @@ class LibraryFlowWords(
         const val startOver = "Start Over"                     // stopAsking()
         const val askAgain = "Ask to Be Let Back In"           // askToBeLetInAgain()
         const val leave = "Leave Library"                      // leave()
+        const val freshCopy = "Get a Fresh Copy"               // after confirmFreshCopy: getFreshCopy()
         const val tryAgain = "Try Again"                       // start()
         const val dismiss = "Dismiss"                          // dismissNotice()
         const val findLibrary = "Find My Library"              // findHostedLibrary()
@@ -389,6 +399,7 @@ class LibraryFlowWords(
             JoinProblem.HOME_BUSY -> "That library’s home is busy. Try again in a few minutes."
             JoinProblem.OTHER -> "Asking to join didn’t finish."
         } + " Your library on $thisDevice is as it was."
+        LibraryFlowNotice.FreshCopyUnchecked -> "Your library is open from a fresh copy. The damage also reached what $thisDevice knew of your library before, so it couldn’t check that the copy is up to date. Look in Library that every device you removed is still removed."
         LibraryFlowNotice.JoinStopped -> "Stopped asking. Your library on $thisDevice is as it was."
         is LibraryFlowNotice.HostedLibraryNotFound -> when (kind.why) {
             HomeLookupFailure.NOT_FOUND -> "No library was found for that purchase. Try your library’s passkey. On a device that has your library, open Library and tap Copy Library Address, then paste it here."

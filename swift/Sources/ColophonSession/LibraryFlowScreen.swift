@@ -10,6 +10,8 @@ public enum LibraryFlowAction: Hashable, Sendable {
     case tryAgain
     /// Open the library that can be read, without the one that holds the person's decision. Records nothing.
     case openWithoutUnread
+    /// Set the damaged copy here aside and get the library from its home again. Ask `LibraryFlowWords.freshCopyConfirmation` first.
+    case getFreshCopy
     case leave
     /// A removed device asks its library to let it in again.
     case askToBeLetInAgain
@@ -108,6 +110,7 @@ public enum LibraryFlowScreen: Equatable, Sendable {
             case .deviceFull: ("library.problem.full", "externaldrive.badge.xmark")
             case .homeGone: ("library.problem.homeGone", "house.slash")
             case .testLibraryEnded: ("library.problem.testEnded", "calendar.badge.clock")
+            case .copyDamaged: ("library.problem.damaged", "exclamationmark.triangle")
             case .choiceUnread: ("library.problem.choiceUnread", "books.vertical")
             case .other: ("library.problem", "books.vertical")
             }
@@ -116,7 +119,10 @@ public enum LibraryFlowScreen: Equatable, Sendable {
                 return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
                     primary: LibraryFlowControl(.update, C.update(words.appName), "library.problem.update.open"),
                     secondary: tryAgain, alternative: nil))
-            case .homeGone, .testLibraryEnded:
+            case .copyDamaged(homeHasIt: true):
+                return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
+                    primary: LibraryFlowControl(.getFreshCopy, C.freshCopy, "library.problem.freshCopy"), secondary: tryAgain, alternative: nil))
+            case .homeGone, .testLibraryEnded, .copyDamaged:
                 // Waiting won't bring the home back: leaving is the way on, and the library stays readable aside.
                 return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
                     primary: leave, secondary: tryAgain, alternative: nil))
@@ -142,6 +148,7 @@ extension LibraryFlowAction {
         case .setAside: await flow.setAsideAndContinue()
         case .tryAgain: await flow.start()
         case .openWithoutUnread: await flow.openWithoutUnread()
+        case .getFreshCopy: await flow.getFreshCopy()
         case .leave: await flow.leave()
         case .askToBeLetInAgain: await flow.askToBeLetInAgain(withPasskey: false)
         case .stopWaiting: await flow.stopWaiting()

@@ -129,6 +129,25 @@ import XCTest
         wait(app.navigationBars["Colophon test"], 30, "after sign out the device is back at setup")
     }
 
+    /// The copy here is damaged on purpose: the app says so, also after a new start, and gets the notes from the home again.
+    func testDamagedCopyJourney() {
+        launch(reset: true)
+        createWithSoftwareOwner()
+        addNote("kept at home")
+        XCTAssertTrue(syncUntil(app.buttons["note-kept at home"]))
+        tapTab("Status")
+        scrollTap(app.buttons["damageCopy"])
+        let fresh = app.buttons["library.problem.freshCopy"]
+        wait(fresh, 60, "the damaged copy is not said")
+        app.terminate()
+        launch(reset: false)
+        wait(fresh, 60, "the damaged copy is not said after a new start")
+        fresh.tap()
+        app.buttons["confirmWayBack"].firstMatch.tap()
+        wait(app.buttons["note-kept at home"], 90, "the note did not come back from the home")
+        addNote("written after")
+    }
+
     // MARK: Steps of the two-device run
 
     private func env(_ name: String) -> String? { ProcessInfo.processInfo.environment[name].flatMap { $0.isEmpty ? nil : $0 } }

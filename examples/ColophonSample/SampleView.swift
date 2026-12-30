@@ -108,6 +108,10 @@ struct SampleView: View {
         case .setAside(let unsent):
             let words = words.setAsideConfirmation(unsent: unsent)
             return (words.title, words.message, LibraryFlowWords.Controls.setAside)
+        case .getFreshCopy:
+            return words.freshCopyConfirmation
+        case .leave where flow.state == .cannotOpen(.copyDamaged(homeHasIt: false)):
+            return words.leaveDamagedConfirmation
         case .leave:
             return words.leaveConfirmation(unsent: flow.unsentItemsIfLeft)
         default:
@@ -117,7 +121,7 @@ struct SampleView: View {
 
     private func choose(_ action: LibraryFlowAction) {
         switch action {
-        case .setAside, .leave:
+        case .setAside, .leave, .getFreshCopy:
             pendingAction = action
         default:
             Task { await action.perform(on: flow) }

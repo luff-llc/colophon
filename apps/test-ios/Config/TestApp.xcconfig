@@ -12,3 +12,7 @@ COLOPHON_PROVISIONER = http:/$()/127.0.0.1:8790/v1/provision
 // Its door takes the same request as the local home (POST {"slot","base","account"}).
 COLOPHON_STAGING_PREFIX = https:/$()/colophon.toolsperson.com/v1/libraries/
 COLOPHON_STAGING_PROVISIONER = https:/$()/colophon.toolsperson.com/v1/provision
+// The app's bundle ID and the name under its icon. Another ID makes a second app beside the first, with records and keys
+// of its own: a new build then touches nothing the installed one holds.
+COLOPHON_TEST_ID = works.luff.colophon.testapp
+COLOPHON_TEST_NAME = Colophon Test

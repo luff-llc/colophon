@@ -629,6 +629,7 @@ private actor Opener {
         case .cannotOpen(.deviceFull): .deviceFull
         case .cannotOpen(.updateRequired): .updateRequired
         case .cannotOpen(.homeGone): .homeGone
+        case .cannotOpen(.copyDamaged(let homeHasIt)): .copyDamaged(homeHasIt: homeHasIt)
         case .cannotOpen(.testLibraryEnded(let ended)): .testLibraryEnded(ended ?? .distantPast)
         case .cannotOpen(.choiceUnread): .storageUnavailable
         case .cannotOpen(.other): .unexpected(typeName: "LibraryProblem.other")

@@ -44,6 +44,10 @@ public enum LibraryProblem: Sendable, Equatable {
     case deviceFull
     /// The library's home answered that it no longer keeps this library.
     case homeGone
+    /// This device's copy of the library doesn't check out any more, so nothing opens it. `homeHasIt`: its home has the
+    /// library, and `LibraryFlow.getFreshCopy()` gets it from there; the damaged copy is kept aside. Otherwise leaving is the
+    /// way on, and the library can't be opened here again without another device that has it.
+    case copyDamaged(homeHasIt: Bool)
     /// A test library whose end date has passed (nil: the date isn't known). It no longer syncs.
     case testLibraryEnded(Date?)
     /// What the person decided about this device's two libraries is in a library that can't be read here. Nothing is
@@ -55,9 +59,11 @@ public enum LibraryProblem: Sendable, Equatable {
     /// Whether leaving (records kept aside, a fresh library made) is offered: never for a problem that fixes itself.
     public var canLeave: Bool {
         switch self {
-        case .homeGone, .testLibraryEnded, .other: true
+        case .homeGone, .testLibraryEnded, .other, .copyDamaged(homeHasIt: false): true
         // Leaving would set aside one library's records and forget the other.
         case .updateRequired, .keysUnavailable, .deviceFull, .choiceUnread: false
+        // The home has it: leaving would only cost the person the way back.
+        case .copyDamaged(homeHasIt: true): false
         }
     }
 }
@@ -1178,6 +1184,10 @@ public struct LibraryUnsent: Sendable, Equatable {
     /// Moves this app's records of another or keyless library aside (never deletes them) and
     /// opens the device's library, making one if the device has none.
     func setAsideAndContinue() async
+    /// From `cannotOpen(.copyDamaged(homeHasIt: true))`: sets this app's damaged copy of the library aside, deleting nothing,
+    /// and gets the library from its home again. What wasn't sent from here stays in the copy set aside: ask
+    /// `LibraryFlowWords.freshCopyConfirmation` first.
+    func getFreshCopy() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
     /// This device was removed, and asks the same library to let it in again, with a new key: from `.removed`, or from the
@@ -1236,6 +1246,7 @@ public extension LibraryFlow {
     var keyApproval: LibraryKeyApproval? { nil }
     func makeThisDeviceAKey() async {}
     func openWithoutUnread() async {}
+    func getFreshCopy() async {}
     func checkKeys() async {}
     func retireComputerKeys() async {}
     func bringInTerms(for plan: CombinePlan) -> LibraryApproval? { nil }

@@ -2861,6 +2861,21 @@ import os
         await performLaunch(settingAside: true)
     }
 
+    public func getFreshCopy() async {
+        guard case .cannotOpen(.copyDamaged(homeHasIt: true)) = state else { return }
+        await setDamagedCopyAside()
+    }
+
+    /// And opens what this device's note names, or starts over where there is none.
+    private func setDamagedCopyAside() async {
+        guard allowsDeviceLibraryActions, !isWorking, case .cannotOpen(.copyDamaged(let homeHasIt)) = state else { return }
+        // The copy here may have been put right since the screen came up (iCloud brought it again): then it is opened.
+        let damaged: Bool
+        do { damaged = try await LibraryRecords.inspect(app.records, now: settings.now()).damaged } catch { notice = failed(error); return }
+        guard !isWorking, case .cannotOpen(.copyDamaged(homeHasIt: homeHasIt)) = state else { return }
+        await performLaunch(settingAside: damaged, quietPasskey: false)
+    }
+
     /// `checking`: the waiting screen asks whether this device was let in. The screen stays as it is until the answer
     /// arrives, and a check that can't reach the home leaves it waiting.
     func performLaunch(settingAside: Bool = false, quietPasskey: Bool = true, expires: Duration? = nil,
@@ -3017,8 +3032,10 @@ import os
         let memberID: String? = hasKey ? try await KeyCustody.keyID(of: keys) : nil
         let hasOwner = try app.keychain.hasOwnerKey()
         deviceOwnerID = hasOwner ? try await KeyCustody.keyID(of: app.keychain.ownerKeys) : nil
+        // Beside this device's copy of another library, setting the damaged one aside opens that one: `.foundRecords` offers it.
+        let damaged = try records.damaged && (app.privateContainer != originalApp.privateContainer || heldKeptCopy() == nil)
         return DeviceMachine.Facts(
-            records: .init(present: records.hasRecords, library: records.account),
+            records: .init(present: records.hasRecords, library: records.account, damaged: damaged),
             note: note.map { .init(library: $0.account, member: $0.memberID, hasHome: $0.home != nil,
                                    joiningKeptFrom: $0.joiningKeptFrom, ownerPasskey: $0.ownerPasskey != nil) },
             memberKey: memberID,
@@ -3689,6 +3706,7 @@ import os
         case .keysUnavailable: .keysUnavailable
         case .deviceFull: .deviceFull
         case .homeGone: .homeGone
+        case .copyDamaged(let homeHasIt): .copyDamaged(homeHasIt: homeHasIt)
         case .testLibraryEnded(let ended): .testLibraryEnded(ended)
         default: .other
         }
@@ -4573,6 +4591,10 @@ import os
 
     public func leave() async {
         guard allowsDeviceLibraryActions, !isWorking else { return }
+        if session == nil, removedSelection == nil, case .cannotOpen(.copyDamaged(homeHasIt: false)) = state {
+            // Files that came without this device's note: there is no library to leave, and the copy goes aside all the same.
+            do { if try app.keychain.selected() == nil { return await setDamagedCopyAside() } } catch { notice = failed(error); return }
+        }
         let leaving = session
         var removed = leaving == nil ? removedSelection : nil
         let stuck = leaving == nil && removed == nil ? stuckLibrary : nil

@@ -36,11 +36,12 @@ struct SetupView: View {
                     SecureField("printed by the home service at start-up", text: $token).accessibilityIdentifier("provisionerToken")
                 }
                 HStack {
-                    Button("Use staging") {
+                    // A build whose own home is the staging one, or that names the same place, has nothing to choose.
+                    if BuildDefaults.current.stagingPrefix != BuildDefaults.current.homePrefix { Button("Use staging") {
                         prefix = BuildDefaults.current.stagingPrefix; reach = ""; provisioner = BuildDefaults.current.stagingProvisioner; token = ""
-                    }.buttonStyle(.borderless).accessibilityIdentifier("useStaging")
+                    }.buttonStyle(.borderless).accessibilityIdentifier("useStaging") }
                     Spacer()
-                    Button("Use this Mac") {
+                    Button("Use this build\u{2019}s home") {
                         let d = Settings(); prefix = d.homePrefix; reach = d.reachPrefix; provisioner = d.provisioner; token = ""
                     }.buttonStyle(.borderless)
                 }

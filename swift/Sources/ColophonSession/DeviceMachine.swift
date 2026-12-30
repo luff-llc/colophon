@@ -38,6 +38,8 @@ struct DeviceMachine: Sendable {
         struct Records: Codable, Sendable, Equatable {
             var present: Bool
             var library: String?
+            /// They can be read, but the library's first record doesn't verify, so they name none.
+            var damaged = false
         }
         struct Note: Codable, Sendable, Equatable {
             var library: String

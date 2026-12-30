@@ -11,9 +11,10 @@ import SwiftUI
                 .environment(model)
                 .onOpenURL { url in Task { await model.open(url) } }
                 .onChange(of: scenePhase) { _, phase in
-                    // Lock in the background (no secret held while away), unlock on return.
+                    // Lock in the background (no secret held while away), unlock on return. A write asked for while the phone is
+                    // locked keeps the session open until it is made.
                     switch phase {
-                    case .background: if model.session?.phase == .ready { Task { await model.lock() } }
+                    case .background: if model.session?.phase == .ready, !model.writingWhileLocked { Task { await model.lock() } }
                     case .active: if model.session?.phase == .locked { Task { await model.unlock() } }
                     default: break
                     }
@@ -29,6 +30,8 @@ struct RootView: View {
         Group {
             if model.opening {
                 ProgressView("Opening")
+            } else if let flow = model.damaged {
+                NavigationStack { DamagedCopyView(flow: flow) }
             } else if model.waiting != nil {
                 NavigationStack { WaitingView() }
             } else if let session = model.session {

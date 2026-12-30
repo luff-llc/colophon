@@ -30,6 +30,15 @@ sealed class StorageException(message: String) : IOException(message) {
     class LimitExceeded : StorageException("Storage limit exceeded")
 }
 
+/** Records [RecordMedium.setAside] moved, as they lie there: reading them writes, completes and removes nothing. */
+interface RecordsAside {
+    /** What [RecordMedium.setAside] was given. */
+    val label: String
+    /** Every path there. One that can't be listed throws. */
+    fun paths(): List<String>
+    fun read(path: String): ByteArray
+}
+
 /**
  * Where an account's records live: the host's record store of docs/bindings-05.md. Every call is synchronous (the
  * engine's `HostSource` callbacks run on the engine's lane and need the bytes at once) and thread-safe. A medium must
@@ -51,6 +60,13 @@ interface RecordMedium {
     fun write(writes: List<MediumWrite>)
     /** Removes `path`, if it is held. Only this device's own request (`requests/<member ID>.json`) is ever removed: no other device needs it. */
     fun forget(path: String)
+    /**
+     * Moves everything held to a place beside it that no app opens, named with [label], and leaves nothing here. Nothing is
+     * deleted. A medium that can't do that throws, and has changed nothing.
+     */
+    fun setAside(label: String) { throw StorageException.Unavailable("This storage can't set its records aside") }
+    /** What [setAside] moved. */
+    fun asides(): List<RecordsAside> = listOf()
     /** Wake-up hints when something changes (this process's own writes included). A hint carries nothing: list again. */
     fun changes(): Flow<Unit>
 }
@@ -122,6 +138,17 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
     }
 
     override fun forget(path: String) { synchronized(lock) { files.remove(path); versions.remove(path); generation++ } }
+
+    private val aside = LinkedHashMap<String, Map<String, ByteArray>>()
+    override fun asides(): List<RecordsAside> = synchronized(lock) { aside.map { (label, files) -> object : RecordsAside {
+        override val label = label
+        override fun paths() = files.keys.sorted()
+        override fun read(path: String) = files[path] ?: throw StorageException.Unavailable("Missing record: $path")
+    } } }
+    override fun setAside(label: String) {
+        synchronized(lock) { aside[label] = HashMap(files); files.clear(); versions.clear(); generation++ }
+        hints.tryEmit(Unit)
+    }
 
     override fun listing(): List<MediumEntry> = synchronized(lock) { files.keys.sorted().map { MediumEntry(it, (versions[it] ?: 0).toString()) } }
     override fun read(path: String): ByteArray = synchronized(lock) { files[path] ?: throw StorageException.Unavailable("Missing record: $path") }
@@ -370,6 +397,45 @@ class FolderMedium(val root: File) : RecordMedium {
             }
         }
         hints.tryEmit(Unit)
+    }
+
+    /** The folder goes to one beside it, with whatever a save left half done: that needn't be finished to be kept. */
+    override fun setAside(label: String) {
+        synchronized(lock) {
+            lock.unsettled = true
+            val target = File(root.absoluteFile.parentFile, "${root.name} $label")
+            try { Files.move(root.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE) } catch (e: IOException) {
+                throw StorageException.Unavailable("Cannot set the records aside: ${e.message}")
+            }
+            fsyncDir(target.parentFile)
+        }
+        hints.tryEmit(Unit)
+    }
+
+    /** The folders beside this one that [setAside] named. */
+    override fun asides(): List<RecordsAside> {
+        val before = "${root.name} "
+        val folders = root.absoluteFile.parentFile?.listFiles { f -> f.name.startsWith(before) && f.isDirectory && !Files.isSymbolicLink(f.toPath()) }
+        return folders.orEmpty().sortedBy { it.name }.map { folder -> object : RecordsAside {
+            override val label = folder.name.removePrefix(before)
+            override fun paths(): List<String> {
+                val out = ArrayList<String>()
+                fun walk(dir: File, prefix: String) {
+                    for (c in dir.listFiles() ?: throw StorageException.Unavailable("cannot list ${dir.path}")) {
+                        if (c.name.startsWith(".") || Files.isSymbolicLink(c.toPath())) continue
+                        if (c.isDirectory) walk(c, "$prefix${c.name}/") else if (c.isFile) out.add(prefix + c.name)
+                    }
+                }
+                walk(folder, "")
+                return out.sorted()
+            }
+            override fun read(path: String): ByteArray {
+                RecordPaths.validate(path)
+                return try { AtomicFile.read(File(folder, path), RecordPaths.MAXIMUM_BYTES) } catch (e: IOException) {
+                    throw StorageException.Unavailable("Cannot read $path: ${e.message}")
+                } ?: throw StorageException.Unavailable("Missing record: $path")
+            }
+        } }
     }
 
     override fun changes(): Flow<Unit> = hints.asSharedFlow()

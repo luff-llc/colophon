@@ -318,6 +318,7 @@ class DeviceLibraryFlow(
 
     fun dismissNotice() {
         (_notice.value as? LibraryFlowNotice.ChangesLost)?.let { lostSeen = lostOf(it.second) }
+        if (_notice.value == LibraryFlowNotice.FreshCopyUnchecked) ColophonDevice.forgetUnchecked(app)
         _notice.value = null
         session?.let { tellOfLost(it.state.value) }
     }
@@ -660,6 +661,8 @@ class DeviceLibraryFlow(
     suspend fun wake() = act { _wake.value = null; drive(DeviceMachine.Events.wake) }
 
     private suspend fun launch() {
+        // Before anything can say that what only the damaged copy had was sent.
+        onSetAside?.let { hears -> try { ColophonDevice.tellSetAside(app, hears) } catch (_: StorageException) {} catch (_: java.io.IOException) {} }
         driveLaunch()
         followJourney()
     }
@@ -1378,6 +1381,28 @@ class DeviceLibraryFlow(
 
     /** Hears which library this app left on this device ([Library] forgets what waits for it). */
     @Volatile internal var onLeft: suspend (String) -> Unit = {}
+
+    /**
+     * Hears which library's damaged copy this app set aside, and when, until it answers true ([Library] tells what became of
+     * changes only that had).
+     */
+    @Volatile internal var onSetAside: (suspend (String, Long) -> Boolean)? = null
+
+    /**
+     * From [LibraryFlowState.Unavailable] with the reason `copyDamaged`, where [LibraryFlowWords.cannotOpenWays] offers it:
+     * sets this app's copy of the library aside, deleting nothing, and gets the library from its home again. What wasn't sent
+     * from here stays in the copy set aside ([LibraryFlowWords.confirmFreshCopy] says so first). Where the fresh copy can't be
+     * checked against what this app knew, [LibraryFlowNotice.FreshCopyUnchecked] says so.
+     */
+    suspend fun getFreshCopy() = act {
+        if (state.value !is LibraryFlowState.Unavailable || _reason.value?.info?.wayOn != "getFreshCopy") throw SessionError.DestinationChanged()
+        val note = app.notes.read()?.takeIf { it.home != null } ?: throw SessionError.DestinationChanged()
+        candidate?.shutdown(); candidate = null
+        ColophonDevice.noteUnlessCheckable(app, note.account)
+        ColophonDevice.setAsideDamaged(app)
+        machine.reset()
+        launch()
+    }
 
     /** This app leaves the library on this device; other LUFF apps stay in. The first choice shows again. */
     suspend fun leave() = act {
@@ -2522,7 +2547,10 @@ class DeviceLibraryFlow(
             body()
             // This step, or what it read from the homes, ended a removal that waited: that is never left unsaid.
             if (_notice.value == null) removalsEnded().firstOrNull { it.id !in ended }?.let { _notice.value = LibraryFlowNotice.KeyRemovalEnded(it.name) }
-            session?.let { tellOfLost(it.state.value) }
+            session?.let { open ->
+                if (open.libraryId?.let { ColophonDevice.isUnchecked(app, it) } == true) _notice.compareAndSet(null, LibraryFlowNotice.FreshCopyUnchecked)
+                tellOfLost(open.state.value)
+            }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             asksIn(e)?.let {
                 _state.value = before

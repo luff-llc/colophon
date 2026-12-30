@@ -13,7 +13,8 @@
 #
 # Needs the XCFramework at sdk/apple/ColophonFFI.xcframework (scripts/build-apple.sh) and, for --test, Bun and the
 # home module (cargo build --target wasm32-unknown-unknown --release -p colophon-home-wasm). Build defaults can be
-# overridden with COLOPHON_HOME_PREFIX, COLOPHON_HOME_REACH and COLOPHON_PROVISIONER.
+# overridden with COLOPHON_HOME_PREFIX, COLOPHON_HOME_REACH, COLOPHON_PROVISIONER, COLOPHON_STAGING_PREFIX,
+# COLOPHON_STAGING_PROVISIONER, COLOPHON_TEST_ID and COLOPHON_TEST_NAME (set but empty counts).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -22,8 +23,8 @@ derived="$root/.build/test-ios"
 [[ -d sdk/apple/ColophonFFI.xcframework ]] || { echo "build-test-ios: build sdk/apple/ColophonFFI.xcframework first (scripts/build-apple.sh)" >&2; exit 1; }
 
 overrides=()
-for name in COLOPHON_HOME_PREFIX COLOPHON_HOME_REACH COLOPHON_PROVISIONER; do
-  if [[ -n "${!name:-}" ]]; then overrides+=("$name=${!name}"); fi
+for name in COLOPHON_HOME_PREFIX COLOPHON_HOME_REACH COLOPHON_PROVISIONER COLOPHON_STAGING_PREFIX COLOPHON_STAGING_PROVISIONER COLOPHON_TEST_ID COLOPHON_TEST_NAME; do
+  if [[ -n "${!name+set}" ]]; then overrides+=("$name=${!name}"); fi
 done
 
 mode="${1:-}"

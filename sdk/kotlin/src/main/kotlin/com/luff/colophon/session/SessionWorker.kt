@@ -727,7 +727,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         unlockIfPossible()
         val engine = engine?.takeIf { !locked } ?: throw SessionError.NotReady()
         val account = accountId ?: throw SessionError.NotReady()
-        val of = WrittenAgainFile(configuration.privateDirectory).unsent(earlierMembers())
+        val of = ApartRecords(storage(), earlierMembers()).unsent(WrittenAgainFile(configuration.privateDirectory).read())
         if (of.earlier.isEmpty()) return@gated UnsentChanges()
         val all = UnsentChange.list(engine.run { it.unsentJson(of) })
         KeptOutFile(configuration.privateDirectory, account).also(note).sort(all)
@@ -741,21 +741,26 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** Writes the [picked] ones again, each as the person was shown it. */
     suspend fun writeUnsent(picked: List<UnsentChange>): WroteUnsent = gated {
         unlockIfPossible()
-        val engine = engine; val custody = memberCustody
-        if (engine == null || custody == null || locked) throw SessionError.NotReady()
+        if (engine == null || locked) throw SessionError.NotReady()
         val again = WrittenAgainFile(configuration.privateDirectory)
-        val earlier = earlierMembers()
+        val apart = ApartRecords(storage(), earlierMembers())
+        // The chunks of a file come to the library's own records before anything names them there, and the engine is told.
+        val files = (picked.flatMap { it.chunks }.toSet() - storage().listing().map { it.path }.toSet()).sorted()
+            .mapNotNull { path -> apart.chunk(path)?.let { Store(path, it) } }
+        if (files.isNotEmpty()) { persist(files); refreshEngine(storage().listing()) }
+        val engine = engine; val custody = memberCustody
+        if (engine == null || custody == null) throw SessionError.NotReady()
         val picks = picked.map { UnsentPick(it.id, it.newer?.mark) }
         var made = false
         // Each round writes one of them.
         for (round in picks) {
             engine.executeIfAny(custody, persistOn(null)) { e ->
-                withEntropy(32) { e.beginUnsent(again.unsent(earlier), picks, it) }
+                withEntropy(32) { e.beginUnsent(apart.unsent(again.read()), picks, it) }
                     ?.also { action -> again.note(action.info()?.again ?: throw SessionError.NotReady()) }
             } ?: break
             made = true
         }
-        val refused = UnsentChange.refusals(engine.run { it.unsentRefusedJson(again.unsent(earlier), picks) })
+        val refused = UnsentChange.refusals(engine.run { it.unsentRefusedJson(apart.unsent(again.read()), picks) })
         WroteUnsent(made, refused, build())
     }
 

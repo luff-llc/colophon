@@ -40,7 +40,8 @@ flow.leave()             // this app only; the other apps stay in
 `flow.state` says where the app is and `flow.notice` what went wrong in the last step; `LibraryFlowWords.screen` and `notice` have
 the words. A library that can't open is `Unreachable` (offline, or its home is busy: it tries again by itself) or
 `Unavailable`: show `words.screen(state, reason = flow.reason.value)` with the buttons of `words.cannotOpenWays`. The home that
-no longer has it offers `leave()`; an update or a full phone never does. Underneath, `ColophonDevice.open`,
+no longer has it offers `leave()`; an update or a full phone never does. A copy of the library that no longer verifies offers
+`getFreshCopy()`, or `leave()` when no home is known; either way the damaged copy is set aside on the device, never deleted. Underneath, `ColophonDevice.open`,
 `letIn`, `create`, `addPasskey` and `leave` are public for an app that needs them directly.
 
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member

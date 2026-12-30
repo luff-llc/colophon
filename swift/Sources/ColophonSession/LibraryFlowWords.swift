@@ -140,6 +140,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     var unreachable: (title: String, lines: [String]) {
         ("Can’t reach your library yet", ["Check that \(thisDevice) is online. \(appName) tries again by itself, and nothing here is lost."])
     }
+    var freshCopyLine: String { "Your library at its home and on your other devices isn’t touched. Get a fresh copy: this one is kept aside, not deleted." }
+    var noFreshCopy: String { "\(appName) knows no home to get a fresh copy from. Without another device that has your library, it can’t be opened again on \(thisDevice)." }
     func cannotOpen(_ problem: LibraryProblem, now: Date = Date()) -> (title: String, lines: [String]) {
         switch problem {
         case .updateRequired:
@@ -156,6 +158,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return ("Your library’s home no longer has it",
                     ["Your devices can’t sync through it any more. Leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted.",
                      "To open a library you already have, leave first, then choose \(Page.useExisting) in Settings > Library."])
+        case .copyDamaged(let homeHasIt):
+            return ("The copy of your library on \(thisDevice) is damaged",
+                    ["Nothing here was changed. " + (homeHasIt ? freshCopyLine
+                        : "\(noFreshCopy) Leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted.")])
         case .testLibraryEnded(let ended):
             let title = ended.map { "This test library ended \(Self.onDay($0, now: now))" } ?? "This test library has ended"
             return (title,
@@ -280,6 +286,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let comeBackWithPasskey = "Use Passkey to Come Back"
         public static let startNewHere = "Start a New Library Here"
         static let leaveLibrary = "Leave This Library"
+        public static let freshCopy = "Get a Fresh Copy"
         public static func update(_ appName: String) -> String { "Update \(appName)" }
         public static let tryAgain = "Try Again"
         static let openWithoutUnread = "Open Without It"
@@ -290,6 +297,18 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let show = "Show"
         /// Beside the lines of `unsent` for changes that can't be picked: `ColophonSession.stopTelling`.
         public static let stopTelling = "Don’t Tell Me Again"
+    }
+    /// Before `LibraryFlowAction.getFreshCopy`.
+    public var freshCopyConfirmation: (title: String, message: String, button: String) {
+        ("Get a fresh copy of your library?",
+         "Changes made on \(thisDevice) that weren’t sent yet stay in the damaged copy and won’t reach your other devices. The damaged copy is kept on \(thisDevice), not deleted.",
+         Controls.freshCopy)
+    }
+    /// Before `LibraryFlowAction.leave` from `cannotOpen(.copyDamaged(homeHasIt: false))`.
+    public var leaveDamagedConfirmation: (title: String, message: String, button: String) {
+        ("Leave this library on \(thisDevice)?",
+         "The damaged copy is kept on \(thisDevice), not deleted, but \(appName) can’t open it again. If another device has your library, use that device to come back to it.",
+         Controls.leaveLibrary)
     }
     /// `unsent` nil: the count is not known.
     public func setAsideConfirmation(unsent: Int?) -> (title: String, message: String) {

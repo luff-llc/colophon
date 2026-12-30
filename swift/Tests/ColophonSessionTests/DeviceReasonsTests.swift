@@ -52,7 +52,7 @@ struct DeviceReasonsTests {
         let samples: [LibraryReason] = [
             .offline(retryAt: nil), .homeBusy(retryAt: nil), .notSyncing, .homeRefusedChanges(.unnamed), .updateRequired,
             .cannotFollow(since: Date(timeIntervalSince1970: 1)), .appAccessEnded(since: nil, removed: true),
-            .keysUnavailable, .deviceFull, .storageUnavailable, .homeGone, .testLibraryEnded(Date(timeIntervalSince1970: 1)),
+            .keysUnavailable, .deviceFull, .storageUnavailable, .homeGone, .copyDamaged(homeHasIt: true), .testLibraryEnded(Date(timeIntervalSince1970: 1)),
             .removed(since: nil, canStillRead: false), .libraryChanged, .passkeyCancelledMadeLibrary,
             .passkeyLibraryNotReached, .passkeyNotForLibrary, .passkeyForAnotherLibrary, .earlierHomeUnreachable,
             .keptHomeUnreachable, .bringInStopped, .writeRefused, .changedSinceSeen, .forAnotherLibrary, .invalidChange,
