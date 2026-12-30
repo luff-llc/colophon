@@ -647,8 +647,8 @@ fn a_library_that_lacks_what_its_home_may_have_is_tried_again() {
         panic!("{:?}", s.state)
     };
     assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } }]);
-    // The home was heard to the end, or refused: asking again brings nothing.
-    for sync in [SyncResult { finished: true, ..Default::default() }, SyncResult { unauthorized: true, ..Default::default() }] {
+    // The sync ended, whatever it brought: asking again brings nothing.
+    for sync in [SyncResult { finished: true, ..Default::default() }, SyncResult { unauthorized: true, ..Default::default() }, SyncResult::default()] {
         assert_eq!(step(sync).state, DeviceState::CannotOpen { reason: Reason::LibraryChanged });
     }
 }

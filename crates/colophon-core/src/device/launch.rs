@@ -928,13 +928,12 @@ impl Device {
                 self.found_records(unanswered.then_some(now_ms), effects);
                 return;
             }
-            // Its home wasn't heard to the end, and what the device lacks can be there: it is asked again.
+            // The time ran out before its home was heard to the end, and what the device lacks can be there: it is asked
+            // again. A sync that ended without it, as where the device's access ran out, brings nothing the next time.
             if opened.phase == OpenPhase::Other
                 && member_ok
                 && opened.library == expected
-                && !opened.sync.finished
-                && !opened.sync.unauthorized
-                && opened.sync.refused.is_none()
+                && opened.sync.behind
             {
                 self.failed(Fault::Offline, now_ms, effects);
                 return;
