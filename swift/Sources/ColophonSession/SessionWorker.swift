@@ -1444,19 +1444,26 @@ actor SessionWorker {
 
     /// What an earlier key of this device wrote and the library never took.
     func unsentChanges() async throws -> UnsentChanges {
-        try await gated {
-            try await unlockIfPossible()
-            guard let engine, !locked, !combining else { throw SessionError.notReady }
-            let earlier = try earlierMembers()
-            guard !earlier.isEmpty else { return UnsentChanges() }
-            let of = try apartRecords().unsent(earlier)
-            return KeptOut(in: configuration.privateContainer).sort(try UnsentChanges(json: try await engine.run { try $0.unsentJson(of: of) }))
-        }
+        try await gated { try await listUnsent() }
     }
 
-    /// Notes what the person said of what they were shown. It stays on this device, and nothing is sent.
-    func noteUnsent(_ note: @Sendable (KeptOut) throws -> Void) async throws {
-        try await gated { try note(KeptOut(in: configuration.privateContainer)) }
+    /// In the worker's turn. `noting`: what the person said of what they were shown, once the library can be read. It stays on
+    /// this device, and nothing is sent.
+    private func listUnsent(noting note: (@Sendable (KeptOut) throws -> Void)? = nil) async throws -> UnsentChanges {
+        try await unlockIfPossible()
+        guard let engine, let account = accountID, !locked, !combining else { throw SessionError.notReady }
+        let earlier = try earlierMembers()
+        guard !earlier.isEmpty else { return UnsentChanges() }
+        let of = try apartRecords().unsent(earlier)
+        let all = try UnsentChanges(json: try await engine.run { try $0.unsentJson(of: of) })
+        let kept = KeptOut(in: configuration.privateContainer, library: account)
+        try note?(kept)
+        return kept.sort(all)
+    }
+
+    /// Notes what the person said of what they were shown, and lists what is left. A throw noted nothing.
+    func noteUnsent(_ note: @escaping @Sendable (KeptOut) throws -> Void) async throws -> UnsentChanges {
+        try await gated { try await listUnsent(noting: note) }
     }
 
     /// Writes the `picked` ones again, each as the person was shown it. Whether anything was, and why the rest was left,

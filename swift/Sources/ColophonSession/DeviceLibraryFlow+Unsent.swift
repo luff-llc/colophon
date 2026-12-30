@@ -26,6 +26,7 @@ extension DeviceLibraryFlow {
         }
         guard self.session === session else { return }
         unsentUnread = false
+        unsentLeft = !(found.changes.isEmpty && found.keptOut.isEmpty && found.unreadable.isEmpty && found.unsettled.isEmpty && found.waiting.isEmpty)
         let rows = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
         let removes = canChangeKeys && !changesWait

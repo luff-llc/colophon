@@ -472,9 +472,22 @@ import Testing
         #expect(none.changes.isEmpty && none.keptOut == all.changes, "\(none)")
         await flow.checkUnsent()
         #expect(flow.unsent == nil && flow.unsentKeptOut == 3, "the message goes")
-        #expect(world.home.holds(prefix: "ops/") == before, "nothing is sent")
+        #expect(world.home.holds(prefix: "ops/\(removed)/") == before.filter { $0.hasPrefix("ops/\(removed)/") }, "nothing is sent")
         #expect(world.home.holds(prefix: "ops/\(new)/reading.saved/").isEmpty)
+        // With nothing left to say, the flow still looks after each sync: what changes is said without a new start.
+        for _ in 1...2 {
+            #expect(await session.syncNow())
+            try await Task.sleep(for: .milliseconds(1_200))
+        }
+        #expect(flow.unsent == nil)
+        let note = KeptOut(in: app.privateContainer, library: world.library)
+        try note.bringBack([three])
+        #expect(await session.syncNow())
+        for _ in 0..<300 where flow.unsent == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(flow.unsent == LibraryUnsent(count: 1) && flow.unsentKeptOut == 2)
+        try note.keepOut([three])
         await session.lock()
+        await #expect(throws: (any Error).self, "a locked library takes no no") { try await session.bringBack([three]) }
 
         // Another start of the app, and another app with the same records, which asks for itself.
         guard case .opened(let again) = try await ColophonDevice.open(app) else { Issue.record("expected to open"); return }
@@ -489,10 +502,10 @@ import Testing
 
         // A note that can't be read hides nothing, and the next no starts a new one.
         try await again.keepOut([two])
-        let note = app.privateContainer.appendingPathComponent("library-kept-out.json")
-        #expect(FileManager.default.fileExists(atPath: note.path))
+        let file = app.privateContainer.appendingPathComponent("library-kept-out.json")
+        #expect(FileManager.default.fileExists(atPath: file.path))
         for damaged in ["{", "[]", "{}", #"{"changes": [1], "unreadable": {}, "unsettled": {}}"#, #"{"changes": ["\#(two.id)"]}"#] {
-            try Data(damaged.utf8).write(to: note)
+            try Data(damaged.utf8).write(to: file)
             #expect(try await again.unsentChanges() == rest, "\(damaged)")
         }
         #expect(try await again.keepOut([two]).keptOut == [two])
@@ -509,7 +522,7 @@ import Testing
     @Test func whatCannotBePickedIsSaidUntilThePersonKnows() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let note = KeptOut(in: folder)
+        let note = KeptOut(in: folder, library: "one")
         func found(_ unreadable: Int, _ unsettled: Int) -> UnsentChanges {
             UnsentChanges(unreadable: ["notes": unreadable], unsettled: ["notes": unsettled])
         }
@@ -518,10 +531,16 @@ import Testing
         }
         #expect(told(found(2, 1)) == LibraryUnsent(hidden: 2, unsettled: 1))
         try note.stopTelling(found(2, 1))
-        #expect(told(found(2, 1)) == nil && told(found(1, 1)) == nil)
+        #expect(told(found(2, 1)) == nil)
         #expect(told(found(3, 1)) == LibraryUnsent(hidden: 3, unsettled: 1) && told(found(2, 2)) == LibraryUnsent(hidden: 2, unsettled: 2))
-        #expect(told(UnsentChanges(unreadable: ["other": 1])) == LibraryUnsent(hidden: 1))
+        // Another library in the same app was never spoken of.
+        #expect(!KeptOut(in: folder, library: "two").sort(found(2, 1)).restIsKnown)
+        #expect(told(found(2, 1)) == nil)
+        // With fewer left, as many as before are others.
+        #expect(told(found(1, 1)) == nil && told(found(2, 1)) == LibraryUnsent(hidden: 2, unsettled: 1))
+        try note.stopTelling(found(2, 1))
         #expect(note.sort(UnsentChanges()) == UnsentChanges())
+        #expect(told(found(1, 0)) == LibraryUnsent(hidden: 1) && told(UnsentChanges(unreadable: ["other": 1])) == LibraryUnsent(hidden: 1))
 
         func change(_ id: String, holdsBack: Bool = false) -> UnsentChange {
             UnsentChange(id: id, namespace: "notes", kind: "note.put", payload: Data("{}".utf8), created: "2026-12-30T00:00:00Z", holdsBack: holdsBack)
