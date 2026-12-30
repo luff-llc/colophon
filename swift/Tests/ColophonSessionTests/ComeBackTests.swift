@@ -445,6 +445,114 @@ import Testing
         await world.lock()
     }
 
+    /// The person says no to some: they stay here, apart from the others, until they are wanted after all. Nothing is sent.
+    @Test func whatThePersonKeepsOutStaysHereAndCanBeAddedLater() async throws {
+        let (world, app, flow, removed) = try await removedDevice()
+        let old = try #require(flow.session)
+        for title in ["One", "Two", "Three"] {
+            _ = try await old.perform(try .saveLink(url: try #require(URL(string: "https://example.org/\(title)")), title: title),
+                                      observed: old.observedRevision)
+        }
+        await flow.askToBeLetInAgain(withPasskey: false)
+        try await letIn(flow, world)
+        let session = try #require(flow.session, "\(flow.state)")
+        let new = try #require(session.memberID)
+        let all = try await session.unsentChanges()
+        try #require(all.changes.count == 3, "\(all)")
+        await flow.checkUnsent()
+        #expect(flow.unsent == LibraryUnsent(count: 3) && flow.unsentKeptOut == 0)
+        let one = all.changes[0], two = all.changes[1], three = all.changes[2]
+        let before = world.home.holds(prefix: "ops/")
+
+        let left = try await session.keepOut([one, two])
+        #expect(left.changes == [three] && left.keptOut == [one, two], "\(left)")
+        await flow.checkUnsent()
+        #expect(flow.unsent == LibraryUnsent(count: 1) && flow.unsentKeptOut == 2)
+        let none = try await session.keepOut([three])
+        #expect(none.changes.isEmpty && none.keptOut == all.changes, "\(none)")
+        await flow.checkUnsent()
+        #expect(flow.unsent == nil && flow.unsentKeptOut == 3, "the message goes")
+        #expect(world.home.holds(prefix: "ops/\(removed)/") == before.filter { $0.hasPrefix("ops/\(removed)/") }, "nothing is sent")
+        #expect(world.home.holds(prefix: "ops/\(new)/reading.saved/").isEmpty)
+        // With nothing left to say, the flow still looks after each sync: what changes is said without a new start.
+        for _ in 1...2 {
+            #expect(await session.syncNow())
+            try await Task.sleep(for: .milliseconds(1_200))
+        }
+        #expect(flow.unsent == nil)
+        let note = KeptOut(in: app.privateContainer, library: world.library)
+        try note.bringBack([three])
+        #expect(await session.syncNow())
+        for _ in 0..<300 where flow.unsent == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(flow.unsent == LibraryUnsent(count: 1) && flow.unsentKeptOut == 2)
+        try note.keepOut([three])
+        await session.lock()
+        await #expect(throws: (any Error).self, "a locked library takes no no") { try await session.bringBack([three]) }
+
+        // Another start of the app, and another app with the same records, which asks for itself.
+        guard case .opened(let again) = try await ColophonDevice.open(app) else { Issue.record("expected to open"); return }
+        #expect(try await again.unsentChanges() == none)
+        #expect(try await again.bringBack([two, three]) == UnsentChanges(changes: [two, three], keptOut: [one]))
+        // One that is kept out can be added right from there.
+        let rest = try await again.writeUnsent([one])
+        #expect(rest == UnsentChanges(changes: [two, three]), "\(rest)")
+        #expect(await again.syncNow())
+        #expect(world.home.holds(prefix: "ops/\(new)/reading.saved/").count == 1)
+        #expect(world.home.holds(prefix: "ops/\(removed)/") == before.filter { $0.hasPrefix("ops/\(removed)/") })
+
+        // A note that can't be read hides nothing, and the next no starts a new one.
+        try await again.keepOut([two])
+        let file = app.privateContainer.appendingPathComponent("library-kept-out.json")
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        for damaged in ["{", "[]", "{}", #"{"changes": [1], "unreadable": {}, "unsettled": {}}"#, #"{"changes": ["\#(two.id)"]}"#] {
+            try Data(damaged.utf8).write(to: file)
+            #expect(try await again.unsentChanges() == rest, "\(damaged)")
+        }
+        #expect(try await again.keepOut([two]).keptOut == [two])
+        await again.lock()
+        var other = app
+        other.privateContainer = world.fixture.root.appendingPathComponent("Other here")
+        guard case .opened(let elsewhere) = try await ColophonDevice.open(other) else { Issue.record("expected to open"); return }
+        #expect(try await elsewhere.unsentChanges() == rest)
+        await elsewhere.lock()
+        await world.lock()
+    }
+
+    /// What the person can't pick is said until they don't want to hear it, and again when there is more of it.
+    @Test func whatCannotBePickedIsSaidUntilThePersonKnows() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let note = KeptOut(in: folder, library: "one")
+        func found(_ unreadable: Int, _ unsettled: Int) -> UnsentChanges {
+            UnsentChanges(unreadable: ["notes": unreadable], unsettled: ["notes": unsettled])
+        }
+        func told(_ found: UnsentChanges) -> LibraryUnsent? {
+            LibraryUnsent(note.sort(found)) { id, count in LibraryUnsent.Waiting(id: id, name: "", count: count) }
+        }
+        #expect(told(found(2, 1)) == LibraryUnsent(hidden: 2, unsettled: 1))
+        try note.stopTelling(found(2, 1))
+        #expect(told(found(2, 1)) == nil)
+        #expect(told(found(3, 1)) == LibraryUnsent(hidden: 3, unsettled: 1) && told(found(2, 2)) == LibraryUnsent(hidden: 2, unsettled: 2))
+        // Another library in the same app was never spoken of.
+        #expect(!KeptOut(in: folder, library: "two").sort(found(2, 1)).restIsKnown)
+        #expect(told(found(2, 1)) == nil)
+        // With fewer left, as many as before are others.
+        #expect(told(found(1, 1)) == nil && told(found(2, 1)) == LibraryUnsent(hidden: 2, unsettled: 1))
+        try note.stopTelling(found(2, 1))
+        #expect(note.sort(UnsentChanges()) == UnsentChanges())
+        #expect(told(found(1, 0)) == LibraryUnsent(hidden: 1) && told(UnsentChanges(unreadable: ["other": 1])) == LibraryUnsent(hidden: 1))
+
+        func change(_ id: String, holdsBack: Bool = false) -> UnsentChange {
+            UnsentChange(id: id, namespace: "notes", kind: "note.put", payload: Data("{}".utf8), created: "2026-12-30T00:00:00Z", holdsBack: holdsBack)
+        }
+        let words = LibraryFlowWords(appName: "Notes", collection: "list", items: "notes", device: "iPhone")
+        let ask = words.keepOutConfirmation([change("aa", holdsBack: true), change("bb")])
+        #expect(ask.title == "Keep 2 changes out of your library?" && ask.button == "Keep Out")
+        #expect(ask.message == "They stay only on this iPhone. You can add them later. Something you wrote later doesn’t show on your other devices without one of them.")
+        #expect(words.keepOutConfirmation([change("bb")]).message == "It stays only on this iPhone. You can add it later.")
+        #expect(words.keptOut(0) == nil && words.keptOut(1) == "1 change kept out of your library")
+    }
+
     /// The note holds IDs and nothing else, and what is no ID counts for nothing.
     @Test func theNoteOfOwnKeysHoldsOnlyIDs() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

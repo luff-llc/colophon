@@ -3,7 +3,7 @@ import ColophonKitStorage
 import Foundation
 
 /// What this device wrote before its library removed it, and that never got there (`ColophonSession.unsentChanges`). It
-/// stays on the device until the person writes it again.
+/// stays on the device, also once the person kept it out of the library, until they write it again.
 public struct UnsentChanges: Sendable, Equatable {
     /// Oldest first.
     public var changes: [UnsentChange] = []
@@ -17,9 +17,17 @@ public struct UnsentChanges: Sendable, Equatable {
     /// Removing that device here (`removeDevice`) sends those that lie in the library's folder. What was set aside, or all
     /// of them once another device removed it, is in `changes` then. Too high while a home wasn't asked in full.
     public var waiting: [String: Int] = [:]
+    /// Those the person keeps out of the library (`ColophonSession.keepOut`), oldest first. They aren't in `changes`, and
+    /// can be written again all the same. One in `changes` may need one of these.
+    public var keptOut: [UnsentChange] = []
+    /// The person doesn't want to be told of `unreadable` and `unsettled` again (`ColophonSession.stopTelling`), and neither
+    /// grew since.
+    public var restIsKnown = false
 
-    public init(changes: [UnsentChange] = [], unreadable: [String: Int] = [:], unsettled: [String: Int] = [:], waiting: [String: Int] = [:]) {
+    public init(changes: [UnsentChange] = [], unreadable: [String: Int] = [:], unsettled: [String: Int] = [:], waiting: [String: Int] = [:],
+                keptOut: [UnsentChange] = [], restIsKnown: Bool = false) {
         self.changes = changes; self.unreadable = unreadable; self.unsettled = unsettled; self.waiting = waiting
+        self.keptOut = keptOut; self.restIsKnown = restIsKnown
     }
 }
 
@@ -144,9 +152,73 @@ extension UnsentChanges {
 extension UnsentChanges {
     /// What is left, each with why it was refused just now where nothing else is said of it.
     func refused(_ now: [String: UnsentChange.Refusal]) -> Self {
+        func saying(_ list: [UnsentChange]) -> [UnsentChange] {
+            list.map { change in
+                var change = change
+                change.refusal = change.refusal ?? now[change.id]
+                return change
+            }
+        }
         var left = self
-        for index in left.changes.indices where left.changes[index].refusal == nil { left.changes[index].refusal = now[left.changes[index].id] }
+        left.changes = saying(changes)
+        left.keptOut = saying(keptOut)
         return left
+    }
+}
+
+/// What the person said no to: the IDs of the changes they keep out, and how many they don't want to be told of. It is this
+/// app's own. A note that can't be read counts for nothing, so everything is shown again.
+struct KeptOut {
+    private struct Note: Codable {
+        var changes: Set<String> = []
+        /// The library the counts are of: they say nothing of another.
+        var library: String?
+        var unreadable: [String: Int] = [:]
+        var unsettled: [String: Int] = [:]
+    }
+    private let file: URL
+    private let library: String
+    init(in privateContainer: URL, library: String) { self.library = library; file = privateContainer.appendingPathComponent("library-kept-out.json") }
+
+    private func read() throws -> Note {
+        guard FileManager.default.fileExists(atPath: file.path) else { return Note() }
+        let held: Data
+        do { held = try AtomicFile.read(file, maximumBytes: 8 << 20) } catch StorageError.limitExceeded { return Note() }
+        return (try? JSONDecoder().decode(Note.self, from: held)) ?? Note()
+    }
+    private func change(_ body: (inout Note) -> Void) throws {
+        var note = try read()
+        body(&note)
+        try AtomicFile.write(try JSONEncoder().encode(note), to: file)
+    }
+
+    func keepOut(_ changes: [UnsentChange]) throws { try change { $0.changes.formUnion(changes.map(\.id)) } }
+    func bringBack(_ changes: [UnsentChange]) throws { try change { $0.changes.subtract(changes.map(\.id)) } }
+    func stopTelling(_ shown: UnsentChanges) throws {
+        try change { $0.library = library; $0.unreadable = shown.unreadable; $0.unsettled = shown.unsettled }
+    }
+
+    /// `all`, with what the person said of it. Where there are fewer now than they knew of, the note goes down with them: more
+    /// after that are others, and are told.
+    func sort(_ all: UnsentChanges) -> UnsentChanges {
+        var note = (try? read()) ?? Note()
+        if note.library != library { note.unreadable = [:]; note.unsettled = [:] }
+        func known(_ now: [String: Int], _ then: [String: Int]) -> Bool { now.allSatisfy { $0.value <= then[$0.key] ?? 0 } }
+        func lowered(_ then: [String: Int], to now: [String: Int]) -> [String: Int] {
+            then.reduce(into: [:]) { left, was in
+                if let still = now[was.key], still > 0 { left[was.key] = min(was.value, still) }
+            }
+        }
+        var out = all
+        out.changes = all.changes.filter { !note.changes.contains($0.id) }
+        out.keptOut = all.changes.filter { note.changes.contains($0.id) }
+        out.restIsKnown = !(all.unreadable.isEmpty && all.unsettled.isEmpty)
+            && known(all.unreadable, note.unreadable) && known(all.unsettled, note.unsettled)
+        let unreadable = lowered(note.unreadable, to: all.unreadable), unsettled = lowered(note.unsettled, to: all.unsettled)
+        if unreadable != note.unreadable || unsettled != note.unsettled {
+            try? change { $0.unreadable = unreadable; $0.unsettled = unsettled }
+        }
+        return out
     }
 }
 

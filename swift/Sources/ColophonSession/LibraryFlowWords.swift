@@ -286,6 +286,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"
         public static let unlock = "Open Library"
+        public static let keepOut = "Keep Out"
+        public static let show = "Show"
+        /// Beside the lines of `unsent` for changes that can't be picked: `ColophonSession.stopTelling`.
+        public static let stopTelling = "Don’t Tell Me Again"
     }
     /// `unsent` nil: the count is not known.
     public func setAsideConfirmation(unsent: Int?) -> (title: String, message: String) {
@@ -318,6 +322,19 @@ public struct LibraryFlowWords: Sendable, Equatable {
             lines.append("\(changes(unsent.unsettled)) from before reached a home too late, or may still be taken. \(unsent.unsettled == 1 ? "It" : "They") can’t be added from here now.")
         }
         return ("Not in your library yet", lines)
+    }
+    /// Before `ColophonSession.keepOut`, from **Keep Out** beside the list to pick from.
+    public func keepOutConfirmation(_ changes: [UnsentChange]) -> (title: String, message: String, button: String) {
+        let one = changes.count == 1
+        var message = one ? "It stays only on \(thisDevice). You can add it later." : "They stay only on \(thisDevice). You can add them later."
+        if changes.contains(where: { $0.holdsBack }) {
+            message += " Something you wrote later doesn’t show on your other devices without \(one ? "it" : "one of them")."
+        }
+        return ("Keep \(one ? "1 change" : "\(changes.count) changes") out of your library?", message, Controls.keepOut)
+    }
+    /// What is kept out (`LibraryFlow.unsentKeptOut`), for the library's settings, with `Controls.show`. Nil when nothing is.
+    public func keptOut(_ count: Int) -> String? {
+        count > 0 ? "\(count == 1 ? "1 change" : "\(count) changes") kept out of your library" : nil
     }
     public var signInConfirmation: (title: String, message: String, button: String) { signInConfirmation(unsent: nil) }
     /// Signing in opens the other library in place of the one on this device; nothing is merged.

@@ -1079,6 +1079,21 @@ import Observation
             return try await worker.unsentChanges().refused(again.refused)
         } catch { handleCommandError(error); throw error }
     }
+    /// Keeps `changes` out of the library, as the person was shown them. Only when they ask. They stay on this device and
+    /// `unsentChanges` lists them apart (`UnsentChanges.keptOut`), from where `writeUnsent` can still write them. Only this
+    /// app knows of it. Returns what is left as of the last sync.
+    @discardableResult public func keepOut(_ changes: [UnsentChange]) async throws -> UnsentChanges {
+        try await worker.noteUnsent { try $0.keepOut(changes) }
+    }
+    /// Lists `changes` that were kept out with the others again.
+    @discardableResult public func bringBack(_ changes: [UnsentChange]) async throws -> UnsentChanges {
+        try await worker.noteUnsent { try $0.bringBack(changes) }
+    }
+    /// The person was told of those they can't pick (`UnsentChanges.unreadable`, `unsettled`), as in `shown`, and doesn't want
+    /// to be told again: `UnsentChanges.restIsKnown` says so until there are more.
+    @discardableResult public func stopTelling(of shown: UnsentChanges) async throws -> UnsentChanges {
+        try await worker.noteUnsent { try $0.stopTelling(shown) }
+    }
     private func wholeSync() async throws {
         guard await syncNow(), homeFaults.isEmpty, homeIssues.isEmpty else { throw SessionError.notReady }
     }

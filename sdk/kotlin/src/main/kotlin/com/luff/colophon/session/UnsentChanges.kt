@@ -6,7 +6,7 @@ import java.io.File
 
 /**
  * What this device wrote before its library removed it, and that never got there ([ColophonSession.unsentChanges]).
- * It stays on the device until the person writes it again.
+ * It stays on the device, also once the person kept it out of the library, until they write it again.
  */
 data class UnsentChanges(
     /** Oldest first. */
@@ -22,6 +22,13 @@ data class UnsentChanges(
      * once another device removed it, is in [changes] then. Too high while a home wasn't asked in full.
      */
     val waiting: Map<String, Int> = mapOf(),
+    /**
+     * Those the person keeps out of the library ([ColophonSession.keepOut]), oldest first. They aren't in [changes], and can be
+     * written again all the same. One in [changes] may need one of these.
+     */
+    val keptOut: List<UnsentChange> = listOf(),
+    /** The person doesn't want to be told of [unreadable] and [unsettled] again ([ColophonSession.stopTelling]), and neither grew since. */
+    val restIsKnown: Boolean = false,
 )
 
 /** One change this device never sent. */
@@ -117,4 +124,44 @@ internal class WrittenAgainFile(privateDirectory: File) {
         AtomicFile.write(file, Json.write((read() + written).associate { it.old to it.new }).toByteArray())
 
     fun unsent(earlier: List<String>) = Unsent(earlier, listOf(), listOf(), read())
+}
+
+/**
+ * What the person said no to: the IDs of the changes they keep out, and how many they don't want to be told of. A note that
+ * can't be read counts for nothing, so everything is shown again.
+ */
+internal class KeptOutFile(privateDirectory: File, private val library: String) {
+    private val file = File(privateDirectory, "library-kept-out.json")
+    /** [library]: the one the counts are of; they say nothing of another. */
+    private data class Note(val changes: Set<String> = setOf(), val library: String? = null,
+                            val unreadable: Map<String, Int> = mapOf(), val unsettled: Map<String, Int> = mapOf())
+
+    private fun read(): Note = try {
+        val held = AtomicFile.read(file, 8 * 1024 * 1024)?.let { Json.obj(it.toString(Charsets.UTF_8)) }.orEmpty()
+        fun counts(name: String) = (held[name] as Map<*, *>).entries.associate { (section, n) -> section as String to (n as Number).toInt() }
+        if (held.isEmpty()) Note() else Note((held["changes"] as List<*>).map { it as String }.toSet(), held["library"] as String?, counts("unreadable"), counts("unsettled"))
+    } catch (_: ClassCastException) { Note() } catch (_: NullPointerException) { Note() } catch (_: StorageException.LimitExceeded) { Note() }
+
+    private fun write(note: Note) = AtomicFile.write(file, Json.write(mapOf(
+        "changes" to note.changes.sorted(), "library" to note.library, "unreadable" to note.unreadable, "unsettled" to note.unsettled)).toByteArray())
+
+    fun keepOut(changes: List<UnsentChange>) = read().let { write(it.copy(changes = it.changes + changes.map { c -> c.id })) }
+    fun bringBack(changes: List<UnsentChange>) = read().let { write(it.copy(changes = it.changes - changes.map { c -> c.id }.toSet())) }
+    fun stopTelling(shown: UnsentChanges) = write(Note(read().changes, library, shown.unreadable, shown.unsettled))
+
+    /**
+     * [all], with what the person said of it. Where there are fewer now than they knew of, the note goes down with them: more
+     * after that are others, and are told.
+     */
+    fun sort(all: UnsentChanges): UnsentChanges {
+        val held = try { read() } catch (_: java.io.IOException) { Note() }
+        val note = if (held.library == library) held else held.copy(unreadable = mapOf(), unsettled = mapOf())
+        fun lowered(then: Map<String, Int>, now: Map<String, Int>) = then.mapValues { (section, n) -> minOf(n, now[section] ?: 0) }.filterValues { it > 0 }
+        val lower = note.copy(unreadable = lowered(note.unreadable, all.unreadable), unsettled = lowered(note.unsettled, all.unsettled))
+        if (lower != note) try { write(lower) } catch (_: java.io.IOException) {}
+        val (out, rest) = all.changes.partition { it.id in note.changes }
+        fun known(now: Map<String, Int>, then: Map<String, Int>) = now.all { (section, n) -> n <= (then[section] ?: 0) }
+        return all.copy(changes = rest, keptOut = out, restIsKnown = (all.unreadable.isNotEmpty() || all.unsettled.isNotEmpty())
+            && known(all.unreadable, note.unreadable) && known(all.unsettled, note.unsettled))
+    }
 }
