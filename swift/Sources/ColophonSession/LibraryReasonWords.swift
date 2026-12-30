@@ -8,7 +8,7 @@ public struct LibraryReasonInfo: Sendable, Equatable, Decodable {
 
     public enum WayOn: Sendable, Equatable, Decodable {
         case waitsByItself(retryAt: Date?)
-        case tryAgain, update, unlockDevice, freeSpace, seeHome, leaveLibrary, useExistingLibrary, askKeyHolder, nothing
+        case tryAgain, update, unlockDevice, freeSpace, seeHome, leaveLibrary, getFreshCopy, useExistingLibrary, askKeyHolder, nothing
 
         private enum Keys: String, CodingKey { case kind, retryAtMs }
         public init(from decoder: any Decoder) throws {
@@ -24,6 +24,7 @@ public struct LibraryReasonInfo: Sendable, Equatable, Decodable {
             case "freeSpace": self = .freeSpace
             case "seeHome": self = .seeHome
             case "leaveLibrary": self = .leaveLibrary
+            case "getFreshCopy": self = .getFreshCopy
             case "useExistingLibrary": self = .useExistingLibrary
             case "askKeyHolder": self = .askKeyHolder
             // A way on this build doesn't know is a newer core's: Try Again is always safe.
@@ -42,6 +43,7 @@ public struct LibraryReasonInfo: Sendable, Equatable, Decodable {
             case .freeSpace: "freeSpace"
             case .seeHome: "seeHome"
             case .leaveLibrary: "leaveLibrary"
+            case .getFreshCopy: "getFreshCopy"
             case .useExistingLibrary: "useExistingLibrary"
             case .askKeyHolder: "askKeyHolder"
             case .nothing: "nothing"
@@ -87,7 +89,8 @@ extension LibraryFlowWords {
         case .readingOnDevice: "What is on \(thisDevice) can still be read; nothing new is saved or sent."
         case .nothing: "Nothing here was changed."
         }
-        let (wayOn, action) = wayOnWords(info.wayOn, now: now)
+        var (wayOn, action) = wayOnWords(info.wayOn, now: now)
+        if case .copyDamaged(homeHasIt: false) = reason { wayOn = "\(noFreshCopy) \(wayOn)" }
         return LibraryReasonWords(title: title(reason, now: now), line: [still, wayOn].filter { !$0.isEmpty }.joined(separator: " "),
                                   action: action)
     }
@@ -104,6 +107,7 @@ extension LibraryFlowWords {
         case .seeHome: return ("See your home in Settings > Library.", ReasonControls.seeHome)
         case .leaveLibrary: return ("Leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted.",
                                     ReasonControls.leave)
+        case .getFreshCopy: return (freshCopyLine, Controls.freshCopy)
         case .useExistingLibrary: return ("To open your other library, choose \(Page.useExisting) in Settings > Library.",
                                           Page.useExisting)
         case .askKeyHolder: return ("Ask someone with a key to your library, such as the device that made it.", nil)
@@ -128,6 +132,7 @@ extension LibraryFlowWords {
         case .deviceFull: "\(capitalThisDevice) is full"
         case .storageUnavailable: "\(appName) couldn’t read its storage"
         case .homeGone: "Your library’s home no longer has it"
+        case .copyDamaged: "The copy of your library on \(thisDevice) is damaged"
         case .testLibraryEnded(let ended): "This test library ended \(Self.onDay(ended, now: now))"
         case .removed(let since, _):
             since.map { "\(capitalThisDevice) was removed from your library \(Self.onDay($0, now: now))" }

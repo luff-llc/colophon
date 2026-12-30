@@ -288,7 +288,7 @@ class ComeBackTest {
         val laterBody = body.replace(Regex("\"form\":\"(raw|webauthn)\""), "\"form\":\"later\"")
         assertTrue(laterBody != body)
         val later = Json.write(envelope + ("body" to java.util.Base64.getEncoder().encodeToString(laterBody.toByteArray())))
-        for ((other, why) in listOf("{}" to "unexpected", "not a record" to "unexpected", later to "updateRequired")) {
+        for ((other, why) in listOf("{}" to "copyDamaged", "not a record" to "copyDamaged", later to "updateRequired")) {
             asker.restart()
             assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
             asker.medium.put(first, other.toByteArray())

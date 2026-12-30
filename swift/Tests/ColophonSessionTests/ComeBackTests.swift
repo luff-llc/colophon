@@ -839,6 +839,90 @@ import Testing
         await world.lock()
     }
 
+    /// Every file under `folder`, by its path there.
+    private func files(under folder: URL) throws -> [String: Data] {
+        var files: [String: Data] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: folder.path) {
+            var isFolder: ObjCBool = false
+            let file = folder.appendingPathComponent(path)
+            if FileManager.default.fileExists(atPath: file.path, isDirectory: &isFolder), !isFolder.boolValue { files[path] = try Data(contentsOf: file) }
+        }
+        return files
+    }
+    private func setAside(beside folder: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: folder.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(folder.lastPathComponent + " set aside ") }
+    }
+
+    /// A copy whose first record doesn't verify opens nothing and stays as it is until the person asks for a fresh one: that
+    /// comes from the home, and the damaged one is kept, with what never left it.
+    @Test(arguments: ["{}", "not a record"]) func aFreshCopyComesFromTheHomeAndTheDamagedOneIsKept(text: String) async throws {
+        let (world, app, flow, _) = try await letInDevice()
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        let session = try #require(flow.session)
+        let member = try #require(session.memberID)
+        world.place.offline = true
+        let link = try #require(URL(string: "https://example.org/unsent"))
+        _ = try await session.perform(try .saveLink(url: link, title: "Unsent"), observed: session.observedRevision)
+        await session.lock()
+        try Data(text.utf8).write(to: folder.appendingPathComponent("authority/00000001.json"))
+        let had = try files(under: folder)
+
+        let next = world.fixture.flow(app, named: "Fresh")
+        for _ in 1...2 {
+            await next.start()
+            #expect(next.state == .cannotOpen(.copyDamaged(homeHasIt: true)) && next.session == nil, "\(next.state)")
+        }
+        // Leaving isn't offered, and does nothing.
+        await next.leave()
+        #expect(next.state == .cannotOpen(.copyDamaged(homeHasIt: true)))
+        #expect(try files(under: folder) == had)
+        #expect(try setAside(beside: folder).isEmpty)
+
+        // While the home is away the damaged copy is aside, and the app goes on asking for the library.
+        await next.getFreshCopy()
+        #expect(next.session == nil && next.state == .unreachable, "\(next.state)")
+        let aside = try #require(try setAside(beside: folder).first)
+        #expect(try files(under: aside) == had)
+        #expect(try app.keychain.account()?.account == world.library)
+
+        world.place.offline = false
+        await next.start()
+        let opened = try #require(next.session, "\(next.state) \(String(describing: next.lastFailure))")
+        #expect(opened.libraryID == world.library && opened.memberID == member, "the same library, with the same key")
+        #expect(await opened.syncNow())
+        #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Unsent".utf8)) == nil)
+        #expect(try setAside(beside: folder).count == 1)
+        #expect(try files(under: aside) == had)
+        await opened.lock()
+        await world.lock()
+    }
+
+    /// Without a home there is nowhere to get one: the person leaves, and the copy is kept.
+    @Test func aDamagedCopyWithoutAHomeIsKeptWhenThePersonLeaves() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let app = fixture.app("First", folder: true)
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        let first = fixture.flow(app, named: "First")
+        await first.start()
+        let library = try #require(first.session?.libraryID)
+        await first.session?.lock()
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("authority/00000001.json"))
+        let had = try files(under: folder)
+
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        #expect(flow.state == .cannotOpen(.copyDamaged(homeHasIt: false)), "\(flow.state)")
+        await flow.getFreshCopy()
+        #expect(try files(under: folder) == had)
+        await flow.leave()
+        #expect(flow.state == .open(.created) && flow.session?.libraryID != library, "\(flow.state)")
+        let aside = try setAside(beside: folder)
+        #expect(aside.count == 1)
+        #expect(try files(under: try #require(aside.first)) == had)
+        await flow.session?.lock()
+    }
+
     /// Giving up needs no home.
     @Test func aWaitingDeviceStopsAskingWithoutItsHome() async throws {
         let (world, _, flow, _) = try await removedDevice()

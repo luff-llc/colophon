@@ -10,6 +10,8 @@ pub struct RecordsOnDevice {
     pub present: bool,
     /// The library they belong to, when they name one.
     pub library: Option<String>,
+    /// They can be read, but the library's first record doesn't verify, so they name none.
+    pub damaged: bool,
 }
 
 /// The device's note for this app, from the keychain: which library it opens and how.
@@ -758,6 +760,13 @@ impl Device {
         self.found_wait_for_home = false;
         let current = facts.current_note().cloned();
 
+        if facts.records.present && facts.records.damaged {
+            // Nothing opens them, and they may hold changes no home has: the person decides.
+            let home_has_it = current.as_ref().is_some_and(|note| note.has_home);
+            self.cannot_open(Reason::CopyDamaged { home_has_it });
+            self.facts = Some(facts);
+            return;
+        }
         if facts.records.present {
             if let (Some(note), Some(records)) = (&current, &facts.records.library) {
                 if records != &note.library {

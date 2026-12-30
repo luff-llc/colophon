@@ -51,6 +51,11 @@ interface RecordMedium {
     fun write(writes: List<MediumWrite>)
     /** Removes `path`, if it is held. Only this device's own request (`requests/<member ID>.json`) is ever removed: no other device needs it. */
     fun forget(path: String)
+    /**
+     * Moves everything held to a place beside it that no app opens, named with [label], and leaves nothing here. Nothing is
+     * deleted. A medium that can't do that throws, and has changed nothing.
+     */
+    fun setAside(label: String) { throw StorageException.Unavailable("This storage can't set its records aside") }
     /** Wake-up hints when something changes (this process's own writes included). A hint carries nothing: list again. */
     fun changes(): Flow<Unit>
 }
@@ -122,6 +127,14 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
     }
 
     override fun forget(path: String) { synchronized(lock) { files.remove(path); versions.remove(path); generation++ } }
+
+    private val aside = LinkedHashMap<String, Map<String, ByteArray>>()
+    /** What [setAside] moved, by its label. */
+    val setAsides: Map<String, Map<String, ByteArray>> get() = synchronized(lock) { LinkedHashMap(aside) }
+    override fun setAside(label: String) {
+        synchronized(lock) { aside[label] = HashMap(files); files.clear(); versions.clear(); generation++ }
+        hints.tryEmit(Unit)
+    }
 
     override fun listing(): List<MediumEntry> = synchronized(lock) { files.keys.sorted().map { MediumEntry(it, (versions[it] ?: 0).toString()) } }
     override fun read(path: String): ByteArray = synchronized(lock) { files[path] ?: throw StorageException.Unavailable("Missing record: $path") }
@@ -368,6 +381,19 @@ class FolderMedium(val root: File) : RecordMedium {
                 lock.unsettled = true
                 throw StorageException.Unavailable("The batch is recorded and will be completed by the next call: ${e.message}")
             }
+        }
+        hints.tryEmit(Unit)
+    }
+
+    /** The folder goes to one beside it, with whatever a save left half done: that needn't be finished to be kept. */
+    override fun setAside(label: String) {
+        synchronized(lock) {
+            lock.unsettled = true
+            val target = File(root.absoluteFile.parentFile, "${root.name} $label")
+            try { Files.move(root.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE) } catch (e: IOException) {
+                throw StorageException.Unavailable("Cannot set the records aside: ${e.message}")
+            }
+            fsyncDir(target.parentFile)
         }
         hints.tryEmit(Unit)
     }

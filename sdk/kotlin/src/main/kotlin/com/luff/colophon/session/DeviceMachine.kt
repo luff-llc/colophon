@@ -50,11 +50,13 @@ internal class DeviceMachine {
         val notAnswering: List<String> = listOf(),
         /** The device can offer the person's passkey quietly before it makes a library (Apple); Android can't. */
         val quietPasskeyCheck: Boolean = true,
+        /** The records can be read, but their first one doesn't verify: they name no library. */
+        val recordsDamaged: Boolean = false,
     ) {
         class Note(val library: String, val member: String?, val hasHome: Boolean, val joiningKeptFrom: String?, val ownerPasskey: Boolean)
 
         fun json(): Map<String, Any?> = mapOf(
-            "records" to mapOf("present" to recordsPresent, "library" to recordsLibrary),
+            "records" to mapOf("present" to recordsPresent, "library" to recordsLibrary, "damaged" to recordsDamaged),
             "note" to note?.let {
                 mapOf("library" to it.library, "member" to it.member, "hasHome" to it.hasHome,
                     "joiningKeptFrom" to it.joiningKeptFrom, "ownerPasskey" to it.ownerPasskey)

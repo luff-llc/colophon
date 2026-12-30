@@ -102,6 +102,7 @@ class Library(
     init {
         shared = this
         flow.onLeft = { outbox.removeAll(it) }
+        flow.onSetAside = { outbox.copySetAside(it) }
         follow()
     }
 

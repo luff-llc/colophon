@@ -14,6 +14,7 @@ export type LibraryReason =
   | { code: 'testLibraryEnded'; endedMs: number }
   | { code: 'removed'; sinceMs: number | null; canStillRead: boolean }
   | { code: 'cannotFollow'; sinceMs: number }
+  | { code: 'copyDamaged'; homeHasIt: boolean }
   | { code: 'appAccessEnded'; sinceMs: number | null; removed: boolean }
   | { code: 'unexpected'; typeName: string }
   | { code: 'notSyncing' | 'updateRequired' | 'keysUnavailable' | 'deviceFull' | 'storageUnavailable' | 'homeGone' | 'libraryChanged'
@@ -22,7 +23,7 @@ export type LibraryReason =
       | 'forAnotherLibrary' | 'invalidChange' | 'tooManyWaiting' };
 
 export interface LibraryWayOn {
-  kind: 'waitsByItself' | 'tryAgain' | 'update' | 'unlockDevice' | 'freeSpace' | 'seeHome' | 'leaveLibrary' | 'useExistingLibrary' | 'askKeyHolder' | 'nothing';
+  kind: 'waitsByItself' | 'tryAgain' | 'update' | 'unlockDevice' | 'freeSpace' | 'seeHome' | 'leaveLibrary' | 'getFreshCopy' | 'useExistingLibrary' | 'askKeyHolder' | 'nothing';
   retryAtMs?: number | null;
 }
 export interface LibraryReasonInfo {

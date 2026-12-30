@@ -299,6 +299,20 @@ class LibraryOutbox(folder: File, private val secrets: DeviceSecretStore, capaci
         saveOrSay()
     }
 
+    /**
+     * This device's copy of [library] was damaged and is set aside: the changes that were in it, and that no home is known to
+     * have, are not in the fresh copy. They are refused with `copyDamaged`, never said to be sent. What still waits to go into
+     * the library stays.
+     */
+    suspend fun copySetAside(library: String) = mutex.withLock {
+        try { load() } catch (e: Exception) { problem(e); return@withLock }
+        val lost = unsent.filter { it.library == library }
+        if (lost.isEmpty()) return@withLock
+        unsent.removeAll(lost.toSet())
+        for (item in lost) setFate(OutboxFate.Refused(LibraryReason(mapOf("code" to "copyDamaged", "homeHasIt" to true))), item.id)
+        saveOrSay()
+    }
+
     /** This app left [library] on this device: what waits for it, or for its home, goes. Null: everything goes. */
     suspend fun removeAll(library: String? = null) = mutex.withLock {
         // What can't be read can't be kept apart by library: it is refused for another one when it can be.

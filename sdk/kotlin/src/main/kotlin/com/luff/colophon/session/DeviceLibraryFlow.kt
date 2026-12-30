@@ -1379,6 +1379,24 @@ class DeviceLibraryFlow(
     /** Hears which library this app left on this device ([Library] forgets what waits for it). */
     @Volatile internal var onLeft: suspend (String) -> Unit = {}
 
+    /** Hears that this app sets its damaged copy of a library aside ([Library] tells what became of changes only that had). */
+    @Volatile internal var onSetAside: suspend (String) -> Unit = {}
+
+    /**
+     * From [LibraryFlowState.Unavailable] with the reason `copyDamaged`, where [LibraryFlowWords.cannotOpenWays] offers it:
+     * sets this app's copy of the library aside, deleting nothing, and gets the library from its home again. What wasn't sent
+     * from here stays in the copy set aside ([LibraryFlowWords.confirmFreshCopy] says so first).
+     */
+    suspend fun getFreshCopy() = act {
+        if (state.value !is LibraryFlowState.Unavailable || _reason.value?.info?.wayOn != "getFreshCopy") throw SessionError.DestinationChanged()
+        val library = app.notes.read()?.takeIf { it.home != null }?.account ?: throw SessionError.DestinationChanged()
+        candidate?.shutdown(); candidate = null
+        onSetAside(library)
+        ColophonDevice.setAsideDamaged(app)
+        machine.reset()
+        launch()
+    }
+
     /** This app leaves the library on this device; other LUFF apps stay in. The first choice shows again. */
     suspend fun leave() = act {
         val leaving = session?.libraryId ?: app.notes.read()?.account

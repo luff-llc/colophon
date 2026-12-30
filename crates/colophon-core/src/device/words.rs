@@ -60,7 +60,13 @@ impl Reason {
             }
             StillWorks::Nothing => "Nothing here was changed.".into(),
         };
-        let (way, action) = way_on(info.way_on, place, &this);
+        let (mut way, action) = way_on(info.way_on, place, &this);
+        if *self == (Reason::CopyDamaged { home_has_it: false }) {
+            way = format!(
+                "{} knows no home to get a fresh copy from. Without another device that has your library, it can’t be opened again on {this}. {way}",
+                place.app
+            );
+        }
         ReasonWords {
             title: self.title(place, &this),
             line: if way.is_empty() {
@@ -106,6 +112,7 @@ impl Reason {
             Reason::DeviceFull => format!("This {} is full", place.device),
             Reason::StorageUnavailable => format!("{app} couldn’t read its storage"),
             Reason::HomeGone => "Your library’s home no longer has it".into(),
+            Reason::CopyDamaged { .. } => format!("The copy of your library on {this} is damaged"),
             Reason::TestLibraryEnded { .. } => {
                 on("This test library ended", "This test library has ended")
             }
@@ -188,6 +195,10 @@ fn way_on(way: WayOn, place: &Place, this: &str) -> (String, Option<String>) {
                 "Leave this library to start fresh: what is on {this} is kept aside, not deleted."
             ),
             button("Leave This Library"),
+        ),
+        WayOn::GetFreshCopy => (
+            "Your library at its home and on your other devices isn’t touched. Get a fresh copy: this one is kept aside, not deleted.".into(),
+            button("Get a Fresh Copy"),
         ),
         WayOn::UseExistingLibrary => (
             "To open your other library, choose Use a Library You Already Have in Settings > Library."

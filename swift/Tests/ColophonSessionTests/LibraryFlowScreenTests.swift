@@ -64,6 +64,13 @@ import Testing
         // A library that can't open for another reason says why, and offers a way out where waiting won't help.
         let gone = try message(.cannotOpen(.homeGone))
         #expect(gone.primary?.action == .leave && gone.secondary?.action == .tryAgain)
+        // A damaged copy: a fresh one where the home has the library, and only then no way to leave.
+        let fresh = try message(.cannotOpen(.copyDamaged(homeHasIt: true)))
+        #expect(fresh.primary?.action == .getFreshCopy && fresh.primary?.title == "Get a Fresh Copy")
+        #expect(!fresh.controls.contains { $0.action == .leave })
+        let alone = try message(.cannotOpen(.copyDamaged(homeHasIt: false)))
+        #expect(alone.primary?.action == .leave && !alone.controls.contains { $0.action == .getFreshCopy })
+        #expect(alone.lines.joined().contains("can’t be opened again"))
         let update = try message(.cannotOpen(.updateRequired))
         #expect(update.primary?.action == .update && !update.controls.contains { $0.action == .leave })
     }
@@ -80,6 +87,7 @@ import Testing
                                       .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable,
                                       .cannotOpen(.updateRequired), .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull),
                                       .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other),
+                                      .cannotOpen(.copyDamaged(homeHasIt: true)), .cannotOpen(.copyDamaged(homeHasIt: false)),
                                       .cannotOpen(.choiceUnread(unread))]
         for state in states {
             let screen = try message(state)

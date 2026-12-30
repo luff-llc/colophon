@@ -232,7 +232,8 @@ object ColophonDevice {
         val saved = app.notes.read()
         val answers = answers(app)
         val choices = answers.libraries()
-        val local = DeviceAuthority.localLibrary(app.medium, app.now())
+        val damaged = DeviceAuthority.isDamaged(app.medium, app.now())
+        val local = if (damaged) null else DeviceAuthority.localLibrary(app.medium, app.now())
         // A missing key is made at this call, so one that can't be read is there: with a note, the launch says so. Taken for
         // none, it would have the note of this app's library, and what it asked, removed.
         val member = if (saved == null) attempt { app.memberKeyId() } else try { app.memberKeyId() } catch (e: CancellationException) { throw e
@@ -250,6 +251,7 @@ object ColophonDevice {
             inLibraries = choices.map { it.note.account to it.apps },
             notAnswering = if (answers.complete) listOf() else answers.silent.ifEmpty { listOf(UNKNOWN_APP) },
             quietPasskeyCheck = false,
+            recordsDamaged = damaged,
         ), choices)
     }
 
@@ -486,7 +488,10 @@ object ColophonDevice {
 
     private suspend fun leaveLibrary(app: DeviceApp, endsPushes: Boolean) {
         val note = app.notes.read()
-        val local = DeviceAuthority.localLibrary(app.medium, app.now())
+        val damaged = DeviceAuthority.isDamaged(app.medium, app.now())
+        // Nothing opens a damaged copy, to say in it that this app left: it goes beside where the next library's records go.
+        if (damaged) setAsideDamaged(app)
+        val local = if (damaged) null else DeviceAuthority.localLibrary(app.medium, app.now())
         if (local != null && note != null) {
             if (local != note.account) throw SessionError.DestinationChanged()
             val session = ColophonSession(app.configuration(note, NoOwner))
@@ -496,6 +501,22 @@ object ColophonDevice {
         // The records that stay are of keys this app knows: the one it keeps, and those noted.
         if (keyNote(app).current == null && app.own.memberKeyId() !in earlierMembers(app).orEmpty()) noteOwnKey(app)
         app.notes.clear()
+    }
+
+    /**
+     * Moves this app's damaged copy of its library ([DeviceAuthority.isDamaged]) beside where its records go, and the
+     * session's journal with it. Nothing is deleted; the note, this app's keys and the device key stay, so [openOwn] gets
+     * the library from its home again. Throws, and changes nothing, when the copy isn't damaged.
+     */
+    internal fun setAsideDamaged(app: DeviceApp) {
+        if (!DeviceAuthority.isDamaged(app.medium, app.now())) throw SessionError.DestinationChanged()
+        val label = "set aside ${java.time.Instant.ofEpochMilli(app.now()).toString().replace(':', '-')} ${java.util.UUID.randomUUID()}"
+        app.medium.setAside(label)
+        // Stopped before this, the journal is that of the same library, which the next open reads as it did.
+        val journal = SessionJournal.file(app.privateDirectory)
+        if (journal.isFile && !journal.renameTo(File(journal.parentFile, "session $label.json"))) throw StorageException.Unavailable("cannot set the session's journal aside")
+        // A copy of what the engine had read, made again from the records.
+        app.notes.read()?.let { SavedStateCache(app.privateDirectory).remove(it.account) }
     }
 
     /**
@@ -791,11 +812,25 @@ object DeviceAuthority {
     const val MAXIMUM_BYTES = 256 * 1024
     const val MAXIMUM_FILES = 4_096
 
+    /**
+     * Whether this copy of a library can be read and yet isn't one: its first entry is missing, or doesn't verify. Storage
+     * that doesn't answer throws, and an entry of a later version is not damaged ([localLibrary] says so).
+     */
+    internal fun isDamaged(medium: RecordMedium, nowMs: Long): Boolean {
+        if (!ColophonDevice.hasAuthority(medium)) return false
+        if (!medium.holds(GENESIS)) return true
+        val report = accountVerifyHistory(AuthorityObjects(listOf(ByteString(medium.read(GENESIS))), listOf(), listOf()), nowMs)
+        // One that is no entry at all is passed over by the core, which then says nothing against it.
+        return report.account == null && report.kind != com.luff.colophon.StatusKind.NEWER_FORMAT &&
+            report.kind != com.luff.colophon.StatusKind.UNAVAILABLE && report.kind != com.luff.colophon.StatusKind.HELD
+    }
+
+    private const val GENESIS = "authority/00000001.json"
+
     /** Establish the library from its verified genesis before touching the journal or making a request. */
     internal fun localLibrary(medium: RecordMedium, nowMs: Long): String? {
         if (!ColophonDevice.hasAuthority(medium)) return null
-        val genesis = "authority/00000001.json"
-        val report = accountVerifyHistory(AuthorityObjects(listOf(ByteString(medium.read(genesis))), listOf(), listOf()), nowMs)
+        val report = accountVerifyHistory(AuthorityObjects(listOf(ByteString(medium.read(GENESIS))), listOf(), listOf()), nowMs)
         return report.account ?: throw if (report.kind == com.luff.colophon.StatusKind.NEWER_FORMAT)
             com.luff.colophon.AccountException.NewerFormat(report.code, report.detail ?: "")
             else com.luff.colophon.AccountException.Malformed(report.code, "This device could not verify the local library.")

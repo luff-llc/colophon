@@ -14,6 +14,9 @@ struct LibraryRecords: Sendable {
     let unsentItemsKnown: Bool
     /// The records name no home: nothing outside this device ever held the library.
     let localOnly: Bool
+    /// The history here can be read and yet isn't one: its first entry is missing, or doesn't verify. Never for one that a
+    /// later version wrote.
+    let damaged: Bool
 
     @concurrent static func inspect(_ location: StorageLocation, now: Date) async throws -> Self {
         try await inspectListed(location, now: now).records
@@ -32,8 +35,9 @@ struct LibraryRecords: Sendable {
         // This device's own join request (`requests/`) is not a library's records: a device waiting for approval has only that.
         let hasRecords = entries.contains { !$0.path.hasPrefix("requests/") }
         let head = report?.kind == .ok && report?.rollback == false ? report?.branch.last : nil
+        let damaged = report.map { $0.account == nil && $0.kind != .newerFormat && $0.kind != .unavailable && $0.kind != .held } ?? false
         let records = Self(account: report?.account, verifiedHead: head, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
-                           unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
+                           unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly, damaged: damaged)
         return (records, entries)
     }
 

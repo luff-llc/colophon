@@ -182,6 +182,30 @@
     "bug": false,
     "quiet": false,
     "reason": {
+      "code": "copyDamaged",
+      "homeHasIt": true
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "getFreshCopy"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
+      "code": "copyDamaged",
+      "homeHasIt": false
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "leaveLibrary"
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
       "code": "testLibraryEnded",
       "endedMs": 1800000000000
     },
