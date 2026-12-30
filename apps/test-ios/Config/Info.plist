@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>ColophonDeviceAccessGroup</key>
-	<string>$(AppIdentifierPrefix)works.luff.colophon.testapp.device</string>
+	<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).device</string>
 	<key>ColophonHomePrefix</key>
 	<string>$(COLOPHON_HOME_PREFIX)</string>
 	<key>ColophonHomeReach</key>

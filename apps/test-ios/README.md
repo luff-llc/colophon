@@ -21,6 +21,8 @@ scripts/build-test-ios.sh --test "iPhone Duo"      # also the one-device UI test
 COLOPHON_TEAM_ID=ABCDE12345 scripts/build-test-ios.sh --device   # device build, signed with your team
 ```
 
+`COLOPHON_TEST_ID` and `COLOPHON_TEST_NAME` build a second app beside an installed one, with records and keys of its own.
+
 The project (`ColophonTest.xcodeproj`) is checked in and small: the `App` and `UITests` folders are synchronised groups,
 so a new Swift file needs no project edit. It depends on the repository's root package (`ColophonSession`,
 `ColophonKeys`). No signing team or profile is checked in.
@@ -54,7 +56,7 @@ line or with the `COLOPHON_*` environment variables the build script passes thro
 | Home service | `http://127.0.0.1:8790/v1/provision` | Provisions a new account's slot. |
 | Home service token | (none) | The token `scripts/local-home.sh` prints at start-up; the door refuses requests without it. |
 
-"Use staging" fills `https://colophon.toolsperson.com/v1/libraries/` (`COLOPHON_STAGING_PREFIX`), empties "Reach
+"Use staging" (shown where the build has another home of its own) fills `https://colophon.toolsperson.com/v1/libraries/` (`COLOPHON_STAGING_PREFIX`), empties "Reach
 over" and sets "Home service" to `https://colophon.toolsperson.com/v1/provision` (`COLOPHON_STAGING_PROVISIONER`), which
 is the same door. Requests carry
 `Content-Length` (the staging home refuses a chunked body with 411). These apps have not yet been run against staging.
@@ -79,6 +81,8 @@ is the same door. Requests carry
   the last sync's outcome (`complete` only with no fault or issue left), session error, home faults and issues in full,
   the changes waiting to take effect, when each is due and Cancel waiting changes, the homes, Lock and Unlock, Sign out, Reset. Devices lists the members
   with Revoke for an owner. The log keeps the last 200 events.
+* **Write a note while the phone is locked** (Status): tap it and lock the phone at once. The note is written 25 seconds
+  later and says whether the phone was locked when its key signed it.
 * **Lock** happens when the app goes to the background and unlocks on return. **Sign out** wipes this device's records,
   session state and Keychain items (member, owner and device keys); the home settings stay. **Reset this device** also
   forgets the settings and the log.
