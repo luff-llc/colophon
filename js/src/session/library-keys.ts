@@ -57,6 +57,8 @@ export interface ChangeEffects {
   readonly changesHomes: boolean;
   /** The hosts of the homes it lets in. */
   readonly newHomes: readonly string[];
+  /** What it does to the library's rules beside that, each in words. */
+  readonly rules: readonly string[];
   readonly isRecovery: boolean;
   /** Nothing proves that this is all: it may change other rules of the library too. */
   readonly mayDoMore: boolean;
@@ -118,7 +120,7 @@ export class LibraryKeys {
         takesWriting: change.endsWriting,
         addsKeys: change.addsKeys.map(k => ({ key: this.party(k.id, k.label), changesRules: change.addsOwners.includes(k.id), hasLimits: change.addsLimited.includes(k.id) })),
         removesKeys: change.dropsKeys.map(id => this.party(id)), changesHomes: change.homes, newHomes: [...new Set(change.homeEndpoints.map(hostOf))],
-        isRecovery: change.recovery,
+        rules: change.rules, isRecovery: change.recovery,
         // The one proof the core gives that a change does nothing beside what its fields name.
         mayDoMore: !change.removesKeyOnly,
       },

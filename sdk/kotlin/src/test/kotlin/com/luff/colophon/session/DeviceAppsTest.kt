@@ -452,7 +452,13 @@ class DeviceAppsTest {
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.ChangeReadsDifferently, flow.notice.value)
 
             // Stopped and made again, it keeps the writing and can be finished.
-            flow.stopChanges()
+            // What the person read has to be all that waits, as it is.
+            flow.stopChanges(waiting().map { it.copy(does = it.does.copy(putsOut = listOf())) })
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.WaitingChanged, flow.notice.value)
+            flow.stopChanges(listOf())
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.WaitingChanged, flow.notice.value)
+            assertEquals(1, waiting().size)
+            flow.stopChanges(waiting())
             assertTrue(waiting().isEmpty())
             flow.finishChange(due)
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.ChangeNoLongerWaits, flow.notice.value)

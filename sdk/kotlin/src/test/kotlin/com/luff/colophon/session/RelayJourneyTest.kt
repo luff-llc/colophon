@@ -6,6 +6,7 @@ import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.HttpRequest
+import com.luff.colophon.Store
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -388,6 +389,90 @@ class RelayJourneyTest {
             assertTrue("changed the library's rules" in told.single().text, first.describe())
             session.answerCameSecond(told.map { it.id })
             assertEquals(listOf(), session.state.value.notices.madeAfterAll)
+        } finally {
+            devices.forEach { it.close() }
+            relays.forEach { it.stop() }
+        }
+    }
+
+    /**
+     * A key whose right has an end changes the library only once a home recorded the change. The app waits for that, says so
+     * when it fails, and keeps what was recorded.
+     */
+    @Test fun aKeyWithAnEndLetsAnAgentInOnlyOnceTheHomeRecordedIt() = runBlocking<Unit> {
+        var next: String? = null
+        var uploads = 0
+        val (relays, configs) = homes(1) { r ->
+            if (r.method != HttpMethod.POST || !r.url.endsWith("/authority")) return@homes null
+            uploads++
+            val now = next
+            next = null
+            when (now) {
+                "noAnswer" -> throw HomeTransportException.Offline("connection lost")
+                "malformed" -> HttpAnswer(422u, listOf(), "{\"result\":\"malformed\"}".toByteArray())
+                else -> null
+            }
+        }
+        val devices = ArrayList<Device>()
+        try {
+            val approver = SoftwareKeys()
+            val id = KeyCustody.keyId(approver)
+            val first = Device(homes = configs, createWithoutHome = false, additional = listOf(AdditionalController(approver, "Approver"))).also { devices.add(it) }
+            first.session.create()
+            first.session.stopSync()
+            assertTrue(settle(first), first.describe())
+            fun joins(owner: SoftwareKeys, homes: List<HomeConfiguration>, services: List<ServiceTerms> = listOf()) =
+                Device(medium = MemoryMedium(first.medium.snapshot().filterKeys { it.startsWith("authority/") }), owner = owner, services = services,
+                    homes = homes, createWithoutHome = false).also { devices.add(it) }
+            val second = joins(approver, configs.map { HomeConfiguration(it.endpoint, transport = it.transport) })
+            second.session.restore()
+            second.session.stopSync()
+            approveByScan(second.session, first.session)
+            assertTrue(settle(first), first.describe())
+            untilApproved(second)
+            assertTrue(settle(second), second.describe())
+
+            // From now on the second key alone may only let others in, for a service, for a day.
+            val day = System.currentTimeMillis() / 1000 + 86_400
+            first.session.performAct("approver.add", """{"key":"$id","services":{"https://deploy.example":["deploy"]},"expires":$day}""")
+            val worker = first.session.worker
+            worker.withOwner { owner, custody, own ->
+                @Suppress("UNCHECKED_CAST")
+                val law = (Json.obj(owner.run { it.lawShowJson() })!!["law"] as Map<String, Any?>).toMutableMap()
+                val (me, other) = listOf(own, id).map { mapOf("key" to it) }
+                law["amend"] = me
+                law["sensitive"] = mapOf("either" to listOf(me, mapOf("both" to listOf(me, other))))
+                worker.byLaw(owner, custody, own, Json.write(mapOf("operation" to "amend", "law" to law)), worker.persistOn(owner))
+            }
+            first.session.refresh()
+            assertTrue(settle(first), first.describe())
+            assertTrue(settle(second), second.describe())
+
+            val agent = joins(SoftwareKeys(), joining(relays), listOf(ServiceTerms("https://deploy.example", listOf("deploy"))))
+            agent.session.restore()
+            agent.session.stopSync()
+            val terms = """{"services":[{"audience":"https://deploy.example","purposes":["deploy"]}],"expires":"${com.luff.colophon.accountFormatDate((day - 3_600) * 1000)}"}"""
+            fun isIn(device: Device) = device.session.state.value.members.any { it.id == agent.session.memberId }
+            fun history() = second.medium.snapshot().keys.filter { it.startsWith("authority/") }.toSet()
+            val before = history()
+            for (how in listOf("noAnswer", "malformed")) {
+                next = how
+                // Copies a change relies on are stored before the home is asked, whatever it answers.
+                val copy = Store("ops/copy/$how.json", "{}".toByteArray())
+                second.session.worker.copiesForTests = listOf(copy)
+                assertEquals(how, assertFailsWith<SessionError.ChangeRefused> { approveByScan(agent.session, second.session, terms) }.code)
+                assertFalse(isIn(second))
+                assertEquals(before, history())
+                assertTrue(copy.path in second.medium.snapshot().keys, "the copy is stored all the same")
+            }
+            second.session.worker.copiesForTests = listOf()
+            val asked = uploads
+            approveByScan(agent.session, second.session, terms)
+            assertEquals(1, uploads - asked, "the home was asked once")
+            assertTrue(isIn(second), second.describe())
+            assertEquals(before.size + 1, history().size)
+            assertTrue(settle(first), first.describe())
+            assertTrue(isIn(first), first.describe())
         } finally {
             devices.forEach { it.close() }
             relays.forEach { it.stop() }

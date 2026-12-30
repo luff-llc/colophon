@@ -360,7 +360,7 @@ import Testing
                                          .joinStopped(restored: true), .joinStopped(restored: false),
                                          .joiningCheckDiffered(restored: true), .joiningCheckDiffered(restored: false),
                                          .checkNotCompared(name: "iPad"), .checkTooLate(name: "iPad"), .checkDiffered(name: "iPad", kind: .device), .checkDiffered(name: "Sepia", kind: .agent),
-                                         .letInNotSent(name: "iPad"), .letInWithLess(name: "iPad", sent: false), .noServiceAllowed(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
+                                         .letInNotSent(name: "iPad"), .letInWithLess(name: "iPad", sent: false), .letInWaits(name: "iPad", due: .now), .noServiceAllowed(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),

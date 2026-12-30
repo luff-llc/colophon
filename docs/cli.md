@@ -273,6 +273,9 @@ comes later completes nothing.
 starts with one line for you. The change is read against each computer's own copy of the library; if
 the library changed in between, make it again. It is refused too when someone who loses access by it
 wrote meanwhile: make it again to keep that, or add `--drop-late-writes` to complete it without.
+The one who signs too is told how many of that person's records the change keeps and how many it loses,
+from their own computer's copy. If it loses any, signing is refused: sync, then have the change made again, or
+add `--drop-late-writes` to sign it all the same.
 For a change that ends someone's access or writing, `cosign <answer>` first syncs this computer's
 own device, so its latest edits count too.
 Complete it within five minutes: it carries the date of the first signature, and a home takes no change that is older.

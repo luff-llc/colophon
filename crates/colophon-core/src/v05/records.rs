@@ -2405,15 +2405,18 @@ pub(crate) fn kept_by_removal<'a>(
     held: impl Iterator<Item = &'a Judged>,
 ) -> Option<KeptSet> {
     let info = auth.revokes.get(member)?;
-    let walkable = held
-        .filter_map(|j| Some((j.digest.clone()?, Walk {
-            author: j.author.clone()?,
-            namespace: j.namespace.clone()?,
-            previous: j.previous.clone(),
-            live: j.live,
-        })))
-        .collect();
-    Some(kept_set(&info.kept, &info.heads, member, &walkable, auth.state().is_v1()))
+    Some(kept_set(&info.kept, &info.heads, member, &walkable(held), auth.state().is_v1()))
+}
+
+/// What [`kept_set`] walks over, of judged records.
+pub(crate) fn walkable<'a>(held: impl Iterator<Item = &'a Judged>) -> BTreeMap<String, Walk> {
+    held.filter_map(|j| Some((j.digest.clone()?, Walk {
+        author: j.author.clone()?,
+        namespace: j.namespace.clone()?,
+        previous: j.previous.clone(),
+        live: j.live,
+    })))
+    .collect()
 }
 
 /// What the cache remembers of one held record's stage one, with what it was valid for.

@@ -1283,7 +1283,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_offer_change(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_recorded(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_recording_changes(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_recording_request(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_refused_stands(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_signed_up_to(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer(
     ): Int
@@ -1430,6 +1438,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_nowplayingcore_update(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_changeoffer_answered(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_changeoffer_changes(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_changeoffer_end(
     ): Int
@@ -2048,7 +2058,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_offer_change(`ptr`: Long,`stores`: RustBuffer.ByValue,`known`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_recorded(`ptr`: Long,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_recording_changes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_recording_request(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_refused_stands(`ptr`: Long,`change`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_signed_up_to(`ptr`: Long,`home`: RustBuffer.ByValue,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_accept_seed_transfer(`ptr`: Long,`key`: Long,`pairing`: Long,`sealed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2224,6 +2242,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_colophon_ffi_fn_method_changeoffer_answered(`ptr`: Long,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_colophon_ffi_fn_method_changeoffer_changes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_changeoffer_end(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_changeoffer_next(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3412,7 +3432,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_offer_change() and 0xFFFF) != 25715) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_recorded() and 0xFFFF) != 4219) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_recording_changes() and 0xFFFF) != 18570) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_recording_request() and 0xFFFF) != 55687) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() and 0xFFFF) != 63082) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_signed_up_to() and 0xFFFF) != 32404) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() and 0xFFFF) != 36683) {
@@ -3632,6 +3664,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_changeoffer_answered() and 0xFFFF) != 36493) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_changeoffer_changes() and 0xFFFF) != 5263) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_changeoffer_end() and 0xFFFF) != 29093) {
@@ -6474,9 +6509,33 @@ public interface AccountEngineInterface {
     fun `offerChange`(`stores`: List<Store>, `known`: List<HomeHolds>): ChangeOffer
     
     /**
+     * The answer to `recording_request`, or none where it was lost. Store `stores`. With `refused` the change did not
+     * happen here (`noAnswer`: the home may have it all the same), and this engine goes on without it.
+     */
+    fun `recorded`(`answer`: HttpAnswer?): OfferResult
+    
+    /**
+     * The changes that wait for `recording_request`, to note as `ChangeOffer.changes`.
+     */
+    fun `recordingChanges`(): List<RefusedChange>
+    
+    /**
+     * After every `finish`: the upload of a change that counts only once the library's home has recorded it. It
+     * has not happened yet, and what the finish gave to store holds only copies it relies on: store those first. Send this, give the answer to `recorded`, and ask again until
+     * there is none.
+     */
+    fun `recordingRequest`(): HttpRequest?
+    
+    /**
      * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
     fun `refusedStands`(`change`: RefusedChange): LostChange?
+    
+    /**
+     * Up to where `home` signed, in its answer to a request of an offer or of `recording_request`, that it holds the
+     * history. None where it only said so.
+     */
+    fun `signedUpTo`(`home`: kotlin.String, `answer`: HttpAnswer): kotlin.ULong?
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -9740,6 +9799,61 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The answer to `recording_request`, or none where it was lost. Store `stores`. With `refused` the change did not
+     * happen here (`noAnswer`: the home may have it all the same), and this engine goes on without it.
+     */
+    @Throws(AccountException::class)override fun `recorded`(`answer`: HttpAnswer?): OfferResult {
+            return FfiConverterTypeOfferResult.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_recorded(
+        it,
+        
+        FfiConverterOptionalTypeHttpAnswer.lower(`answer`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The changes that wait for `recording_request`, to note as `ChangeOffer.changes`.
+     */
+    @Throws(AccountException::class)override fun `recordingChanges`(): List<RefusedChange> {
+            return FfiConverterSequenceTypeRefusedChange.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_recording_changes(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * After every `finish`: the upload of a change that counts only once the library's home has recorded it. It
+     * has not happened yet, and what the finish gave to store holds only copies it relies on: store those first. Send this, give the answer to `recorded`, and ask again until
+     * there is none.
+     */
+    @Throws(AccountException::class)override fun `recordingRequest`(): HttpRequest? {
+            return FfiConverterOptionalTypeHttpRequest.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_recording_request(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
     @Throws(AccountException::class)override fun `refusedStands`(`change`: RefusedChange): LostChange? {
@@ -9750,6 +9864,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterTypeRefusedChange.lower(`change`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Up to where `home` signed, in its answer to a request of an offer or of `recording_request`, that it holds the
+     * history. None where it only said so.
+     */
+    @Throws(AccountException::class)override fun `signedUpTo`(`home`: kotlin.String, `answer`: HttpAnswer): kotlin.ULong? {
+            return FfiConverterOptionalULong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_signed_up_to(
+        it,
+        
+        FfiConverterString.lower(`home`),
+        FfiConverterTypeHttpAnswer.lower(`answer`),_status)
 }
     }
     )
@@ -12019,6 +12153,12 @@ public interface ChangeOfferInterface {
     fun `answered`(`answer`: HttpAnswer?)
     
     /**
+     * The changes it offers. Note them before the first request is sent, and drop the note once the outcome is
+     * stored: if the app stops in between, `refused_stands` still tells what became of them.
+     */
+    fun `changes`(): List<RefusedChange>
+    
+    /**
      * What to store now, and what the homes refused. The offer is over.
      */
     fun `end`(): OfferResult
@@ -12151,6 +12291,24 @@ open class ChangeOffer: Disposable, AutoCloseable, ChangeOfferInterface
 }
     }
     
+    
+
+    
+    /**
+     * The changes it offers. Note them before the first request is sent, and drop the note once the outcome is
+     * stored: if the app stops in between, `refused_stands` still tells what became of them.
+     */
+    @Throws(AccountException::class)override fun `changes`(): List<RefusedChange> {
+            return FfiConverterSequenceTypeRefusedChange.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_changeoffer_changes(
+        it,
+        _status)
+}
+    }
+    )
+    }
     
 
     

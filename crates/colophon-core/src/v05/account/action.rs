@@ -17,7 +17,7 @@ use law::Admitted;
 pub(super) use law::{Asked, Built};
 pub use law::{
     admitted_request, check_added_roles, Admission, LawStatement,
-    new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey,
+    new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey, WritingKept,
 };
 #[cfg(feature = "v5-writers")]
 mod v5;

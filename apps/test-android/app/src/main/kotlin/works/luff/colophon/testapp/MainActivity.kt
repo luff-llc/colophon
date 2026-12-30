@@ -439,7 +439,7 @@ class MainActivity : Activity() {
                 d.text("due: ${time.format(Date(c.dueMs))}", 12f)
                 d.text(c.id, 10f)
             }
-            if (s.notices.waiting.isNotEmpty()) d.button("Cancel waiting changes") { launch { model.cancelChanges() } }
+            if (s.notices.waiting.isNotEmpty()) d.button("Cancel waiting changes") { launch { model.cancelChanges(s.notices.waiting.map { it.id }) } }
             d.header("Homes the account names")
             for (h in s.homes) d.row(h.label, "${h.status} · ${h.endpoints.joinToString(" ")} · ${h.id}")
         }

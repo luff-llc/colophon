@@ -332,8 +332,8 @@ class AppModel(private val app: Context) {
         sync()
     }
 
-    suspend fun cancelChanges() = perform("Cancel changes") {
-        (session ?: throw SessionError.NotReady()).cancelChanges()
+    suspend fun cancelChanges(shown: List<String>) = perform("Cancel changes") {
+        (session ?: throw SessionError.NotReady()).cancelChanges(shown)
         record("cancelled the waiting changes")
     }
 

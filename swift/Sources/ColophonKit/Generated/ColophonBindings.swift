@@ -2163,9 +2163,33 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func offerChange(stores: [Store], known: [HomeHolds]) throws  -> ChangeOffer
     
     /**
+     * The answer to `recording_request`, or none where it was lost. Store `stores`. With `refused` the change did not
+     * happen here (`noAnswer`: the home may have it all the same), and this engine goes on without it.
+     */
+    func recorded(answer: HttpAnswer?) throws  -> OfferResult
+    
+    /**
+     * The changes that wait for `recording_request`, to note as `ChangeOffer.changes`.
+     */
+    func recordingChanges() throws  -> [RefusedChange]
+    
+    /**
+     * After every `finish`: the upload of a change that counts only once the library's home has recorded it. It
+     * has not happened yet, and what the finish gave to store holds only copies it relies on: store those first. Send this, give the answer to `recorded`, and ask again until
+     * there is none.
+     */
+    func recordingRequest() throws  -> HttpRequest?
+    
+    /**
      * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
     func refusedStands(change: RefusedChange) throws  -> LostChange?
+    
+    /**
+     * Up to where `home` signed, in its answer to a request of an offer or of `recording_request`, that it holds the
+     * history. None where it only said so.
+     */
+    func signedUpTo(home: String, answer: HttpAnswer) throws  -> UInt64?
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -4628,6 +4652,46 @@ open func offerChange(stores: [Store], known: [HomeHolds])throws  -> ChangeOffer
 }
     
     /**
+     * The answer to `recording_request`, or none where it was lost. Store `stores`. With `refused` the change did not
+     * happen here (`noAnswer`: the home may have it all the same), and this engine goes on without it.
+     */
+open func recorded(answer: HttpAnswer?)throws  -> OfferResult  {
+    return try  FfiConverterTypeOfferResult_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_recorded(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeHttpAnswer.lower(answer),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The changes that wait for `recording_request`, to note as `ChangeOffer.changes`.
+     */
+open func recordingChanges()throws  -> [RefusedChange]  {
+    return try  FfiConverterSequenceTypeRefusedChange.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_recording_changes(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * After every `finish`: the upload of a change that counts only once the library's home has recorded it. It
+     * has not happened yet, and what the finish gave to store holds only copies it relies on: store those first. Send this, give the answer to `recorded`, and ask again until
+     * there is none.
+     */
+open func recordingRequest()throws  -> HttpRequest?  {
+    return try  FfiConverterOptionTypeHttpRequest.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_recording_request(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
 open func refusedStands(change: RefusedChange)throws  -> LostChange?  {
@@ -4636,6 +4700,21 @@ open func refusedStands(change: RefusedChange)throws  -> LostChange?  {
     uniffi_colophon_ffi_fn_method_accountengine_refused_stands(
             self.uniffiCloneHandle(),
         FfiConverterTypeRefusedChange_lower(change),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Up to where `home` signed, in its answer to a request of an offer or of `recording_request`, that it holds the
+     * history. None where it only said so.
+     */
+open func signedUpTo(home: String, answer: HttpAnswer)throws  -> UInt64?  {
+    return try  FfiConverterOptionUInt64.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_signed_up_to(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),
+        FfiConverterTypeHttpAnswer_lower(answer),uniffiCallStatus
     )
 })
 }
@@ -6011,6 +6090,12 @@ public protocol ChangeOfferProtocol: AnyObject, Sendable {
     func answered(answer: HttpAnswer?) throws 
     
     /**
+     * The changes it offers. Note them before the first request is sent, and drop the note once the outcome is
+     * stored: if the app stops in between, `refused_stands` still tells what became of them.
+     */
+    func changes() throws  -> [RefusedChange]
+    
+    /**
      * What to store now, and what the homes refused. The offer is over.
      */
     func end() throws  -> OfferResult
@@ -6088,6 +6173,19 @@ open func answered(answer: HttpAnswer?)throws   {try rustCallWithError(FfiConver
         FfiConverterOptionTypeHttpAnswer.lower(answer),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The changes it offers. Note them before the first request is sent, and drop the note once the outcome is
+     * stored: if the app stops in between, `refused_stands` still tells what became of them.
+     */
+open func changes()throws  -> [RefusedChange]  {
+    return try  FfiConverterSequenceTypeRefusedChange.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_changeoffer_changes(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -26470,7 +26568,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_offer_change() != 25715) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_recorded() != 4219) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_recording_changes() != 18570) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_recording_request() != 55687) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() != 63082) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_signed_up_to() != 32404) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() != 36683) {
@@ -26690,6 +26800,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_changeoffer_answered() != 36493) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_changeoffer_changes() != 5263) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_changeoffer_end() != 29093) {

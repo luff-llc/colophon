@@ -70,13 +70,13 @@ keeping a library (in its own --dir):
   keys add <request> --signs production.deploy[,b] --expires 365d [--yes] [--dry-run]
                       what that key may sign for, and until when. It does nothing else
   cosign [<line> | -] [--yes | --dry-run | --call-off]
-  cosign <answer> [--drop-late-writes]
+  cosign <line | answer> [--drop-late-writes]
                       where owners decide together, a change prints a line for another owner.
                       Their `cosign <line>` shows the change and prints an answer; `cosign
                       <answer>` here completes it. With - the line is read from standard
                       input, for one longer than an argument may be; with no terminal to ask on
-                      it then needs --yes. --drop-late-writes completes a change without what
-                      someone who loses access by it wrote since. --call-off drops a change made
+                      it then needs --yes. --drop-late-writes signs or completes a change without
+                      what someone who loses access by it wrote that it doesn't keep. --call-off drops a change made
                       here. Alone, cosign lists what waits for a signature
   keys remove <name|ID start> [--yes] [--dry-run]
                       a lost passkey, security key or device key stops opening the library;

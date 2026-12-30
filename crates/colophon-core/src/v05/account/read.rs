@@ -228,6 +228,9 @@ pub struct WaitingLaw {
     pub homes: bool,
     /// The addresses of the homes it lets in.
     pub home_endpoints: Vec<String>,
+    /// What else it does to the rules, each in words: how long changes wait, who may change the rules, cancel or
+    /// recover, what an act needs, and what a grant that stays may do from then on.
+    pub rules: Vec<String>,
 }
 
 /// A pending transition, as §17.5 says it must be shown.
@@ -1971,12 +1974,12 @@ impl Account {
                     || next_law.as_ref().is_some_and(|next| !self.taken_away(&self.writing_scopes(next, &brings)).is_empty());
                 // Given more by the entry, or let up by the law to what its terms already give.
                 let mut widens: Vec<String> = ids("access");
-                widens.extend(st.members_let_up(&next_law.unwrap_or_else(|| law.clone())));
+                widens.extend(st.members_let_up(next_law.as_ref().unwrap_or(law)));
                 widens.sort_unstable();
                 widens.dedup();
                 let recorded_ms = recorded.get(&id).copied();
                 let lets_in_only = if ends_writing || recovery { None } else { self.waiting_lets_in(&id) };
-                WaitingLaw {
+                let mut change = WaitingLaw {
                     lets_in_only,
                     id,
                     by,
@@ -2001,7 +2004,12 @@ impl Account {
                         .filter_map(|r| r.endpoints.clone())
                         .flatten()
                         .collect(),
+                    rules: Vec::new(),
+                };
+                if let Some(next) = &next_law {
+                    change.rules = self.waiting_rules(next, &brings, &change);
                 }
+                change
             })
             .collect()
     }
