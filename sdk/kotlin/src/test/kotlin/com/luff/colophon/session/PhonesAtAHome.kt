@@ -3,6 +3,10 @@ package com.luff.colophon.session
 import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicLong
@@ -78,10 +82,16 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
         @Volatile var before: suspend (HttpRequest) -> Unit = {}
         lateinit var app: DeviceApp private set
         lateinit var flow: DeviceLibraryFlow private set
+        /** What this app does by itself while it runs. */
+        private var running = CoroutineScope(SupervisorJob())
+        /** Nothing starts by itself any more in the app as it was launched last. */
+        fun stop() { running.cancel() }
         init { phones.add(this); launch() }
 
-        /** The app starts anew over the same files, as after the system stopped it. */
+        /** The app starts anew over the same files, as after the system stopped it: the one before does nothing more by itself. */
         fun launch(): DeviceLibraryFlow {
+            stop()
+            running = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val home = relay.transport()
             val plain = HttpHomeTransport(allowingLoopbackHttp = true)
             val sending = HomeTransport { r ->
@@ -104,7 +114,8 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
             }
             app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = namespaces, medium = medium(),
                 privateDirectory = File(dir, "session"), memberKeys = memberKeys, deviceSecrets = secrets,
-                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get)
+                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get,
+                scheduler = LibraryScheduler(running))
             val passkeys = object : LibraryPasskeys {
                 override suspend fun register(account: String, name: String): RegisteredPasskey {
                     passkey.userHandle = account.toByteArray()
@@ -167,7 +178,7 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
     fun pass(ms: Long) { now.addAndGet(ms) }
 
     suspend fun close() {
-        phones.forEach { it.flow.session?.shutdown() }
+        phones.forEach { it.stop(); it.flow.session?.shutdown() }
         relay.stop()
         phones.forEach { it.dir.deleteRecursively() }
     }

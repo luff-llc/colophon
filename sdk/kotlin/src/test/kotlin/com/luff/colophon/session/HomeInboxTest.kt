@@ -178,6 +178,8 @@ class HomeInboxTest {
 
             val right = assertNotNull(old.flow.read(row), "${old.flow.letInProblem.value}")
             assertTrue(old.flow.confirmCheck(right))
+            // A home signs its next head at a later moment than its last.
+            phones.pass(1_000)
             old.flow.allow(right)
             assertNull(old.flow.notice.value)
             assertEquals(2, devices())
