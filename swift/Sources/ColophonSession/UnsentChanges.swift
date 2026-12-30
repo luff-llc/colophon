@@ -171,11 +171,14 @@ extension UnsentChanges {
 struct KeptOut {
     private struct Note: Codable {
         var changes: Set<String> = []
+        /// The library the counts are of: they say nothing of another.
+        var library: String?
         var unreadable: [String: Int] = [:]
         var unsettled: [String: Int] = [:]
     }
     private let file: URL
-    init(in privateContainer: URL) { file = privateContainer.appendingPathComponent("library-kept-out.json") }
+    private let library: String
+    init(in privateContainer: URL, library: String) { self.library = library; file = privateContainer.appendingPathComponent("library-kept-out.json") }
 
     private func read() throws -> Note {
         guard FileManager.default.fileExists(atPath: file.path) else { return Note() }
@@ -191,17 +194,30 @@ struct KeptOut {
 
     func keepOut(_ changes: [UnsentChange]) throws { try change { $0.changes.formUnion(changes.map(\.id)) } }
     func bringBack(_ changes: [UnsentChange]) throws { try change { $0.changes.subtract(changes.map(\.id)) } }
-    func stopTelling(_ shown: UnsentChanges) throws { try change { $0.unreadable = shown.unreadable; $0.unsettled = shown.unsettled } }
+    func stopTelling(_ shown: UnsentChanges) throws {
+        try change { $0.library = library; $0.unreadable = shown.unreadable; $0.unsettled = shown.unsettled }
+    }
 
-    /// `all`, with what the person said of it.
+    /// `all`, with what the person said of it. Where there are fewer now than they knew of, the note goes down with them: more
+    /// after that are others, and are told.
     func sort(_ all: UnsentChanges) -> UnsentChanges {
-        let note = (try? read()) ?? Note()
+        var note = (try? read()) ?? Note()
+        if note.library != library { note.unreadable = [:]; note.unsettled = [:] }
         func known(_ now: [String: Int], _ then: [String: Int]) -> Bool { now.allSatisfy { $0.value <= then[$0.key] ?? 0 } }
+        func lowered(_ then: [String: Int], to now: [String: Int]) -> [String: Int] {
+            then.reduce(into: [:]) { left, was in
+                if let still = now[was.key], still > 0 { left[was.key] = min(was.value, still) }
+            }
+        }
         var out = all
         out.changes = all.changes.filter { !note.changes.contains($0.id) }
         out.keptOut = all.changes.filter { note.changes.contains($0.id) }
         out.restIsKnown = !(all.unreadable.isEmpty && all.unsettled.isEmpty)
             && known(all.unreadable, note.unreadable) && known(all.unsettled, note.unsettled)
+        let unreadable = lowered(note.unreadable, to: all.unreadable), unsettled = lowered(note.unsettled, to: all.unsettled)
+        if unreadable != note.unreadable || unsettled != note.unsettled {
+            try? change { $0.unreadable = unreadable; $0.unsettled = unsettled }
+        }
         return out
     }
 }

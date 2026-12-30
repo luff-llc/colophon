@@ -249,6 +249,7 @@ extension DeviceLibraryFlow {
         unsent = nil
         unsentKeptOut = 0
         unsentUnread = false
+        unsentLeft = false
         changesWait = false
         cutShort = nil
         guard let watched = session else { keyWatch = nil; return }
@@ -271,7 +272,7 @@ extension DeviceLibraryFlow {
                 // changes the devices or keys. What the person writes here changes nothing of it.
                 // A device that always had one key has nothing to look for.
                 let watchesSync = session.worker.configuration.earlierMembers?.isEmpty != true
-                    && (self.unsent != nil || self.unsentUnread || session.lastSynced == nil)
+                    && (self.unsentLeft || self.unsentUnread || session.lastSynced == nil)
                 if watchesSync, session.lastSynced != synced { continue }
                 self.tellCutShort(session)
                 let tells = self.cutShort != nil

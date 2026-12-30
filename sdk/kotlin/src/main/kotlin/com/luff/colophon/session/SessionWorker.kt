@@ -717,16 +717,21 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     /** What an earlier key of this app wrote and the library never took. */
-    suspend fun unsentChanges(): UnsentChanges = gated {
+    suspend fun unsentChanges(): UnsentChanges = noteUnsent {}
+
+    /**
+     * Notes what the person said of what they were shown, once the library can be read, and lists what is left. It stays on
+     * this device, and nothing is sent. A throw noted nothing.
+     */
+    suspend fun noteUnsent(note: (KeptOutFile) -> Unit): UnsentChanges = gated {
         unlockIfPossible()
         val engine = engine?.takeIf { !locked } ?: throw SessionError.NotReady()
+        val account = accountId ?: throw SessionError.NotReady()
         val of = WrittenAgainFile(configuration.privateDirectory).unsent(earlierMembers())
-        if (of.earlier.isEmpty()) UnsentChanges()
-        else KeptOutFile(configuration.privateDirectory).sort(UnsentChange.list(engine.run { it.unsentJson(of) }))
+        if (of.earlier.isEmpty()) return@gated UnsentChanges()
+        val all = UnsentChange.list(engine.run { it.unsentJson(of) })
+        KeptOutFile(configuration.privateDirectory, account).also(note).sort(all)
     }
-
-    /** Notes what the person said of what they were shown. It stays on this device, and nothing is sent. */
-    suspend fun noteUnsent(note: (KeptOutFile) -> Unit) = gated { note(KeptOutFile(configuration.privateDirectory)) }
 
     private fun earlierMembers() = configuration.earlierMembers ?: throw SessionError.NotReady()
 

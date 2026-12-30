@@ -993,14 +993,22 @@ class ComeBackTest {
     /** What the person can't pick is said until they don't want to hear it, and again when there is more of it. */
     @Test fun whatCannotBePickedIsSaidUntilThePersonKnows() {
         val dir = Files.createTempDirectory("colophon-kept-out-").toFile()
-        val note = KeptOutFile(dir)
+        val note = KeptOutFile(dir, "one")
         fun found(unreadable: Int, unsettled: Int) = UnsentChanges(unreadable = mapOf("notes" to unreadable), unsettled = mapOf("notes" to unsettled))
         assertFalse(note.sort(found(2, 1)).restIsKnown)
         note.stopTelling(found(2, 1))
-        assertTrue(note.sort(found(2, 1)).restIsKnown && note.sort(found(1, 1)).restIsKnown)
+        assertTrue(note.sort(found(2, 1)).restIsKnown)
         assertFalse(note.sort(found(3, 1)).restIsKnown || note.sort(found(2, 2)).restIsKnown)
-        assertFalse(note.sort(UnsentChanges(unreadable = mapOf("other" to 1))).restIsKnown)
+        // Another library in the same app was never spoken of.
+        assertFalse(KeptOutFile(dir, "two").sort(found(2, 1)).restIsKnown)
+        assertTrue(note.sort(found(2, 1)).restIsKnown)
+        // With fewer left, as many as before are others.
+        assertTrue(note.sort(found(1, 1)).restIsKnown)
+        assertFalse(note.sort(found(2, 1)).restIsKnown)
+        note.stopTelling(found(2, 1))
         assertEquals(UnsentChanges(), note.sort(UnsentChanges()))
+        assertFalse(note.sort(found(1, 0)).restIsKnown || note.sort(UnsentChanges(unreadable = mapOf("other" to 1))).restIsKnown)
+        note.stopTelling(found(2, 1))
         val change = UnsentChange("aa", "notes", "note.put", "{}", false, "2026-12-30T00:00:00Z", listOf(), null, null, holdsBack = true)
         note.keepOut(listOf(change))
         assertEquals(found(2, 1).copy(keptOut = listOf(change), restIsKnown = true), note.sort(found(2, 1).copy(changes = listOf(change))))

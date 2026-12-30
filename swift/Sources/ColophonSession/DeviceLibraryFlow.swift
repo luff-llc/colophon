@@ -142,6 +142,8 @@ import os
     public internal(set) var unsentKeptOut = 0
     /// The last look at it failed, so the next change of any kind brings another.
     @ObservationIgnored var unsentUnread = false
+    /// An earlier key of this device left something unsent, also when `unsent` says nothing of it because the person knows.
+    @ObservationIgnored var unsentLeft = false
     /// The last request `allow` saved.
     @ObservationIgnored var allowedReview: UUID?
     /// The change `leavingBehind` asks about, to run again when the person goes ahead.

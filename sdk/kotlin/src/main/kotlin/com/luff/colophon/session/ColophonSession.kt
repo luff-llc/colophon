@@ -796,14 +796,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * [unsentChanges] lists them apart ([UnsentChanges.keptOut]), from where [writeUnsent] can still write them. Only this app
      * knows of it. Returns what is left as of the last sync.
      */
-    suspend fun keepOut(changes: List<UnsentChange>): UnsentChanges = facade { worker.noteUnsent { it.keepOut(changes) }; worker.unsentChanges() }
+    suspend fun keepOut(changes: List<UnsentChange>): UnsentChanges = facade { worker.noteUnsent { it.keepOut(changes) } }
     /** Lists [changes] that were kept out with the others again. */
-    suspend fun bringBack(changes: List<UnsentChange>): UnsentChanges = facade { worker.noteUnsent { it.bringBack(changes) }; worker.unsentChanges() }
+    suspend fun bringBack(changes: List<UnsentChange>): UnsentChanges = facade { worker.noteUnsent { it.bringBack(changes) } }
     /**
      * The person was told of those they can't pick ([UnsentChanges.unreadable], [UnsentChanges.unsettled]), as in [shown], and
      * doesn't want to be told again: [UnsentChanges.restIsKnown] says so until there are more.
      */
-    suspend fun stopTelling(shown: UnsentChanges): UnsentChanges = facade { worker.noteUnsent { it.stopTelling(shown) }; worker.unsentChanges() }
+    suspend fun stopTelling(shown: UnsentChanges): UnsentChanges = facade { worker.noteUnsent { it.stopTelling(shown) } }
     private suspend fun wholeSync() {
         if (!syncNow() || homeFaults.isNotEmpty() || homeIssues.isNotEmpty()) throw SessionError.NotReady()
     }
