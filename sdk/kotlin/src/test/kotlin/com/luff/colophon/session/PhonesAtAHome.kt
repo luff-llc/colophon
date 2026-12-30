@@ -7,6 +7,16 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicLong
 
+/** The entry at which [request] reads a history, or null when it reads none. */
+internal fun asOf(request: HttpRequest): Long? = request.headers.firstOrNull { it.name.equals("Authorization", ignoreCase = true) }?.value?.removePrefix("Colophon ")?.let { call ->
+    val envelope = Json.obj(java.util.Base64.getUrlDecoder().decode(call).toString(Charsets.UTF_8))
+    val body = Json.obj(java.util.Base64.getDecoder().decode(envelope?.string("body") ?: return null).toString(Charsets.UTF_8))
+    (body?.obj("asOf")?.get("seq") as? Number)?.toLong()
+}
+
+/** What a home answers a read at an entry it doesn't hold. */
+internal val HOLDS_LESS = HttpAnswer(403u, listOf(), """{"result":"unavailable"}""".toByteArray())
+
 /**
  * Phones of one person at one REAL relay, all on one clock ([now]): each is a LUFF app with its own files and the shared
  * flow. [library] makes the first one's library, with a passkey and this home. [service] answers in the place of the

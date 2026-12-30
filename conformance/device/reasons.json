@@ -182,6 +182,19 @@
     "bug": false,
     "quiet": false,
     "reason": {
+      "code": "homeShowsLess",
+      "retryAtMs": null
+    },
+    "stillWorks": "nothing",
+    "wayOn": {
+      "kind": "waitsByItself",
+      "retryAtMs": null
+    }
+  },
+  {
+    "bug": false,
+    "quiet": false,
+    "reason": {
       "code": "copyDamaged",
       "homeHasIt": true
     },

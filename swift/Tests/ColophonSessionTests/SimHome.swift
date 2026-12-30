@@ -167,6 +167,8 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                 guard let head = headEnvelope() else { return response(404) }
                 return HttpAnswer(status: 200, headers: [], body: head)
             case ("GET", "/authority"):
+                // As a home does: it answers no read at an entry it doesn't hold.
+                if let shown = showsUpTo, let at = Self.asOf(header("Authorization")), at > shown { return response(403, ["result": "unavailable"]) }
                 let after = UInt64(query(queryText, "after") ?? "0") ?? 0
                 let limit = min(64, Int(query(queryText, "limit") ?? "64") ?? 64)
                 let all = entries.keys.sorted().filter { $0 > after && $0 <= showsUpTo ?? .max }
@@ -266,14 +268,19 @@ final class SimHome: HomeTransport, @unchecked Sendable {
             return HttpAnswer(status: 204, headers: [], body: Data())
         }
     }
-    /// The member an admitted call names, as a home lists it.
-    static func caller(_ authorization: String?) -> String? {
+    private static func call(_ authorization: String?) -> [String: Any]? {
         guard let text = authorization?.dropFirst("Colophon ".count), let raw = base64url(String(text)),
               let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
-              let body = (envelope["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
-              let call = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              let member = (call["signer"] as? [String: Any])?["member"] as? String else { return nil }
-        return "member:" + member
+              let body = (envelope["body"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return nil }
+        return try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+    }
+    /// The member an admitted call names, as a home lists it.
+    static func caller(_ authorization: String?) -> String? {
+        ((call(authorization)?["signer"] as? [String: Any])?["member"] as? String).map { "member:" + $0 }
+    }
+    /// The entry at which a call reads the history.
+    static func asOf(_ authorization: String?) -> UInt64? {
+        ((call(authorization)?["asOf"] as? [String: Any])?["seq"] as? NSNumber)?.uint64Value
     }
     /// The §12.3 checks a home makes of a call for this request (nil: admitted).
     private func admitCall(_ authorization: String?, method: String, path: String, body: Data) -> HttpAnswer? {

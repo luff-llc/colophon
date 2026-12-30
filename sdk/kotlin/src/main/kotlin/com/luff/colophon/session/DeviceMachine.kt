@@ -108,6 +108,7 @@ internal class DeviceMachine {
     sealed class Fault {
         data object Offline : Fault()
         class HomeBusy(val retryAtMs: Long?) : Fault()
+        data object HomeShowsLess : Fault()
         data object HomeGone : Fault()
         data object NewerFormat : Fault()
         data object KeysUnavailable : Fault()
@@ -123,6 +124,7 @@ internal class DeviceMachine {
         fun json(): Map<String, Any?> = when (this) {
             Offline -> mapOf("kind" to "offline")
             is HomeBusy -> mapOf("kind" to "homeBusy", "retryAtMs" to retryAtMs)
+            HomeShowsLess -> mapOf("kind" to "homeShowsLess")
             HomeGone -> mapOf("kind" to "homeGone")
             NewerFormat -> mapOf("kind" to "newerFormat")
             KeysUnavailable -> mapOf("kind" to "keysUnavailable")
@@ -282,6 +284,7 @@ internal class DeviceMachine {
             is JoinError.Rejected -> when (error.code) {
                 "unavailable" -> Fault.Offline
                 "newerFormat" -> Fault.NewerFormat
+                "refused:rollback" -> Fault.HomeShowsLess
                 else -> Fault.Unexpected("JoinError.Rejected.${error.code}")
             }
             is SessionKeyFailure, is KeyCustodyException, is java.security.GeneralSecurityException -> Fault.KeysUnavailable

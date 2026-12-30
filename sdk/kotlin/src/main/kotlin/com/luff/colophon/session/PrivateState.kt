@@ -59,6 +59,63 @@ internal object PairingLedgerFiles {
     }
 }
 
+/** An entry of a library's history that its home served or took: its number and its digest. */
+internal data class KnownHead(val seq: Long, val digest: String) {
+    companion object {
+        /** Where the history goes with [entry], as its file holds it. */
+        fun of(entry: ByteArray): KnownHead? = try {
+            val body = java.util.Base64.getDecoder().decode(Json.obj(entry.toString(Charsets.UTF_8))?.string("body") ?: "")
+            (Json.obj(body.toString(Charsets.UTF_8))?.get("seq") as? Number)?.let { seq ->
+                KnownHead(seq.toLong(), java.security.MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }) }
+        } catch (_: IllegalArgumentException) { null }
+    }
+}
+
+/** How far a library's history went at its homes, and the addresses of the [homes] that had it that far. */
+internal data class HistoryMark(val head: KnownHead, val homes: List<String>)
+
+/**
+ * How far the history of each library went at its homes, as they told this app: one small file for each library, outside
+ * its records and the engine's saved state. It only ever goes on, and stays when the library is left or its records are set
+ * aside, so a home that later serves less is found out. Each is authenticated with a key of this device
+ * ([DeviceSecretStore], `colophon.history`): one that was changed or can't be read counts as none, and the next sync writes it
+ * anew. A key that can't be read now is thrown as it came, for it says nothing of the file.
+ */
+internal class HistoryMarks(private val directory: File, private val secrets: DeviceSecretStore) {
+    private fun file(library: String) = File(directory, "history-$library.json")
+
+    fun read(library: String): HistoryMark? {
+        val fields = try { AtomicFile.read(file(library), 65_536)?.let { Json.obj(it.toString(Charsets.UTF_8)) } } catch (_: java.io.IOException) { null } ?: return null
+        val seq = fields.string("seq")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+        val mark = HistoryMark(KnownHead(seq, fields.string("digest") ?: return null), fields.list("homes").orEmpty().filterIsInstance<String>())
+        val held = fields.string("mac") ?: return null
+        return mark.takeIf { java.security.MessageDigest.isEqual(mac(library, mark).toByteArray(), held.toByteArray()) }
+    }
+
+    /** [homes] had the history as far as [head]. */
+    fun raise(library: String, head: KnownHead, homes: List<String>) = synchronized(writing) {
+        val old = read(library)
+        val mark = when {
+            old == null || old.head.seq < head.seq -> HistoryMark(head, homes.distinct().take(MAXIMUM_HOMES))
+            old.head == head -> HistoryMark(head, (old.homes + homes).distinct().take(MAXIMUM_HOMES))
+            else -> old
+        }
+        if (mark != old) AtomicFile.write(file(library), Json.write(mapOf("seq" to mark.head.seq.toString(), "digest" to mark.head.digest,
+            "homes" to mark.homes, "mac" to mac(library, mark))).toByteArray())
+    }
+
+    private fun mac(library: String, mark: HistoryMark): String = secrets.key("colophon.history").use { secret ->
+        secret.lend { key ->
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+            mac.init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
+            mac.doFinal(Json.write(listOf(library, mark.head.seq.toString(), mark.head.digest, mark.homes)).toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private companion object { val writing = Any(); const val MAXIMUM_HOMES = 8 }
+}
+
 /** Replaces a small private file atomically (write a sibling, sync, rename). */
 internal object AtomicFile {
     fun write(file: File, bytes: ByteArray) {

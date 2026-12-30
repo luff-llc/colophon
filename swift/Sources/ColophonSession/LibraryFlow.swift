@@ -44,6 +44,8 @@ public enum LibraryProblem: Sendable, Equatable {
     case deviceFull
     /// The library's home answered that it no longer keeps this library.
     case homeGone
+    /// The home shows less of the library than this device knows it had, so nothing opens. The app tries again by itself.
+    case homeShowsLess
     /// This device's copy of the library doesn't check out any more, so nothing opens it. `homeHasIt`: its home has the
     /// library, and `LibraryFlow.getFreshCopy()` gets it from there; the damaged copy is kept aside. Otherwise leaving is the
     /// way on, and the library can't be opened here again without another device that has it.
@@ -61,7 +63,7 @@ public enum LibraryProblem: Sendable, Equatable {
         switch self {
         case .homeGone, .testLibraryEnded, .other, .copyDamaged(homeHasIt: false): true
         // Leaving would set aside one library's records and forget the other.
-        case .updateRequired, .keysUnavailable, .deviceFull, .choiceUnread: false
+        case .updateRequired, .keysUnavailable, .deviceFull, .choiceUnread, .homeShowsLess: false
         // The home has it: leaving would only cost the person the way back.
         case .copyDamaged(homeHasIt: true): false
         }

@@ -50,7 +50,7 @@ struct DeviceReasonsTests {
     /// Every code this SDK knows round-trips through the core and gets an answer from it, the write reasons included.
     @Test func everyCodeRoundTripsThroughTheCore() throws {
         let samples: [LibraryReason] = [
-            .offline(retryAt: nil), .homeBusy(retryAt: nil), .notSyncing, .homeRefusedChanges(.unnamed), .updateRequired,
+            .offline(retryAt: nil), .homeBusy(retryAt: nil), .homeShowsLess(retryAt: nil), .notSyncing, .homeRefusedChanges(.unnamed), .updateRequired,
             .cannotFollow(since: Date(timeIntervalSince1970: 1)), .appAccessEnded(since: nil, removed: true),
             .keysUnavailable, .deviceFull, .storageUnavailable, .homeGone, .copyDamaged(homeHasIt: true), .testLibraryEnded(Date(timeIntervalSince1970: 1)),
             .removed(since: nil, canStillRead: false), .libraryChanged, .passkeyCancelledMadeLibrary,

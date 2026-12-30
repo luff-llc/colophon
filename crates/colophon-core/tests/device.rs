@@ -312,6 +312,7 @@ fn every_reason_has_what_still_works_and_a_way_on() {
         Reason::DeviceFull,
         Reason::StorageUnavailable,
         Reason::HomeGone,
+        Reason::HomeShowsLess { retry_at_ms: None },
         Reason::CopyDamaged { home_has_it: true },
         Reason::CopyDamaged { home_has_it: false },
         Reason::TestLibraryEnded { ended_ms: 1 },
@@ -472,6 +473,7 @@ fn the_reason_vectors_match_the_core() {
         Reason::DeviceFull,
         Reason::StorageUnavailable,
         Reason::HomeGone,
+        Reason::HomeShowsLess { retry_at_ms: None },
         Reason::CopyDamaged { home_has_it: true },
         Reason::CopyDamaged { home_has_it: false },
         Reason::TestLibraryEnded { ended_ms: NOW },
@@ -629,6 +631,22 @@ fn a_join_that_kept_the_earlier_records_still_waits_after_a_relaunch() {
             "{:?}",
             s.state
         );
+    }
+}
+
+#[test]
+fn a_home_that_shows_less_is_said_and_tried_again() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, Some(note("L", true))));
+    let s = m.step(DeviceEvent::Failed { fault: Fault::HomeShowsLess }, NOW);
+    let DeviceState::CannotOpen { reason: Reason::HomeShowsLess { retry_at_ms: Some(at) } } = s.state else {
+        panic!("{:?}", s.state)
+    };
+    assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } }]);
+    // The wake, and a return to the app, look at the library again.
+    for event in [DeviceEvent::Wake, DeviceEvent::Foreground] {
+        let mut m = m.clone();
+        assert!(m.step(event, at).effects.contains(&Effect::GatherFacts));
     }
 }
 

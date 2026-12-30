@@ -9,7 +9,7 @@ import { glue, isAccountFault } from './wasm.js';
 export type LibraryHomeRefusal = 'full' | 'accessEnded' | 'needsAccess' | 'unnamed';
 /** A reason as the core writes it, tagged by `code`. */
 export type LibraryReason =
-  | { code: 'offline' | 'homeBusy'; retryAtMs: number | null }
+  | { code: 'offline' | 'homeBusy' | 'homeShowsLess'; retryAtMs: number | null }
   | { code: 'homeRefusedChanges'; refusal: LibraryHomeRefusal }
   | { code: 'testLibraryEnded'; endedMs: number }
   | { code: 'removed'; sinceMs: number | null; canStillRead: boolean }
@@ -39,7 +39,7 @@ export interface LibraryReasonWords extends LibraryReasonInfo { title: string; l
 
 /** What went wrong, as the core takes it (`Fault`). */
 export type LibraryFault =
-  | { kind: 'offline' | 'homeGone' | 'newerFormat' | 'keysUnavailable' | 'deviceFull' | 'storageUnavailable' | 'passkeyCancelled' | 'libraryChanged' }
+  | { kind: 'offline' | 'homeShowsLess' | 'homeGone' | 'newerFormat' | 'keysUnavailable' | 'deviceFull' | 'storageUnavailable' | 'passkeyCancelled' | 'libraryChanged' }
   | { kind: 'homeBusy'; retryAtMs: number | null }
   | { kind: 'removed'; sinceMs: number | null; canStillRead: boolean }
   | { kind: 'homeRefused'; refusal: LibraryHomeRefusal }

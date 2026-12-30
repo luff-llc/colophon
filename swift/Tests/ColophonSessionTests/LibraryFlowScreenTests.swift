@@ -88,7 +88,7 @@ import Testing
                                       .cannotOpen(.updateRequired), .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull),
                                       .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other),
                                       .cannotOpen(.copyDamaged(homeHasIt: true)), .cannotOpen(.copyDamaged(homeHasIt: false)),
-                                      .cannotOpen(.choiceUnread(unread))]
+                                      .cannotOpen(.homeShowsLess), .cannotOpen(.choiceUnread(unread))]
         for state in states {
             let screen = try message(state)
             #expect(!screen.title.isEmpty && (1...2).contains(screen.lines.count), "\(state)")
@@ -381,7 +381,7 @@ import Testing
             change.finish = finish
             sentences += [words.waitingChange(change).title] + words.waitingChange(change).lines + words.finishConfirmation(change).lines
         }
-        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other,
+        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .homeShowsLess, .testLibraryEnded(Date()), .other,
                                         .choiceUnread(UnreadChoice(pair: LibraryPair(source: "a", kept: "b"), unread: .kept, unreadName: "your library",
                                                                    otherName: "Reader’s library", needsUpdate: true, choiceKnown: true))] {
             sentences += [words.cannotOpen(problem).title] + words.cannotOpen(problem).lines

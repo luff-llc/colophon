@@ -92,6 +92,7 @@ extension LibraryFlowWords {
         let words = wayOnWords(info.wayOn, now: now), action = words.1
         var wayOn = words.0
         if case .copyDamaged(homeHasIt: false) = reason { wayOn = "\(noFreshCopy) \(wayOn)" }
+        if case .homeShowsLess = reason { wayOn = "\(homeShowsLessLine) \(wayOn)" }
         return LibraryReasonWords(title: title(reason, now: now), line: [still, wayOn].filter { !$0.isEmpty }.joined(separator: " "),
                                   action: action)
     }
@@ -120,6 +121,7 @@ extension LibraryFlowWords {
         switch reason {
         case .offline: "Can’t reach your library’s home"
         case .homeBusy: "Your library’s home is busy"
+        case .homeShowsLess: homeShowsLessTitle
         case .notSyncing: "Not syncing"
         case .homeRefusedChanges(.full): "Your library’s home is full"
         case .homeRefusedChanges(.accessEnded): "Your home’s access ended"

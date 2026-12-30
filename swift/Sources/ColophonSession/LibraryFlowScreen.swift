@@ -109,6 +109,7 @@ public enum LibraryFlowScreen: Equatable, Sendable {
             case .keysUnavailable: ("library.problem.keys", "lock")
             case .deviceFull: ("library.problem.full", "externaldrive.badge.xmark")
             case .homeGone: ("library.problem.homeGone", "house.slash")
+            case .homeShowsLess: ("library.problem.homeShowsLess", "clock.arrow.circlepath")
             case .testLibraryEnded: ("library.problem.testEnded", "calendar.badge.clock")
             case .copyDamaged: ("library.problem.damaged", "exclamationmark.triangle")
             case .choiceUnread: ("library.problem.choiceUnread", "books.vertical")
@@ -131,7 +132,7 @@ public enum LibraryFlowScreen: Equatable, Sendable {
                     primary: tryAgain,
                     secondary: LibraryFlowControl(.openWithoutUnread, C.openWithoutUnread, "library.problem.openWithout"),
                     alternative: nil))
-            case .keysUnavailable, .deviceFull, .other:
+            case .keysUnavailable, .deviceFull, .homeShowsLess, .other:
                 return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
                     primary: tryAgain, secondary: leave, alternative: nil))
             }

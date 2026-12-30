@@ -155,8 +155,11 @@ public struct DeviceRequest: Sendable {
         try await app.keychain.finishReplacingKey()
         guard let note = try app.keychain.selected() else { return .noAccount }
         try await app.noteOwnKey()
-        let configuration = app.configuration(home: note.home.map { HomeConfiguration(endpoint: $0, label: note.homeLabel, transport: app.homeTransport) },
-                                              owner: owner, keys: try app.keychain.keys(for: note))
+        let keys = try app.keychain.keys(for: note)
+        func configured(at home: URL?) -> SessionConfiguration {
+            app.configuration(home: home.map { HomeConfiguration(endpoint: $0, label: note.homeLabel, transport: app.homeTransport) }, owner: owner, keys: keys)
+        }
+        let configuration = configured(at: note.home)
         let medium = try app.records.resolve()
         if note.comparesCheck == true {
             // The address may name a library that isn't the person's: its home is only asked whether this device was let
@@ -164,7 +167,7 @@ public struct DeviceRequest: Sendable {
             guard let home = note.home else { throw SessionError.destinationChanged }
             let join = try joining(app, note: note, at: home, configuration: configuration)
             var wasLetIn = false
-            if case .admitted = try await deviceHistory(join, note: note) { wasLetIn = true }
+            if case .admitted = try await deviceHistory(app, note: note, join: join, configured: configured).history { wasLetIn = true }
             else if try await goesOnWithNewKey(app, note: note) { return try await open(app, owner: owner, listing: listing) }
             var request = try await sharedRequest(app, note: note, home: home, join: join, medium: medium)
             request.wasLetIn = wasLetIn
@@ -177,7 +180,8 @@ public struct DeviceRequest: Sendable {
             }
             guard let home = note.home else { throw SessionError.destinationChanged }
             let join = try joining(app, note: note, at: home, configuration: configuration)
-            switch try await deviceHistory(join, note: note) {
+            let (served, from) = try await deviceHistory(app, note: note, join: join, configured: configured)
+            switch served {
             case .notAdmitted:
                 if try await goesOnWithNewKey(app, note: note) { return try await open(app, owner: owner, listing: listing) }
                 return .waiting(try await sharedRequest(app, note: note, home: home, join: join, medium: medium))
@@ -186,7 +190,7 @@ public struct DeviceRequest: Sendable {
                 // Another app here may have opened it first, which ends its request.
                 guard let current = try app.keychain.selected(), current.account == note.account, current.home == note.home,
                       current.comparesCheck != true else { throw SessionError.destinationChanged }
-                try app.keychain.keepShownHistory(of: note.account, history.files)
+                try app.keychain.keepShownHistory(of: note.account, history.files, at: from)
                 try await ColophonJoin.store(history.files, request: history.request, member: member, medium: medium)
             }
             return try await restore(app, note: note, configuration: configuration)
@@ -197,15 +201,31 @@ public struct DeviceRequest: Sendable {
     /// How this device reads the library of `note` at `home`: never less of the history than it knows the library had.
     private static func joining(_ app: DeviceApp, note: DeviceAccount, at home: URL, configuration: SessionConfiguration) throws -> ColophonJoin {
         let known = KnownHead.further(note.knownHead, try app.keychain.historyMark(of: note.account))
-        return ColophonJoin(configuration: configuration, account: note.account, home: home,
-                            seq: known?.seq ?? 1, head: known?.digest ?? note.account)
+        var join = ColophonJoin(configuration: configuration, account: note.account, home: home,
+                                seq: known?.seq ?? 1, head: known?.digest ?? note.account)
+        join.homeHadIt = known != nil
+        return join
     }
 
     /// The history the home serves this device. Where it serves everyone, the history itself says that the key this
     /// device left with was removed: that key isn't let in, as at a home that doesn't answer it.
-    private static func deviceHistory(_ join: ColophonJoin, note: DeviceAccount) async throws -> JoinHistory {
-        do { return try await join.fetchDeviceHistory() }
-        catch JoinError.rejected(code: "refused:revoked", detail: _) where note.leftWith != nil { return .notAdmitted }
+    ///
+    /// With it, the address that served it. Where the home shows less than this device knows (the library moved there, or another
+    /// of its homes was first), one that had it all is asked too; only a history that lets this device in counts there.
+    private static func deviceHistory(_ app: DeviceApp, note: DeviceAccount, join: ColophonJoin,
+                                      configured: (URL?) -> SessionConfiguration) async throws -> (history: JoinHistory, from: URL) {
+        do { return (try await join.fetchDeviceHistory(), join.home) }
+        catch JoinError.rejected(code: "refused:revoked", detail: _) where note.leftWith != nil { return (.notAdmitted, join.home) }
+        catch JoinError.rejected(code: "refused:rollback", detail: let detail) {
+            for address in try app.keychain.historyHomes(of: note.account)
+            where SessionWorker.base(address) != SessionWorker.base(join.home.absoluteString) {
+                guard let other = URL(string: address) else { continue }
+                let there = try joining(app, note: note, at: other, configuration: configured(other))
+                if let history = try? await there.fetchDeviceHistory(), case .admitted = history { return (history, other) }
+                try Task.checkCancellation()
+            }
+            throw JoinError.rejected(code: "refused:rollback", detail: detail)
+        }
     }
 
     /// This device left the library of `note` with a key that the library had let in, and its home knows that key no more:

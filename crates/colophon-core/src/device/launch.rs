@@ -647,7 +647,9 @@ impl Device {
                 if matches!(
                     self.state,
                     DeviceState::CannotOpen {
-                        reason: Reason::Offline { .. } | Reason::HomeBusy { .. }
+                        reason: Reason::Offline { .. }
+                            | Reason::HomeBusy { .. }
+                            | Reason::HomeShowsLess { .. }
                     }
                 ) || matches!(self.state, DeviceState::WaitingForDevice { .. })
                     || self.found_waits()
@@ -687,6 +689,7 @@ impl Device {
                         reason,
                         Reason::Offline { .. }
                             | Reason::HomeBusy { .. }
+                            | Reason::HomeShowsLess { .. }
                             | Reason::KeysUnavailable
                             | Reason::DeviceFull
                             | Reason::StorageUnavailable

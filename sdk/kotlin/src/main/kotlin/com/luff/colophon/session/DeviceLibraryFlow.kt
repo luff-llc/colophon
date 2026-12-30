@@ -879,7 +879,7 @@ class DeviceLibraryFlow(
                 _state.value = LibraryFlowState.AppsNotAnswering(state.apps.filter { it != UNKNOWN_APP })
             is DeviceMachine.State.CannotOpen -> {
                 _reason.value = state.reason
-                val offline = state.reason.code == "offline" || state.reason.code == "homeBusy"
+                val offline = state.reason.code in setOf("offline", "homeBusy", "homeShowsLess")
                 // Started again without the home: this app still waits, so its code stays up. So does the question about a
                 // library a home named, whatever is wrong with that home.
                 val waiting = app.notes.read()?.takeIf { offline || it.asked?.mustCompare == true }?.let { askedFor(it.account, cannotReachHome = true) }

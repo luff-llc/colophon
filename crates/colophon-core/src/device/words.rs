@@ -67,6 +67,12 @@ impl Reason {
                 place.app
             );
         }
+        if matches!(self, Reason::HomeShowsLess { .. }) {
+            way = format!(
+                "The home is missing changes your library already had, so {} doesn’t open the older one. Another device that has your library can bring it up to date. {way}",
+                place.app
+            );
+        }
         ReasonWords {
             title: self.title(place, &this),
             line: if way.is_empty() {
@@ -88,6 +94,9 @@ impl Reason {
         match self {
             Reason::Offline { .. } => "Can’t reach your library’s home".into(),
             Reason::HomeBusy { .. } => "Your library’s home is busy".into(),
+            Reason::HomeShowsLess { .. } => {
+                "Your library’s home shows an older version of it".into()
+            }
             Reason::NotSyncing => "Not syncing".into(),
             Reason::HomeRefusedChanges { refusal } => match refusal {
                 HomeRefusal::Full => "Your library’s home is full",

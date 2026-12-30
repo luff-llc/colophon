@@ -77,6 +77,8 @@ class ComeBackTest {
                 }
                 val (count, head) = wentBack?.takeIf { answer.status == 200u } ?: return answer
                 if (request.url.endsWith("/head")) return head
+                // As a home does: it answers no read at an entry it doesn't hold.
+                if (asOf(request).let { it != null && it > count }) return HOLDS_LESS
                 if ("/authority?after=0&" !in request.url) return answer
                 val page = Json.obj(answer.body.toString(Charsets.UTF_8))!!
                 return answer.copy(body = Json.write(mapOf("entries" to (page["entries"] as List<*>).take(count), "more" to false)).toByteArray())
@@ -127,7 +129,7 @@ class ComeBackTest {
                 override fun restore(descriptor: ByteArray): AsyncKeyProvider { onRestored(); return passkey }
                 override fun isCancellation(error: Throwable) = error is Closed
             }, SoftwareKeys())
-        fun open(): ColophonSession = assertIs<LibraryFlowState.Open>(flow.state.value, "${flow.state.value} ${flow.notice.value}").session
+        fun open(): ColophonSession = assertIs<LibraryFlowState.Open>(flow.state.value, "${flow.state.value} ${flow.notice.value} ${flow.reason.value?.code}").session
     }
 
     /** The app ends someone else's access with the key of the library it holds, which first hands in all that the home lacks. */
@@ -553,8 +555,12 @@ class ComeBackTest {
         asker.flow.letIn()
         assertIs<LibraryFlowState.Waiting>(asker.flow.state.value)
         val signed = passkey.changeCount
-        val why = assertFailsWith<JoinError.Rejected> { ColophonDevice.letIn(asker.device, passkey.authenticator()) { passkey } }
-        assertEquals("refused:conflict", why.code)
+        // As the app noted how far the home had it, and by the records alone where that note is gone.
+        for (code in listOf("refused:rollback", "refused:conflict")) {
+            val why = assertFailsWith<JoinError.Rejected> { ColophonDevice.letIn(asker.device, passkey.authenticator()) { passkey } }
+            assertEquals(code, why.code)
+            asker.device.privateDirectory.listFiles()!!.filter { it.name.startsWith("history-") }.forEach { it.delete() }
+        }
         assertEquals(signed, passkey.changeCount, "the passkey signed no change")
         assertEquals(held, entries(asker.medium), "nothing is signed here")
         settled(library)

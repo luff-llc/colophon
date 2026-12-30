@@ -933,7 +933,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set { copy(syncState = HomeSyncState.Syncing) }
         return try {
             homeWait = null
-            val result = worker.exchange()
+            // However it ends: what a home acknowledged stands.
+            val result = try { worker.exchange() } finally { withContext(NonCancellable) { worker.keepKnownHistory() } }
             homeWait = result?.wait
             // Locking can discard the engine after the phase check. Keep the last real exchange.
             if (result == null || phase == SessionPhase.Locked) {

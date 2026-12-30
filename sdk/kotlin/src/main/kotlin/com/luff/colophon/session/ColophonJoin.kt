@@ -211,6 +211,8 @@ class ColophonJoin(
     private val homeConfiguration: HomeConfiguration = configuration.homes.firstOrNull { it.endpoint.trimEnd('/') == base }
         ?: HomeConfiguration("$base/")
     private val now: Long get() = configuration.now()
+    /** `(seq, head)` is what the home itself had, as this app noted it, and not an invite's: a home that serves less went back. */
+    internal var homeHadIt = false
 
     /** This device's member ID (the key ID of its member signing key). */
     suspend fun memberId(): String = KeyCustody.keyId(keys)
@@ -261,12 +263,22 @@ class ColophonJoin(
             } catch (e: com.luff.colophon.AccountException) {
                 if (signedHead.status.toInt() != 200) throw refused(signedHead)
                 if ((e.code == "unavailable" || e.code == "refused:rollback") && attempt < ATTEMPTS) continue
-                throw JoinError.Rejected(e.code, e.message ?: "")
+                throw rejected(e, entries)
             }
             if (!verdict.admitted) return JoinHistory.NotAdmitted
             return JoinHistory.Admitted.accepted(verdict.stores.associate { it.path to it.bytes }, request)
         }
     }
+
+    private fun showsLess() = JoinError.Rejected("refused:rollback", "the home serves less than it did")
+
+    private fun rejected(e: com.luff.colophon.AccountException, entries: List<ByteString>) =
+        if (homeHadIt && e.code == "unavailable" && entries.mapNotNull { KnownHead.of(it.bytes)?.seq }.none { it >= seq }) showsLess()
+        else JoinError.Rejected(e.code, e.message ?: "")
+
+    /** A home answers no read at an entry it doesn't hold. One that had it goes back with that. */
+    private fun unread(answer: HttpAnswer): JoinError =
+        if (homeHadIt && answer.status.toInt() == 403 && HomeRefusal.result(answer.body) == "unavailable") showsLess() else refused(answer)
 
     // This only selects a candidate. The core binds it to the key and verified history at the head.
     private fun grantedRequest(entries: List<ByteString>, member: String): ByteArray? {
@@ -310,7 +322,7 @@ class ColophonJoin(
             val answer = get(path, call.authorization)
             val status = answer.status.toInt()
             if (status == 403 && HomeRefusal.result(answer.body) == WAITING_CODE) return null
-            if (status != 200) throw refused(answer)
+            if (status != 200) throw unread(answer)
             if (history.append(answer.body)) return history.objects
         }
     }
@@ -465,7 +477,7 @@ class ColophonJoin(
                 accountVerifyWithPasskey(account, seq.toULong(), head, point, base, signedHead.body, entries, now)
             } catch (e: com.luff.colophon.AccountException) {
                 if ((e.code == "unavailable" || e.code == "refused:rollback") && attempt < ATTEMPTS) continue
-                throw JoinError.Rejected(e.code, e.message ?: "")
+                throw rejected(e, entries)
             }
             val signer = OwnerPasskey.of(verdict.signer.key)
                 ?: throw JoinError.Rejected("malformed", "the signer is not a passkey the history names")
@@ -518,7 +530,7 @@ class ColophonJoin(
                 }
             }
             val answer = get(path, call.authorization)
-            if (answer.status.toInt() != 200) throw refused(answer)
+            if (answer.status.toInt() != 200) throw unread(answer)
             if (history.append(answer.body)) return point to history.objects
         }
     }
