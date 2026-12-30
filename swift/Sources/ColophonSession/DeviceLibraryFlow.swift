@@ -3706,6 +3706,7 @@ import os
         case .keysUnavailable: .keysUnavailable
         case .deviceFull: .deviceFull
         case .homeGone: .homeGone
+        case .homeShowsLess: .homeShowsLess
         case .copyDamaged(let homeHasIt): .copyDamaged(homeHasIt: homeHasIt)
         case .testLibraryEnded(let ended): .testLibraryEnded(ended)
         default: .other

@@ -986,6 +986,7 @@ import Testing
         await next.start()
         await next.getFreshCopy()
         #expect(next.session == nil, "\(next.state)")
+        #expect(next.state == .cannotOpen(.homeShowsLess), "\(next.state)")
         #expect(try setAside(beside: folder).count == 1)
         #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty)
         #expect(try Data(contentsOf: verifier) == verified)

@@ -211,6 +211,8 @@ class ColophonJoin(
     private val homeConfiguration: HomeConfiguration = configuration.homes.firstOrNull { it.endpoint.trimEnd('/') == base }
         ?: HomeConfiguration("$base/")
     private val now: Long get() = configuration.now()
+    /** `(seq, head)` is what the home itself had, as this app noted it, and not an invite's: a home that serves less went back. */
+    internal var homeHadIt = false
 
     /** This device's member ID (the key ID of its member signing key). */
     suspend fun memberId(): String = KeyCustody.keyId(keys)
@@ -261,6 +263,8 @@ class ColophonJoin(
             } catch (e: com.luff.colophon.AccountException) {
                 if (signedHead.status.toInt() != 200) throw refused(signedHead)
                 if ((e.code == "unavailable" || e.code == "refused:rollback") && attempt < ATTEMPTS) continue
+                if (homeHadIt && e.code == "unavailable" && entries.mapNotNull { KnownHead.of(it.bytes)?.seq }.none { it >= seq })
+                    throw JoinError.Rejected("refused:rollback", "the home serves less than it did")
                 throw JoinError.Rejected(e.code, e.message ?: "")
             }
             if (!verdict.admitted) return JoinHistory.NotAdmitted

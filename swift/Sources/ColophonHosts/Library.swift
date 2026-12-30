@@ -587,7 +587,7 @@ private actor Opener {
                 started = true
                 await flow.start()
             case .unreachable, .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull), .cannotOpen(.updateRequired),
-                 .cannotOpen(.choiceUnread):
+                 .cannotOpen(.choiceUnread), .cannotOpen(.homeShowsLess):
                 if !started, !flow.isWorking {
                     started = true
                     await flow.start()
@@ -629,6 +629,7 @@ private actor Opener {
         case .cannotOpen(.deviceFull): .deviceFull
         case .cannotOpen(.updateRequired): .updateRequired
         case .cannotOpen(.homeGone): .homeGone
+        case .cannotOpen(.homeShowsLess): .homeShowsLess(retryAt: nil)
         case .cannotOpen(.copyDamaged(let homeHasIt)): .copyDamaged(homeHasIt: homeHasIt)
         case .cannotOpen(.testLibraryEnded(let ended)): .testLibraryEnded(ended ?? .distantPast)
         case .cannotOpen(.choiceUnread): .storageUnavailable

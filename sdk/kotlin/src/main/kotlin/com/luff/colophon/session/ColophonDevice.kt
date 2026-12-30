@@ -312,7 +312,7 @@ object ColophonDevice {
     /** How this app reads [library] at [home]: never less of the history than it knows the home had. */
     private fun joining(app: DeviceApp, configuration: SessionConfiguration, library: String, home: String): ColophonJoin {
         val known = HistoryMarks(app.privateDirectory).read(library)
-        return ColophonJoin(configuration, library, home, known?.seq ?: 1, known?.digest ?: library)
+        return ColophonJoin(configuration, library, home, known?.seq ?: 1, known?.digest ?: library).also { it.homeHadIt = known != null }
     }
 
     /** Whether the library's home lets this app read, asked without keeping anything of what it answers. */

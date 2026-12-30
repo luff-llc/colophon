@@ -109,6 +109,8 @@ public struct ColophonJoin: Sendable {
     private let keys: any AsyncKeyProvider
     private let base: String
     private let homeConfiguration: HomeConfiguration
+    /// `(seq, head)` is what the home itself had, as this device noted it, and not an invite's: a home that serves less went back.
+    var homeHadIt = false
 
     public init(configuration: SessionConfiguration, account: String, home: URL, seq: UInt64, head: String) {
         self.configuration = configuration; self.account = account; self.home = home; self.seq = seq; self.head = head
@@ -210,6 +212,10 @@ public struct ColophonJoin: Sendable {
                 let e = ColophonError.wrap(error)
                 guard let typed = e as? ColophonError else { throw e }
                 if typed.code == "unavailable" || typed.code == "refused:rollback", attempt < Self.attempts { continue }
+                if homeHadIt, readback == nil, typed.code == "unavailable",
+                   !entries.contains(where: { (KnownHead(entry: $0.bytes)?.seq ?? 0) >= seq }) {
+                    throw JoinError.rejected(code: "refused:rollback", detail: "the home serves less than it did")
+                }
                 throw JoinError.rejected(code: typed.code, detail: typed.detail)
             }
             // This is a verified absence, unlike a refusal to read the history. A signed

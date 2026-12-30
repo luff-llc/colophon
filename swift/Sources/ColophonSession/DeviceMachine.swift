@@ -151,7 +151,7 @@ struct DeviceMachine: Sendable {
     enum Fault: Codable, Sendable, Equatable {
         case offline
         case homeBusy(retryAtMs: Int64?)
-        case homeGone, newerFormat, keysUnavailable, deviceFull, storageUnavailable
+        case homeShowsLess, homeGone, newerFormat, keysUnavailable, deviceFull, storageUnavailable
         case removed(sinceMs: Int64?, canStillRead: Bool)
         case passkeyCancelled, libraryChanged
         case homeRefused(LibraryReason.HomeRefusal)
@@ -163,6 +163,7 @@ struct DeviceMachine: Sendable {
             switch try c.decode(String.self, forKey: .kind) {
             case "offline": self = .offline
             case "homeBusy": self = .homeBusy(retryAtMs: try c.decodeIfPresent(Int64.self, forKey: .retryAtMs))
+            case "homeShowsLess": self = .homeShowsLess
             case "homeGone": self = .homeGone
             case "newerFormat": self = .newerFormat
             case "keysUnavailable": self = .keysUnavailable
@@ -181,6 +182,7 @@ struct DeviceMachine: Sendable {
             switch self {
             case .offline: try c.encode("offline", forKey: .kind)
             case .homeBusy(let at): try c.encode("homeBusy", forKey: .kind); try c.encode(at, forKey: .retryAtMs)
+            case .homeShowsLess: try c.encode("homeShowsLess", forKey: .kind)
             case .homeGone: try c.encode("homeGone", forKey: .kind)
             case .newerFormat: try c.encode("newerFormat", forKey: .kind)
             case .keysUnavailable: try c.encode("keysUnavailable", forKey: .kind)
@@ -362,6 +364,8 @@ extension DeviceMachine {
             return .offline
         case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
             return .homeBusy(retryAtMs: nil)
+        case JoinError.rejected(code: "refused:rollback", detail: _):
+            return .homeShowsLess
         case JoinError.rejected(code: "newerFormat", detail: _), JoinError.refused(status: _, code: "newerFormat"):
             return .newerFormat
         case let colophon as ColophonError where colophon.isNewerFormat:

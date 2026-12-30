@@ -157,10 +157,19 @@ class DamagedCopyTest {
             val known = File(maker.dir, "session/history-$library.json")
             maker.flow.getFreshCopy()
             assertNull(maker.flow.session, "the home had more")
+            fun saysTheHomeShowsLess() {
+                assertEquals("homeShowsLess", maker.flow.reason.value?.code, "${maker.flow.notice.value}")
+                assertEquals(listOf(LibraryFlowWords.WayOn.TRY_AGAIN), words.cannotOpenWays(maker.flow.state.value, maker.flow.reason.value))
+                val said = checkNotNull(words.screen(maker.flow.state.value, reason = maker.flow.reason.value))
+                assertEquals("Your library’s home shows an older version of it", said.title)
+                assertTrue("This phone saw newer changes there before, so Taupe doesn’t open the older one." in said.lines.single(), "$said")
+            }
+            saysTheHomeShowsLess()
             assertFalse(File(maker.dir, "records/$genesis").exists(), "nothing older is kept")
             // Also after the app was stopped.
             maker.launch().start()
             assertNull(maker.flow.session)
+            saysTheHomeShowsLess()
             // Without the note of how far the home had it, what the engine had verified still holds.
             assertTrue(known.delete())
             maker.flow.start()

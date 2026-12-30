@@ -93,6 +93,12 @@ pub enum Reason {
         /// When the next try is.
         retry_at_ms: Option<u64>,
     },
+    /// The home shows less of the library's history than this device knows it had. Nothing of it is taken.
+    #[serde(rename_all = "camelCase")]
+    HomeShowsLess {
+        /// When the next try is.
+        retry_at_ms: Option<u64>,
+    },
     /// The library is open, but changes aren't reaching its home yet. Shown as a pill.
     NotSyncing,
     /// The home refused this device's changes.
@@ -213,6 +219,7 @@ impl Reason {
             }
             Offline { .. }
             | HomeBusy { .. }
+            | HomeShowsLess { .. }
             | KeysUnavailable
             | DeviceFull
             | StorageUnavailable
@@ -226,7 +233,9 @@ impl Reason {
     pub fn way_on(&self) -> WayOn {
         use Reason::*;
         match self {
-            Offline { retry_at_ms } | HomeBusy { retry_at_ms } => WayOn::WaitsByItself {
+            Offline { retry_at_ms }
+            | HomeBusy { retry_at_ms }
+            | HomeShowsLess { retry_at_ms } => WayOn::WaitsByItself {
                 retry_at_ms: *retry_at_ms,
             },
             NotSyncing | EarlierHomeUnreachable | KeptHomeUnreachable => {
@@ -312,6 +321,8 @@ pub enum Fault {
         /// The home's own retry time, when it gave one.
         retry_at_ms: Option<u64>,
     },
+    /// The home answered with less of the history than this device knows it had.
+    HomeShowsLess,
     /// The home answered 404 or 410 for the library.
     HomeGone,
     /// Authenticated content of a newer format.
@@ -349,9 +360,12 @@ pub enum Fault {
 }
 
 impl Fault {
-    /// The fault waits for the network by itself (offline or busy) rather than for the person.
+    /// The fault waits for the network or the home by itself (offline, busy, or behind) rather than for the person.
     pub fn waits_for_network(&self) -> bool {
-        matches!(self, Fault::Offline | Fault::HomeBusy { .. })
+        matches!(
+            self,
+            Fault::Offline | Fault::HomeBusy { .. } | Fault::HomeShowsLess
+        )
     }
 
     /// The reason a launch that met this fault shows. `retry_at_ms` is the next scheduled try.
@@ -361,6 +375,7 @@ impl Fault {
             Fault::HomeBusy { retry_at_ms: home } => Reason::HomeBusy {
                 retry_at_ms: home.or(retry_at_ms),
             },
+            Fault::HomeShowsLess => Reason::HomeShowsLess { retry_at_ms },
             Fault::HomeGone => Reason::HomeGone,
             Fault::NewerFormat => Reason::UpdateRequired,
             Fault::KeysUnavailable => Reason::KeysUnavailable,

@@ -20,6 +20,8 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
 
     case offline(retryAt: Date?)
     case homeBusy(retryAt: Date?)
+    /// The home shows less of the library's history than this device knows it had. Nothing of it is taken.
+    case homeShowsLess(retryAt: Date?)
     case notSyncing
     case homeRefusedChanges(HomeRefusal)
     case updateRequired
@@ -63,6 +65,7 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
         switch self {
         case .offline: "offline"
         case .homeBusy: "homeBusy"
+        case .homeShowsLess: "homeShowsLess"
         case .notSyncing: "notSyncing"
         case .homeRefusedChanges: "homeRefusedChanges"
         case .updateRequired: "updateRequired"
@@ -94,7 +97,7 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
 
     /// Every code, for the check that each platform has words for each reason.
     public static let allCodes: [String] = [
-        "offline", "homeBusy", "notSyncing", "homeRefusedChanges", "updateRequired", "cannotFollow", "appAccessEnded",
+        "offline", "homeBusy", "homeShowsLess", "notSyncing", "homeRefusedChanges", "updateRequired", "cannotFollow", "appAccessEnded",
         "keysUnavailable", "deviceFull",
         "storageUnavailable", "homeGone", "copyDamaged", "testLibraryEnded", "removed", "libraryChanged", "passkeyCancelledMadeLibrary",
         "passkeyLibraryNotReached", "passkeyNotForLibrary", "passkeyForAnotherLibrary", "earlierHomeUnreachable",
@@ -115,6 +118,7 @@ extension LibraryReason: Codable {
         switch code {
         case "offline": self = .offline(retryAt: Self.date(try c.decodeIfPresent(Int64.self, forKey: .retryAtMs)))
         case "homeBusy": self = .homeBusy(retryAt: Self.date(try c.decodeIfPresent(Int64.self, forKey: .retryAtMs)))
+        case "homeShowsLess": self = .homeShowsLess(retryAt: Self.date(try c.decodeIfPresent(Int64.self, forKey: .retryAtMs)))
         case "notSyncing": self = .notSyncing
         case "homeRefusedChanges": self = .homeRefusedChanges(try c.decode(HomeRefusal.self, forKey: .refusal))
         case "updateRequired": self = .updateRequired
@@ -157,7 +161,7 @@ extension LibraryReason: Codable {
         var c = encoder.container(keyedBy: Keys.self)
         try c.encode(code, forKey: .code)
         switch self {
-        case .offline(let at), .homeBusy(let at): try c.encodeIfPresent(Self.ms(at), forKey: .retryAtMs)
+        case .offline(let at), .homeBusy(let at), .homeShowsLess(let at): try c.encodeIfPresent(Self.ms(at), forKey: .retryAtMs)
         case .homeRefusedChanges(let refusal): try c.encode(refusal, forKey: .refusal)
         case .copyDamaged(let homeHasIt): try c.encode(homeHasIt, forKey: .homeHasIt)
         case .testLibraryEnded(let ended): try c.encode(Self.ms(ended), forKey: .endedMs)
