@@ -3845,6 +3845,50 @@ import ColophonHosts
         await owner.lock()
     }
 
+    /// The passkey let the device in after the wait and handed out none of the library's keys. An app that opens that
+    /// library says so and looks again by itself: while its home is away, and after it answered without the keys. It opens
+    /// once another device handed them on, also where the app keeps a library of its own beside it.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func anAppThatIsOwedItsKeysOpensByItself(hasLibrary: Bool) async throws {
+        let (fixture, owner, ceremonies, home) = try await libraryWhereChangesWait(seconds: 20)
+        let library = try #require(owner.libraryID)
+        let app = fixture.app("Phone", folder: hasLibrary, items: MemoryKeychainItems(), transport: home)
+        var flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        if hasLibrary { await flow.start() } else { await flow.signInWithPasskey() }
+        let until = try waitsUntil(flow)
+        try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 1.5))
+        await flow.signInWithPasskey()
+        #expect(flow.notice?.kind == .opensWithAnotherDevice(exists: true), "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        let place = fixture.homeBase.appendingPathComponent(library)
+        if hasLibrary {
+            #expect(flow.session != nil)
+            await flow.switchLibrary(to: (account: library, home: place), comparesCheck: false)
+        } else {
+            #expect(flow.session == nil)
+            guard case .opened(let unread) = try await ColophonDevice.join(app, account: library, home: place, homeLabel: "Home")
+            else { Issue.record("expected a device that is in"); return }
+            unread.stopSync()
+            flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+            await flow.start()
+        }
+        // Its home answered, and has no keys for it yet.
+        #expect(flow.state == .cannotOpen(.other), "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        // Its home is away: a time that comes then leaves it waiting for the next.
+        home.online = false
+        _ = await flow.launchPass(.time)
+        #expect(flow.state == .unreachable, "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        home.online = true
+        _ = await flow.launchPass(.time)
+        #expect(flow.state == .cannotOpen(.other), "\(String(describing: flow.notice)) \(String(describing: flow.lastFailure))")
+        // Another device hands them on.
+        try await syncs(owner)
+        for _ in 0..<50 where !owner.notices.owed.isEmpty { try await Task.sleep(for: .milliseconds(100)); await owner.syncNow() }
+        _ = await flow.launchPass(.time)
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(session.libraryID == library)
+        await session.lock()
+        await owner.lock()
+    }
+
     /// A sign-in makes its request anew each time: it is the earlier one's when only the time differs. With any other term,
     /// service, name or key, a change that waits for the earlier one is not the one to go on with.
     @Test func aWaitingChangeIsTheSignInsOwnOnlyWithTheSameRequest() async throws {
