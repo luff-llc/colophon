@@ -766,7 +766,7 @@ import Testing
         await world.lock()
     }
 
-    /// The mark the apps here share only goes on, and one that can't be read is no "nothing known".
+    /// The mark the apps here share only goes on, and one that says nothing counts as none until the next one is noted.
     @Test func theHistoryMarkOnlyGoesOn() throws {
         let items = MemoryKeychainItems()
         let keychain = DeviceKeychain(accessGroup: "group", backend: .software, items: items)
@@ -789,7 +789,9 @@ import Testing
         #expect(try keychain.historyHomes(of: "one") == ["https://c.test"])
         let damaged = KeychainItem(service: "works.luff.colophon.device.history", account: "three", accessGroup: "group")
         #expect(items.add(damaged, secret: SecretBytes(copying: Data("no".utf8)), tag: nil) == errSecSuccess)
-        #expect(throws: (any Error).self) { _ = try keychain.historyMark(of: "three") }
+        #expect(try keychain.historyMark(of: "three") == nil)
+        try keychain.raiseHistoryMark(of: "three", to: first)
+        #expect(try keychain.historyMark(of: "three") == first)
     }
 
     /// Another app here synced last, long after the one that asks: what the home had is known to both.
@@ -1023,7 +1025,12 @@ import Testing
         try Data("{}".utf8).write(to: folder.appendingPathComponent("authority/00000001.json"))
         let next = world.fixture.flow(app, named: "Moved")
         await next.start()
+        // Refused for another cause, with a head as far as before, it isn't said to show less, and nobody else is asked.
+        world.place.behindEnds = try #require(try app.keychain.historyMark(of: world.library)).seq
         await next.getFreshCopy()
+        #expect(next.session == nil && next.state != .cannotOpen(.homeShowsLess), "\(next.state)")
+        world.place.behindEnds = 1
+        await next.start()
         #expect(next.session?.libraryID == world.library, "\(next.state)")
         await next.session?.lock()
         await world.lock()

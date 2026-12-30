@@ -228,7 +228,7 @@ internal class DeviceMachine {
         data object TryQuietPasskey : Effect()
         class MakeLibrary(val withHome: Boolean) : Effect()
         /** `owner`: passkey, ownerKey or none. */
-        class OpenLibrary(val library: String, val owner: String, val syncBrieflyMs: Long?, val switchingFrom: String?) : Effect()
+        class OpenLibrary(val library: String, val owner: String, val syncBrieflyMs: Long?, val syncFirstMs: Long?, val switchingFrom: String?) : Effect()
         class FinishNote(val library: String) : Effect()
         data object DiscardStaleNote : Effect()
         class ArriveAtPair(val earlier: String, val kept: String) : Effect()
@@ -249,7 +249,7 @@ internal class DeviceMachine {
                 "tryQuietPasskey" -> TryQuietPasskey
                 "makeLibrary" -> MakeLibrary(o["withHome"] as? Boolean ?: false)
                 "openLibrary" -> OpenLibrary(o["library"] as String, o["owner"] as? String ?: "none",
-                    (o["syncBrieflyMs"] as? Number)?.toLong(), o["switchingFrom"] as? String)
+                    (o["syncBrieflyMs"] as? Number)?.toLong(), (o["syncFirstMs"] as? Number)?.toLong(), o["switchingFrom"] as? String)
                 "finishNote" -> FinishNote(o["library"] as String)
                 "discardStaleNote" -> DiscardStaleNote
                 "arriveAtPair" -> ArriveAtPair(o["earlier"] as String, o["kept"] as String)

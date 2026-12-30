@@ -3,6 +3,10 @@ package com.luff.colophon.session
 import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicLong
@@ -16,6 +20,9 @@ internal fun asOf(request: HttpRequest): Long? = request.headers.firstOrNull { i
 
 /** What a home answers a read at an entry it doesn't hold. */
 internal val HOLDS_LESS = HttpAnswer(403u, listOf(), """{"result":"unavailable"}""".toByteArray())
+/** What a home answers `GET /head` whose history ends at [seq]; only what a join reads before it believes nothing of it. */
+internal fun headAt(seq: Long) = HttpAnswer(200u, listOf(),
+    Json.write(mapOf("body" to java.util.Base64.getEncoder().encodeToString("""{"authority":{"seq":$seq}}""".toByteArray()))).toByteArray())
 
 /**
  * Phones of one person at one REAL relay, all on one clock ([now]): each is a LUFF app with its own files and the shared
@@ -75,10 +82,16 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
         @Volatile var before: suspend (HttpRequest) -> Unit = {}
         lateinit var app: DeviceApp private set
         lateinit var flow: DeviceLibraryFlow private set
+        /** What this app does by itself while it runs. */
+        private var running = CoroutineScope(SupervisorJob())
+        /** Nothing starts by itself any more in the app as it was launched last. */
+        fun stop() { running.cancel() }
         init { phones.add(this); launch() }
 
-        /** The app starts anew over the same files, as after the system stopped it. */
+        /** The app starts anew over the same files, as after the system stopped it: the one before does nothing more by itself. */
         fun launch(): DeviceLibraryFlow {
+            stop()
+            running = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val home = relay.transport()
             val plain = HttpHomeTransport(allowingLoopbackHttp = true)
             val sending = HomeTransport { r ->
@@ -101,7 +114,8 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
             }
             app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = namespaces, medium = medium(),
                 privateDirectory = File(dir, "session"), memberKeys = memberKeys, deviceSecrets = secrets,
-                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get)
+                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get,
+                scheduler = LibraryScheduler(running))
             val passkeys = object : LibraryPasskeys {
                 override suspend fun register(account: String, name: String): RegisteredPasskey {
                     passkey.userHandle = account.toByteArray()
@@ -164,7 +178,7 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
     fun pass(ms: Long) { now.addAndGet(ms) }
 
     suspend fun close() {
-        phones.forEach { it.flow.session?.shutdown() }
+        phones.forEach { it.stop(); it.flow.session?.shutdown() }
         relay.stop()
         phones.forEach { it.dir.deleteRecursively() }
     }

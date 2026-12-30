@@ -731,13 +731,13 @@ class DeviceLibraryFlow(
                 held = null
                 candidate = open
                 open.resumeSync()
-                return@attempt DeviceMachine.Events.opened(openedFacts(open, effect.syncBrieflyMs))
+                return@attempt DeviceMachine.Events.opened(openedFacts(open, effect.syncBrieflyMs, effect.syncFirstMs))
             }
             when (val opening = ColophonDevice.openOwn(app, owner())) {
                 is OwnOpening.Opened -> {
                     candidate?.takeIf { it !== opening.session }?.shutdown()
                     candidate = opening.session
-                    try { DeviceMachine.Events.opened(openedFacts(opening.session, effect.syncBrieflyMs)) } catch (e: Exception) {
+                    try { DeviceMachine.Events.opened(openedFacts(opening.session, effect.syncBrieflyMs, effect.syncFirstMs)) } catch (e: Exception) {
                         // Behind found records nobody sees it, and the next try opens another.
                         if (state.value is LibraryFlowState.FoundRecords || state.value is LibraryFlowState.Waiting) {
                             candidate = null
@@ -797,10 +797,13 @@ class DeviceLibraryFlow(
             DeviceMachine.Events.failed(if (passkeys.isCancellation(e)) DeviceMachine.Fault.PasskeyCancelled else DeviceMachine.fault(e))
         }
 
-    /** What an open session reports to the machine; [syncBrieflyMs]: the launch's short sync allowance. */
-    private suspend fun openedFacts(session: ColophonSession, syncBrieflyMs: Long?): DeviceMachine.Opened {
+    /** What an open session reports to the machine; [syncBrieflyMs]: the launch's short sync allowance, [syncFirstMs]: that where the app lacks the library's keys. */
+    private suspend fun openedFacts(session: ColophonSession, syncBrieflyMs: Long?, syncFirstMs: Long? = null): DeviceMachine.Opened {
         val sync = if (syncBrieflyMs == null) DeviceMachine.SyncResult(finished = true) else {
-            val synced = withTimeoutOrNull(syncBrieflyMs) { session.syncNow() }
+            // One that lacks its keys opens nothing before its home was heard; one that was removed knows that here.
+            val lacksKeys = !session.hasUsableContent && (session.phase == SessionPhase.WaitingForApproval ||
+                try { session.worker.isOwedKeys() } catch (e: CancellationException) { throw e } catch (_: Exception) { false })
+            val synced = withTimeoutOrNull(if (lacksKeys) syncFirstMs ?: syncBrieflyMs else syncBrieflyMs) { session.syncNow() }
             val after = session.state.value
             DeviceMachine.SyncResult(finished = synced == true, behind = synced == null, refused = after.homeRefusalCode(),
                 unauthorized = after.syncState == HomeSyncState.Unauthorized)

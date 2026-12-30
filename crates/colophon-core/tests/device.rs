@@ -635,6 +635,25 @@ fn a_join_that_kept_the_earlier_records_still_waits_after_a_relaunch() {
 }
 
 #[test]
+fn a_library_that_lacks_what_its_home_may_have_is_tried_again() {
+    let unread = |sync: SyncResult| OpenedLibrary { usable: false, phase: OpenPhase::Other, sync, ..opened("L") };
+    let step = |sync: SyncResult| {
+        let mut m = Device::default();
+        launch(&mut m, facts(Some("L"), Some(note("L", true))));
+        m.step(DeviceEvent::Opened { opened: unread(sync) }, NOW)
+    };
+    let s = step(SyncResult { behind: true, ..Default::default() });
+    let DeviceState::CannotOpen { reason: Reason::Offline { retry_at_ms: Some(at) } } = s.state else {
+        panic!("{:?}", s.state)
+    };
+    assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } }]);
+    // The sync ended, whatever it brought: asking again brings nothing.
+    for sync in [SyncResult { finished: true, ..Default::default() }, SyncResult { unauthorized: true, ..Default::default() }, SyncResult::default()] {
+        assert_eq!(step(sync).state, DeviceState::CannotOpen { reason: Reason::LibraryChanged });
+    }
+}
+
+#[test]
 fn a_home_that_shows_less_is_said_and_tried_again() {
     let mut m = Device::default();
     launch(&mut m, facts(None, Some(note("L", true))));

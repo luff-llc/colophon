@@ -292,7 +292,7 @@ pub enum Effect {
         with_home: bool,
     },
     /// Open the engine for `library` and, when `sync_briefly_ms` is set, run one sync pass waiting
-    /// at most that long (`sync_first_ms` where the app's copy waits for approval: it opens nothing
+    /// at most that long (`sync_first_ms` where the app's copy can't be read yet: it opens nothing
     /// before the home was heard); report [`DeviceEvent::Opened`], `WaitingForApproval` or `Failed`.
     #[serde(rename_all = "camelCase")]
     OpenLibrary {
@@ -926,6 +926,16 @@ impl Device {
                 // This launch is over: one that the host starts itself is a launch like the first.
                 self.before = None;
                 self.found_records(unanswered.then_some(now_ms), effects);
+                return;
+            }
+            // The time ran out before its home was heard to the end, and what the device lacks can be there: it is asked
+            // again. A sync that ended without it, as where the device's access ran out, brings nothing the next time.
+            if opened.phase == OpenPhase::Other
+                && member_ok
+                && opened.library == expected
+                && opened.sync.behind
+            {
+                self.failed(Fault::Offline, now_ms, effects);
                 return;
             }
             let reason = match opened.phase {

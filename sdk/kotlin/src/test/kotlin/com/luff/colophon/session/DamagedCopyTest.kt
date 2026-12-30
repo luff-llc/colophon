@@ -247,8 +247,16 @@ class DamagedCopyTest {
             val moved = "https://moved.test/v1/accounts/moved"
             maker.app.notes.write(note.copy(home = moved))
             maker.damage("{}")
-            maker.heard = { request -> if (request.url.startsWith(moved)) HOLDS_LESS else null }
+            // Refused for another cause, with a head as far as before, it isn't said to show less, and nobody else is asked.
+            val had = checkNotNull(maker.app.historyMarks.read(library)).head.seq
+            var ends = had
+            maker.heard = { request -> if (!request.url.startsWith(moved)) null else if (request.url.endsWith("/head")) headAt(ends) else HOLDS_LESS }
             maker.launch().start(); maker.flow.getFreshCopy()
+            assertNull(maker.flow.session)
+            assertEquals("unexpected", maker.flow.reason.value?.code)
+            assertTrue(LibraryFlowWords.WayOn.LEAVE in words.cannotOpenWays(maker.flow.state.value, maker.flow.reason.value))
+            ends = had - 1
+            maker.launch().start()
             assertEquals(library, maker.flow.session?.libraryId, "${maker.flow.reason.value?.code} ${maker.flow.notice.value}")
             assertTrue(maker.sent.any { "moved.test" in it })
         } finally { test.close() }
