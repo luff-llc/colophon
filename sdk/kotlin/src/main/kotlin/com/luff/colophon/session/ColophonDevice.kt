@@ -273,7 +273,7 @@ object ColophonDevice {
                 return OwnOpening.NotLetIn()
             }
             // Let in from another device meanwhile: the home serves this app's own key the history.
-            val join = ColophonJoin.recovery(app.configuration(note, owner), note.account, home)
+            val join = joining(app, app.configuration(note, owner), note.account, home)
             // The note says which request is asked now; the records follow it.
             note.asked?.let { asked -> DeviceLibraryFlow.requestEnvelope(asked.code)?.let { OwnRequest.keep(it, app.medium, join.memberId()) } }
             when (val history = join.fetchDeviceHistory()) {
@@ -281,6 +281,9 @@ object ColophonDevice {
                 is JoinHistory.Admitted -> {
                     // Given up or asked anew while its home answered: that stands.
                     if (app.notes.read() != note) throw SessionError.DestinationChanged()
+                    // Its home signed and served it: from here on it shows no less.
+                    history.files.filterKeys { it.startsWith("authority/") }.maxByOrNull { it.key }?.let { (_, entry) -> KnownHead.of(entry) }
+                        ?.let { HistoryMarks(app.privateDirectory).raise(note.account, it) }
                     join.store(history.files, history.request, join.memberId())
                 }
             }
@@ -306,10 +309,16 @@ object ColophonDevice {
         return OwnOpening.Opened(session)
     }
 
+    /** How this app reads [library] at [home]: never less of the history than it knows the home had. */
+    private fun joining(app: DeviceApp, configuration: SessionConfiguration, library: String, home: String): ColophonJoin {
+        val known = HistoryMarks(app.privateDirectory).read(library)
+        return ColophonJoin(configuration, library, home, known?.seq ?: 1, known?.digest ?: library)
+    }
+
     /** Whether the library's home lets this app read, asked without keeping anything of what it answers. */
     private suspend fun isLetIn(app: DeviceApp, note: DeviceNote, asked: JoinAsked): Boolean {
         val home = note.home ?: return false
-        val join = ColophonJoin.recovery(app.configuration(note, NoOwner), note.account, home)
+        val join = joining(app, app.configuration(note, NoOwner), note.account, home)
         DeviceLibraryFlow.requestEnvelope(asked.code)?.let { OwnRequest.keep(it, app.medium, join.memberId()) }
         return join.fetchDeviceHistory() is JoinHistory.Admitted
     }
@@ -357,7 +366,7 @@ object ColophonDevice {
         if (home != null) {
             var takenUp = false
             try {
-                val session = ColophonJoin.recovery(app.configuration(note, NoOwner), note.account, home).approveOwnJoinOrKeep(passkey, note.passkey) { found ->
+                val session = joining(app, app.configuration(note, NoOwner), note.account, home).approveOwnJoinOrKeep(passkey, note.passkey) { found ->
                     // An app that left this library kept its records: the session reads them as a library in use.
                     ColophonSession(app.configuration(note, owner(found))).also { takenUp = it.worker.takeUp() }
                 }
@@ -526,10 +535,11 @@ object ColophonDevice {
     }
 
     /**
-     * Before [setAsideDamaged] for a fresh copy: whether the history this app had verified can be read without the records.
-     * Where it can't, nothing here tells an older history the home shows from a current one, and that is noted for the person.
+     * Before [setAsideDamaged] for a fresh copy: whether this app still knows how far its home had the history
+     * ([HistoryMarks]), or can read what it had verified without the records. Where it can do neither, nothing here tells an older history the home shows from a current one, and that is noted for the person.
      */
     internal suspend fun noteUnlessCheckable(app: DeviceApp, library: String) {
+        if (HistoryMarks(app.privateDirectory).read(library) != null) return
         val saved = SavedStateCache(app.privateDirectory).load(library)?.let { SavedState(it.verifier, ByteArray(0), listOf(), listOf()) }
         val reads = saved != null && try {
             val me = app.memberKeyId()

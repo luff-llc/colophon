@@ -441,6 +441,23 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         memberOpened = true
     }
 
+    /** Notes how far the library's history goes at its homes, as they told the engine ([HistoryMarks]). Every sync does this. */
+    suspend fun keepKnownHistory() = try {
+        gated {
+            val engine = engine ?: return@gated
+            val account = accountId ?: return@gated
+            val known = engine.run { it.homesHold() }.maxOfOrNull { it.seq.toLong() }?.takeIf { it > 0 } ?: return@gated
+            if (known == keptHistory) return@gated
+            val (seq, digest) = engine.run { it.headSeq().toLong() to it.headDigest() }
+            val head = if (known >= seq) KnownHead(seq, digest) else {
+                KnownHead.of(storage().read("authority/%08d.json".format(java.util.Locale.ROOT, known))) ?: throw SessionError.NotReady()
+            }
+            HistoryMarks(configuration.privateDirectory).raise(account, head)
+            keptHistory = known
+        }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next sync notes it */ }
+    private var keptHistory = 0L
+
     suspend fun saveCheckpoint() = gated {
         val engine = engine ?: return@gated
         val account = accountId ?: return@gated

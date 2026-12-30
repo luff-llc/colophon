@@ -133,6 +133,7 @@ class DamagedCopyTest {
             val other = test.Phone("Other phone")
             other.flow.start(); other.flow.signInWithPasskey(address)
             val lost = checkNotNull(other.session.memberId)
+            val library = checkNotNull(maker.session.libraryId)
             test.pass(1000); assertTrue(other.session.syncNow()); assertTrue(maker.session.syncNow())
             maker.session.note("sent"); assertTrue(maker.session.syncNow())
             // What the home answers now is what it answers again, once it went back.
@@ -153,7 +154,16 @@ class DamagedCopyTest {
 
             maker.damage("{}"); maker.launch().start()
             maker.answered = { request, answer -> of(request)?.let { then[it.substringBefore('?')] } ?: answer }
+            val known = File(maker.dir, "session/history-$library.json")
             maker.flow.getFreshCopy()
+            assertNull(maker.flow.session, "the home had more")
+            assertFalse(File(maker.dir, "records/$genesis").exists(), "nothing older is kept")
+            // Also after the app was stopped.
+            maker.launch().start()
+            assertNull(maker.flow.session)
+            // Without the note of how far the home had it, what the engine had verified still holds.
+            assertTrue(known.delete())
+            maker.flow.start()
             assertTrue(ended(), "the removed phone stays out")
             assertFalse(maker.session.syncNow())
             assertTrue(ended())
@@ -177,9 +187,11 @@ class DamagedCopyTest {
             val maker = test.Phone("Phone")
             test.library(maker)
             maker.session.note("sent"); assertTrue(maker.session.syncNow())
+            val mark = File(maker.dir, "session/history-${maker.session.libraryId}.json")
             for (gone in listOf(true, false)) {
                 maker.session.flushCheckpoint()
                 maker.damage("{}")
+                if (gone) assertTrue(mark.delete()) else mark.writeText("{")
                 val known = File(maker.dir, "session").listFiles()!!.single { it.name.startsWith("saved-") }.let { File(it, "verifier") }
                 if (gone) assertTrue(known.delete()) else known.writeBytes(known.readBytes().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() })
                 maker.launch().start(); maker.flow.getFreshCopy()
@@ -197,11 +209,18 @@ class DamagedCopyTest {
                 test.pass(1000); assertTrue(maker.session.syncNow(), "${maker.session.lastError}")
                 assertEquals(1, admitted(maker.session))
             }
-            // What it knows since can be read: nothing to say.
-            maker.session.flushCheckpoint()
-            maker.damage("{}"); maker.launch().start(); maker.flow.getFreshCopy()
-            assertIs<LibraryFlowState.Open>(maker.flow.state.value)
-            assertNull(maker.flow.notice.value)
+            // Either of the two can be read: nothing to say.
+            for (left in listOf("mark", "verifier")) {
+                maker.session.flushCheckpoint()
+                maker.damage("{}")
+                if (left == "verifier") assertTrue(mark.delete())
+                else assertTrue(File(maker.dir, "session").listFiles()!!.single { it.name.startsWith("saved-") }.let { File(it, "verifier") }.delete())
+                maker.launch().start(); maker.flow.getFreshCopy()
+                assertIs<LibraryFlowState.Open>(maker.flow.state.value)
+                assertNull(maker.flow.notice.value)
+                assertTrue(maker.session.syncNow(), "${maker.session.lastError}")
+                assertTrue(mark.isFile)
+            }
         } finally { test.close() }
     }
 

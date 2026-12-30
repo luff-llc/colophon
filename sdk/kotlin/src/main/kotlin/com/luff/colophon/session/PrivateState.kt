@@ -60,6 +60,38 @@ internal object PairingLedgerFiles {
 }
 
 /** Replaces a small private file atomically (write a sibling, sync, rename). */
+/** An entry of a library's history that its home served or took: its number and its digest. */
+internal data class KnownHead(val seq: Long, val digest: String) {
+    companion object {
+        /** Where the history goes with [entry], as its file holds it. */
+        fun of(entry: ByteArray): KnownHead? = try {
+            val body = java.util.Base64.getDecoder().decode(Json.obj(entry.toString(Charsets.UTF_8))?.string("body") ?: "")
+            (Json.obj(body.toString(Charsets.UTF_8))?.get("seq") as? Number)?.let { seq ->
+                KnownHead(seq.toLong(), java.security.MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }) }
+        } catch (_: IllegalArgumentException) { null }
+    }
+}
+
+/**
+ * How far the history of each library went at its homes, as they told this app: one small file for each library, outside
+ * its records and the engine's saved state. It only ever goes on, and stays when the library is left or its records are set
+ * aside, so a home that later serves less is found out. One that can't be read counts as none, and the next sync writes it anew.
+ */
+internal class HistoryMarks(private val directory: File) {
+    private fun file(library: String) = File(directory, "history-$library.json")
+    fun read(library: String): KnownHead? = try {
+        AtomicFile.read(file(library), 4096)?.let { Json.obj(it.toString(Charsets.UTF_8)) }?.let { o ->
+            val digest = o.string("digest")?.takeIf { d -> d.length == 64 && d.all { it in '0'..'9' || it in 'a'..'f' } }
+            val seq = o.string("seq")?.toLongOrNull()?.takeIf { it > 0 }
+            if (digest == null || seq == null) null else KnownHead(seq, digest)
+        }
+    } catch (_: java.io.IOException) { null }
+    fun raise(library: String, head: KnownHead) = synchronized(writing) {
+        if ((read(library)?.seq ?: 0) < head.seq) AtomicFile.write(file(library), Json.write(mapOf("seq" to head.seq.toString(), "digest" to head.digest)).toByteArray())
+    }
+    private companion object { val writing = Any() }
+}
+
 internal object AtomicFile {
     fun write(file: File, bytes: ByteArray) {
         file.parentFile?.mkdirs()
