@@ -3497,8 +3497,11 @@ import os
                 finishLaunchSync(pass, for: candidate)
             } else if let syncBrieflyMs {
                 let waited = ContinuousClock.now
+                // One that lacks its keys opens nothing before its home was heard; one that was removed knows that here.
+                var lacksKeys = candidate.phase == .waitingForApproval
+                if !lacksKeys, !candidate.hasUsableContent { lacksKeys = (try? await candidate.worker.isOwedKeys()) ?? false }
+                let limit = lacksKeys ? syncFirstMs ?? syncBrieflyMs : syncBrieflyMs
                 let pass = Task { await candidate.syncNow() }
-                let limit = candidate.hasUsableContent ? syncBrieflyMs : syncFirstMs ?? syncBrieflyMs
                 let inTime = await Self.finishes(pass, within: .milliseconds(limit))
                 OpenTiming.note("launch.syncWait", since: waited, detail: inTime ? "finished" : "behind")
                 if inTime {
