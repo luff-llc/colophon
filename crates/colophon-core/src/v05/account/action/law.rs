@@ -11,7 +11,7 @@ use crate::v05::descriptor::{Controller, Role};
 use crate::v05::history::law::{self as authority, Retained, Writing};
 use crate::v05::live::LiveHead;
 use crate::v05::readers::Asks;
-use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
+use crate::v05::records::{kept_set, operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
 use crate::v05::history::{Objects, State};
 use crate::v05::write::authority::{kept_side, prepare_law, PendingBatch};
 use crate::v05::write::records::{CARRIED_BYTES, MAX_KEPT_DIGESTS};
@@ -81,6 +81,23 @@ impl LawChange {
             _ => None,
         }
     }
+}
+
+/// How much a change keeps of what one member wrote ([`Account::law_change_keeps`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WritingKept {
+    /// Whose writing.
+    pub member: String,
+    /// The part of the library and the level (`write`, `propose` or `owner`) it is about. None for
+    /// a member the change ends: all it wrote.
+    pub scope: Option<(String, String)>,
+    /// How many records this device holds that the change keeps.
+    pub kept: usize,
+    /// How many records this device holds that the change would lose.
+    pub lost: usize,
+    /// The change says here what is kept of writing that, as this device sees it, it doesn't end.
+    /// What such a row does to the records can't be counted.
+    pub unexpected: bool,
 }
 
 /// What named acts come to: the law they leave, what the entry carries for them and the
@@ -185,6 +202,8 @@ struct Kept {
     copies: Vec<HeldRecord>,
     /// How many records this device holds that the change does not keep.
     left_out: usize,
+    /// Every record that counts now, by row, before the rows are made short: a removed member's have no part.
+    found: BTreeMap<(String, String, Writing), BTreeSet<String>>,
 }
 
 /// How far ahead of this clock a record may be dated for the clocks to be the reason.
@@ -571,6 +590,13 @@ impl Account {
             room = room.saturating_sub(row.to_string().len() + 1);
             kept.rows.push(row);
             kept.left_out += left_out;
+            // What was refused already is lost whatever the change says.
+            let counts = self.d.judgement.records.iter().filter(|r| {
+                r.author.as_deref() == Some(member) && !matches!(r.outcome, Outcome::Refused(_) | Outcome::Invalid(_))
+            });
+            let digests = counts.filter_map(|r| r.digest.clone());
+            let live = self.live_heads().iter().filter(|h| &h.author == member).map(|h| h.digest.clone());
+            kept.found.insert((member.clone(), String::new(), Writing::Write), digests.chain(live).collect());
             kept.copies.extend(positions);
         }
         Ok(kept)
@@ -589,13 +615,20 @@ impl Account {
     ///
     /// `scopes` are what the change closes. A permission that stays under other rules gets a row
     /// too where the rules of `next` would refuse something accepted so far.
-    fn final_writes(
+    fn final_writes(&self, scopes: Vec<authority::Scope>, next: &State) -> Result<Kept> {
+        self.final_writes_at(scopes, next, self.issue_ms(), false)
+    }
+
+    /// [`Self::final_writes`] of a change dated `issued_ms`. Only `counting` what it does, every
+    /// record that isn't refused is found, whatever its date: one that is dated after the change is lost.
+    fn final_writes_at(
         &self,
         scopes: Vec<authority::Scope>,
         next: &State,
+        issued_ms: i64,
+        counting: bool,
     ) -> Result<Kept> {
         let st = self.d.auth.state();
-        let issued_ms = self.issue_ms();
         let asked_anew = st.writing_asked_anew(next, issued_ms);
         let mut rows = BTreeMap::new();
         let stays = |id: &str, ns: &str, level: Writing| asked_anew.iter().any(|(m, n, l)| m == id && n == ns && *l == level);
@@ -674,6 +707,12 @@ impl Account {
                         continue;
                     }
                 }
+                if counting {
+                    if !matches!(r.outcome, Outcome::Refused(_) | Outcome::Invalid(_)) {
+                        digests.insert(digest);
+                    }
+                    continue;
+                }
                 match r.outcome {
                     Outcome::Admitted | Outcome::NewerFormat => {}
                     Outcome::Refused(_) | Outcome::Invalid(_) => continue,
@@ -715,11 +754,11 @@ impl Account {
                     }
                     refused.insert(head.digest.as_str());
                 }
-                if at > issued_ms.saturating_add(CLOCKS_APART_MS) {
+                if !counting && at > issued_ms.saturating_add(CLOCKS_APART_MS) {
                     left_out.insert(head.digest.as_str());
                     continue;
                 }
-                require(at <= issued_ms, "check the playback device clock before reducing access")?;
+                require(counting || at <= issued_ms, "check the playback device clock before reducing access")?;
                 digests.insert(head.digest.as_str());
                 copies.push(stored_position(head));
             }
@@ -731,6 +770,10 @@ impl Account {
             }
         }
         rows.retain(|(id, ns, level), digests| !(digests.is_empty() && stays(id, ns, *level)));
+        let found = rows.iter().map(|((id, ns, level), digests)| {
+            (((*id).to_owned(), (*ns).to_owned(), *level), digests.iter().map(|d| (*d).to_owned()).collect())
+        });
+        let found = found.collect();
         let mut named = Vec::new();
         for ((id, ns, level), digests) in &mut rows {
             named.push(if st.is_v1() {
@@ -759,7 +802,7 @@ impl Account {
                 scope
             })
             .collect();
-        Ok(Kept { rows, copies, left_out: left_out.len() })
+        Ok(Kept { rows, copies, left_out: left_out.len(), found })
     }
 
     /// Start one named act (`device.add`, `app.add`, `home.main` …) with its arguments: the
@@ -1468,6 +1511,86 @@ impl Account {
         let after = self.state_after(evidence)?;
         self.keeps(&evidence.carried.removed, &evidence.carried.retained, evidence.law_bytes(), after.as_ref())
             .map(drop)
+    }
+
+    /// How much of what this device holds each row of a change keeps, whoever made the rows: a member
+    /// it ends, or a permission to write that it closes. What a row keeps is found as every reader of
+    /// the library will find it, so a row that is not made as this version makes them can't pass for
+    /// one that keeps more, and as of the date the change carries, which is what they judge it by. Refused while this device can't tell, as with a part of the library that
+    /// is not open here.
+    pub fn law_change_keeps(&self, evidence: &LawEvidence) -> Result<Vec<WritingKept>> {
+        type Part = (String, Option<(String, String)>);
+        let of = |row: &Value, name: &str| row[name].as_str().unwrap_or_default().to_owned();
+        let digests = |list: &Value| -> BTreeSet<String> {
+            list.as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_owned)).collect()
+        };
+        let v1 = self.d.auth.state().is_v1();
+        let held = crate::v05::records::walkable(self.d.judgement.records.iter().map(|r| &**r));
+        let carried = &evidence.carried;
+        let mut later: BTreeSet<String> = BTreeSet::new();
+        if !carried.retained.is_empty() {
+            let late = self.d.judgement.records.iter().filter(|r| r.created_ms > evidence.issued_ms);
+            later.extend(late.filter_map(|r| r.digest.clone()));
+            for head in self.live_heads() {
+                if OperationHeader::parse(&head.bytes)?.0.created.1 > evidence.issued_ms {
+                    later.insert(head.digest.clone());
+                }
+            }
+        }
+        let mut theirs: BTreeMap<Part, BTreeSet<String>> = BTreeMap::new();
+        for row in &carried.removed {
+            let heads = row["heads"].as_array().into_iter().flatten();
+            let heads: Vec<_> = heads.map(|h| (of(h, "namespace"), of(h, "digest"))).collect();
+            let member = of(row, "member");
+            let kept = kept_set(&digests(&row["kept"]), &heads, &member, &held, v1).digests;
+            theirs.entry((member, None)).or_insert(kept);
+        }
+        for row in &carried.retained {
+            let (member, namespace) = (of(row, "member"), of(row, "namespace"));
+            let heads: Vec<_> = digests(&row["heads"]).into_iter().map(|d| (namespace.clone(), d)).collect();
+            let mut kept = kept_set(&digests(&row["digests"]), &heads, &member, &held, v1).digests;
+            // Naming a record dated after the change keeps nothing of it.
+            kept.retain(|digest| !later.contains(digest));
+            theirs.entry((member, Some((namespace, of(row, "level"))))).or_insert(kept);
+        }
+        let mut ours: BTreeMap<Part, BTreeSet<String>> = BTreeMap::new();
+        if let Some(law) = evidence.change.law() {
+            let (st, laws) = (self.d.auth.state(), law_bytes(Some(law), &carried.accounts));
+            let next = st.preview_law(law, &carried.accounts);
+            let scopes = self.writing_scopes_at(law, carried, evidence.issued_ms);
+            let found = self.final_writes_at(scopes, &next, evidence.issued_ms, true)?.found;
+            for ((member, namespace, level), records) in found {
+                ours.insert((member, Some((namespace, level.as_str().to_owned()))), records);
+            }
+            for ((member, ..), records) in self.kept_of(&st.members_ended(law, &carried.accounts), laws)?.found {
+                ours.insert((member, None), records);
+            }
+        }
+        // Each is judged by the row of its own level, and told by part: who loses writing there loses
+        // suggesting beside it.
+        let nothing = BTreeSet::new();
+        let mut told: BTreeMap<_, (String, [BTreeSet<&String>; 2], bool)> = BTreeMap::new();
+        let parts: BTreeSet<&Part> = theirs.keys().chain(ours.keys()).collect();
+        for part @ (member, scope) in parts {
+            let (level, [all, lost], unexpected) = told.entry((member, scope.as_ref().map(|(ns, _)| ns))).or_default();
+            if let Some((_, of)) = scope {
+                *level = std::mem::take(level).max(of.clone());
+            }
+            *unexpected |= !ours.contains_key(part);
+            let records = ours.get(part).unwrap_or(&nothing);
+            all.extend(records);
+            lost.extend(records.difference(theirs.get(part).unwrap_or(&nothing)));
+        }
+        Ok(told
+            .into_iter()
+            .map(|((member, namespace), (level, [all, lost], unexpected))| WritingKept {
+                member: member.clone(),
+                scope: namespace.map(|namespace| (namespace.clone(), level)),
+                kept: all.len() - lost.len(),
+                lost: lost.len(),
+                unexpected,
+            })
+            .collect())
     }
 
     /// The library once a change that says what is kept of writing is in force.

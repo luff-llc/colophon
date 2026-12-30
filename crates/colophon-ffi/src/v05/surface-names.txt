@@ -160,6 +160,9 @@ AccountEngine.readers_json
 AccountEngine.receipted_by
 AccountEngine.record_due
 AccountEngine.record_verdict
+AccountEngine.recorded
+AccountEngine.recording_changes
+AccountEngine.recording_request
 AccountEngine.refresh
 AccountEngine.refused_stands
 AccountEngine.rejudged
@@ -177,6 +180,7 @@ AccountEngine.save_for_next_open
 AccountEngine.session_account
 AccountEngine.set_app
 AccountEngine.set_read_scope
+AccountEngine.signed_up_to
 AccountEngine.slots
 AccountEngine.source_faults
 AccountEngine.stale_live
@@ -228,6 +232,7 @@ AccountRequest.finish
 AccountRequest.prepare
 AccountRequest.step
 ChangeOffer.answered
+ChangeOffer.changes
 ChangeOffer.end
 ChangeOffer.next
 HomeStream.attempts

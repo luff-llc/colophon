@@ -266,11 +266,16 @@ extension DeviceLibraryFlow {
         asking.appAge = LibraryAppAge(reads: appReads ?? waitingRequests.first { $0.id == request.id }?.appReads,
                                       needs: await libraryNeeds(in: session))
         asking.asksForMore = request.asksForMore
-        if kind == .agent {
+        let limits = request.limits
+        asking.writes = limits.writes; asking.hasConditions = limits.conditions
+        do {
             guard let records = try? request.readRecords() else { return nil }
             for record in records where record.access == "write" || record.access == "propose" {
-                guard let defaults = try? accountAgentDefaultKinds(namespace: record.namespace, access: record.access) else { return nil }
                 let kinds = record.kinds ?? []
+                // An agent always says what it may do; a device or an app where its request limits it.
+                if kind != .agent, kinds.isEmpty { continue }
+                let usual = kind == .agent ? try? accountAgentDefaultKinds(namespace: record.namespace, access: record.access) : kinds
+                guard let defaults = usual else { return nil }
                 asking.operations.append(.init(namespace: record.namespace, suggests: record.access == "propose",
                                                usual: kinds.filter { defaults.contains($0) },
                                                extra: kinds.filter { !defaults.contains($0) }))
@@ -480,7 +485,11 @@ extension DeviceLibraryFlow {
                 // The other device reads its admission from the home: until the change is there, it keeps waiting.
                 sent = await session.sync() == .synced
             }
-            if !answered.servicesLeftOut.isEmpty || answered.asksForMore {
+            // Rules that make changes wait: nothing is let in yet, whatever else there is to say.
+            let waits = session.notices.waiting.filter { $0.admits.contains { $0.id == asking.id } }.min { $0.dueMs < $1.dueMs }
+            if let waits {
+                notice = LibraryNotice(kind: .letInWaits(name: asking.name, due: Self.date(waits.dueMs)))
+            } else if !answered.servicesLeftOut.isEmpty || answered.asksForMore {
                 notice = LibraryNotice(kind: .letInWithLess(name: asking.name, sent: sent))
             } else if !sent {
                 notice = LibraryNotice(kind: .letInNotSent(name: asking.name))

@@ -6761,6 +6761,11 @@ fn a_fork_is_settled_by_a_change_of_law() {
     assert!(!a2.law_votes_suffice(evidence.change(), std::slice::from_ref(&home)).unwrap());
     let told = a2.law_change_json(&evidence).unwrap();
     assert_eq!(a1.law_change_from(&told, &f.p).unwrap().change(), evidence.change());
+    let view = a1.law_change_preview(&a1.law_change_from(&told, &f.p).unwrap()).unwrap();
+    let settles = &view.value["settles"];
+    assert_eq!((&settles["kept"][0]["id"], &settles["dropped"][0]["id"]), (&json!(kept.1), &json!(digest_of(&entries[1]))));
+    assert!(view.text.contains("Dropped, as if they had never been made"), "{}", view.text);
+    assert!(view.value.get("cancels").is_none());
     signs(&mut a2, evidence);
     assert_eq!(a2.status().code, "ok", "it takes effect at once: {:?}", a2.status());
     assert_eq!(a2.head().0, place + 1);
@@ -7451,6 +7456,174 @@ fn a_held_change_does_not_put_out_someone_let_in_since_unsaid() {
     let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
     run(&mut f.account, &f.host, enact);
     assert!(f.account.members().iter().all(|m| m.member.id != reader || m.member.revoked_at.is_some()));
+}
+
+/// Whoever signs with the first owner is told how many records the change keeps and loses, from their own copy.
+#[test]
+fn whoever_signs_too_learns_what_a_change_would_lose() {
+    for (act, scope) in [("device.remove", None), ("member.limit", Some(("notes".to_owned(), "write".to_owned())))] {
+        let (mut f, writer) = with_writer();
+        for (id, title) in [("two", "Two"), ("three", "Three")] {
+            member_writes(&mut f, &writer, id, title);
+        }
+        let args = match act {
+            "device.remove" => json!({"key": writer}),
+            _ => json!({"member": writer, "scope": {"notes": "read"}}),
+        };
+        let told = |f: &Fixture| {
+            let evidence = f.account.begin_act(act, &args, vec![], std::slice::from_ref(&f.d), None).unwrap();
+            f.account.law_change_json(&evidence).unwrap()
+        };
+        let reads = |f: &Fixture, told: &Value| {
+            let evidence = f.account.law_change_from(told, &f.p).unwrap();
+            let rows = f.account.law_change_keeps(&evidence).unwrap();
+            assert!(rows.len() == 1 && rows[0].member == writer && rows[0].scope == scope, "{rows:?}");
+            (rows[0].kept, rows[0].lost)
+        };
+        let mut change = told(&f);
+        let (kept, lost) = reads(&f, &change);
+        assert!(kept >= 2 && lost == 0, "{kept} {lost}");
+        // This copy has one the other hadn't.
+        member_writes(&mut f, &writer, "late", "Late one");
+        assert_eq!(reads(&f, &change), (kept, 1));
+        assert_eq!(reads(&f, &told(&f)), (kept + 1, 0));
+        // One that keeps nothing loses all of it.
+        let part = if scope.is_some() { "retained" } else { "removed" };
+        for list in ["kept", "digests", "heads"] {
+            if let Some(list) = change[part][0].get_mut(list) {
+                *list = json!([]);
+            }
+        }
+        assert_eq!(reads(&f, &change), (0, kept + 1));
+    }
+}
+
+/// Whatever the rows of a change look like, the count told beside them is what is there once it is made.
+#[test]
+fn what_a_change_is_said_to_keep_is_what_stays() {
+    type Craft<'a> = &'a dyn Fn(&mut Value, &str);
+    let digest_of = |head: &Value| head.as_str().or_else(|| head["digest"].as_str()).unwrap().to_owned();
+    let as_made: Craft = &|_, _| {};
+    let newest_listed: Craft = &|change, part| {
+        let row = &mut change[part][0];
+        let heads: Vec<String> = row["heads"].as_array().unwrap().iter().map(digest_of).collect();
+        let list = if part == "removed" { "kept" } else { "digests" };
+        let mut listed: Vec<String> = serde_json::from_value(row[list].clone()).unwrap();
+        listed.extend(heads);
+        listed.sort();
+        (row[list], row["heads"]) = (json!(listed), json!([]));
+    };
+    let heads_elsewhere: Craft = &|change, part| {
+        for head in change[part][0]["heads"].as_array_mut().unwrap() {
+            if part == "removed" {
+                head["namespace"] = json!("tasks");
+            }
+        }
+    };
+    let dated_before: Craft = &|change, _| change["issued"] = json!(change["issued"].as_i64().unwrap() - 60_000);
+    let titles = ["Plans", "Two", "Three", "Four"];
+    for (act, part) in [("device.remove", "removed"), ("member.limit", "retained")] {
+        for (craft, stay) in
+            [(as_made, [4, 4]), (newest_listed, [1, 1]), (heads_elsewhere, [0, 4]), (dated_before, [4, 3])]
+        {
+            let (mut f, writer) = with_writer();
+            for (id, title) in [("two", "Two"), ("three", "Three")] {
+                member_writes(&mut f, &writer, id, title);
+            }
+            f.account.advance(f.account.now_ms() + 120_000).unwrap();
+            member_writes(&mut f, &writer, "four", "Four");
+            let args = match act {
+                "device.remove" => json!({"key": writer}),
+                _ => json!({"member": writer, "scope": {"notes": "read"}}),
+            };
+            let evidence = f.account.begin_act(act, &args, vec![], std::slice::from_ref(&f.d), None).unwrap();
+            let mut change = f.account.law_change_json(&evidence).unwrap();
+            craft(&mut change, part);
+            let evidence = f.account.law_change_from(&change, &f.p).unwrap().as_made();
+            let rows = f.account.law_change_keeps(&evidence).unwrap();
+            let proofs = f.host.vote(&evidence);
+            let action = f.account.begin_law(evidence, proofs).unwrap();
+            run(&mut f.account, &f.host, action);
+            let there = titles.iter().filter(|title| notebooks(&f).contains(**title)).count();
+            assert_eq!(there, stay[usize::from(part == "retained")], "{act}");
+            assert_eq!((rows.len(), rows[0].kept, rows[0].lost), (1, there, titles.len() - there), "{act}");
+        }
+    }
+}
+
+/// Has both owners' halves of a change as `told` made here, and says how its rows were counted before.
+fn complete_as_told(f: &mut Fixture, told: &Value) -> Vec<colophon_core::v05::account::WritingKept> {
+    let evidence = f.account.law_change_from(told, &f.p).unwrap().as_made();
+    let rows = f.account.law_change_keeps(&evidence).unwrap();
+    let evidence = prove_keys(&f.host, evidence);
+    let proofs = f.host.vote(&evidence);
+    let action = f.account.begin_law(evidence, proofs).unwrap();
+    run(&mut f.account, &f.host, action);
+    rows
+}
+
+/// Readers judge a change by the date it carries, which may be a little ahead of the clock here: an
+/// end that comes in between counts, whether the rules or the member's own terms set it.
+#[test]
+fn what_a_change_loses_is_counted_at_the_date_it_carries() {
+    for by_rule in [true, false] {
+        let (mut f, writer) = with_writer();
+        let until = if by_rule {
+            limit_writer(&mut f, &writer, 2, "write");
+            (f.account.now_ms() + 2 * HOUR) / 1000 * 1000
+        } else {
+            T0 + 7 * 24 * HOUR
+        };
+        member_writes(&mut f, &writer, "b2", "Second");
+        f.account.advance(until - 30_000).unwrap();
+        let id = f.host.identity(61);
+        let key = f.host.raw_controller(&id, "Tablet", &["approve"]);
+        let args = json!({"key": key, "standing": "owner"});
+        let evidence = f.account.begin_act("device.add", &args, vec![], std::slice::from_ref(&f.d), None).unwrap();
+        let mut told = f.account.law_change_json(&evidence).unwrap();
+        let row = |level: &str| json!({"member": writer, "namespace": "notes", "level": level, "digests": [], "heads": []});
+        told["retained"] = json!([row("write"), row("propose")]);
+        // While the writer still may, a change that ends nothing has no word to say of it.
+        let early = f.account.law_change_from(&told, &f.p).unwrap();
+        let rows = f.account.law_change_keeps(&early).unwrap();
+        assert!(rows.len() == 1 && rows[0].unexpected && (rows[0].kept, rows[0].lost) == (0, 0), "{rows:?}");
+        told["issued"] = json!(until + 1_000);
+        assert_eq!(shown(&f), [true, true, false]);
+        let rows = complete_as_told(&mut f, &told);
+        assert_eq!(shown(&f), [false; 3]);
+        assert!(rows.len() == 1 && !rows[0].unexpected && (rows[0].kept, rows[0].lost) == (0, 2), "{rows:?}");
+    }
+}
+
+/// A record dated ahead of the clock here, by a little or a lot, is lost where a change ends writing, and is counted.
+#[test]
+fn what_is_dated_ahead_counts_among_what_a_change_loses() {
+    for (act, minutes, left) in
+        [("member.limit", 11, 2), ("member.limit", 5, 2), ("device.remove", 11, 3), ("device.remove", 5, 3)]
+    {
+        let (mut f, writer) = with_writer();
+        member_writes(&mut f, &writer, "b2", "Second");
+        let args = match act {
+            "device.remove" => json!({"key": writer}),
+            _ => json!({"member": writer, "scope": {"notes": "read"}}),
+        };
+        let evidence = f.account.begin_act(act, &args, vec![], std::slice::from_ref(&f.d), None).unwrap();
+        let mut told = f.account.law_change_json(&evidence).unwrap();
+        let mut session = member_session(&f, &writer);
+        session.advance(session.now_ms() + minutes * 60_000).unwrap();
+        let wrote = write_note(&mut session, &mut f.host, "b3", "Third");
+        let now = f.account.now_ms();
+        f.account.merge(Incoming { objects: Objects::default(), records: wrote.records }, now).unwrap();
+        assert_eq!(shown(&f), [true; 3]);
+        if act == "device.remove" || minutes == 11 {
+            // As an honest computer that holds it makes the change.
+            let evidence = f.account.begin_act(act, &args, vec![], std::slice::from_ref(&f.d), None).unwrap();
+            told = f.account.law_change_json(&evidence).unwrap();
+        }
+        let rows = complete_as_told(&mut f, &told);
+        let there = shown(&f).iter().filter(|there| **there).count();
+        assert_eq!((there, rows[0].kept, rows[0].lost), (left, left, 3 - left), "{act} {minutes}: {rows:?}");
+    }
 }
 
 /// Someone who loses access writes between the moment a change is made and the moment it is done.
@@ -8616,6 +8789,25 @@ fn a_waiting_admission_says_whether_it_does_more() {
     assert_eq!(told(&mut f, &[add.clone(), more]), None);
     let delay = ("delay.set".to_owned(), json!({"seconds": 60, "veto": {"key": f.d}}));
     assert_eq!(told(&mut f, &[add, delay]), None);
+}
+
+/// A waiting change says which rules it changes, and leaves to their own lines the keys that come and go.
+#[test]
+fn a_waiting_change_names_the_rules_it_changes() {
+    let mut f = create(&["notes"]);
+    appoint_home(&mut f);
+    let me = f.d.clone();
+    let set = |seconds: u64| json!({"seconds": seconds, "veto": {"key": me}});
+    do_act(&mut f, "delay.set", set(3600));
+    assert!(do_act(&mut f, "delay.set", set(0)));
+    let rules = f.account.law_waiting()[0].rules.clone();
+    assert!(rules.len() == 1 && rules[0].starts_with("a change of the rules waits: "), "{rules:?}");
+    let id = f.host.identity(61);
+    let key = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(do_act(&mut f, "device.add", json!({"key": key, "standing": "owner"})));
+    let waiting = f.account.law_waiting();
+    let adds = waiting.iter().find(|w| w.adds_owners == [id.clone()]).unwrap();
+    assert!(adds.rules.is_empty(), "{:?}", adds.rules);
 }
 
 /// Owners who decide together: `f.d` and the key this returns.

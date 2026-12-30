@@ -383,6 +383,7 @@ class LibraryFlowWords(
         is LibraryFlowNotice.ChangesLost -> changesLost(kind.second) { kind.names[it] ?: "A device" }.let { "${it.title}. ${it.lines.joinToString(" ")}" }
         LibraryFlowNotice.ChangeStaysWaiting -> "The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again."
         LibraryFlowNotice.ChangeReadsDifferently -> "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
+        LibraryFlowNotice.WaitingChanged -> "What waits changed since you read it, so nothing was stopped. Read all of it again, then stop it."
         LibraryFlowNotice.ChangeNoLongerWaits -> "That change isn’t waiting any more: it took effect, or someone stopped it."
         LibraryFlowNotice.ChangeNotFinishedHere -> "$capitalThisDevice can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
@@ -412,6 +413,7 @@ class LibraryFlowWords(
         is LibraryFlowNotice.LetInNotSent -> "${kind.name} was let in, but the change hasn’t reached your library’s home yet. It gets in once $thisDevice syncs."
         is LibraryFlowNotice.LetInWithLess -> "“${kind.name}” was let in, but not with everything it asked for." +
             if (kind.sent) "" else " It gets in once $thisDevice syncs."
+        is LibraryFlowNotice.LetInWaits -> "“${kind.name}” isn’t in yet. Your library’s own rules make this change wait; it takes effect ${at(kind.untilMs)}. Until then you can stop it."
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
         is LibraryFlowNotice.CompareCheckFirst -> "Not let in yet. First check that “${kind.name}” shows the same as $thisDevice."
         is LibraryFlowNotice.JoiningCheckDiffered -> "The two devices didn’t show the same, so $thisDevice stopped asking. " +
@@ -466,7 +468,7 @@ class LibraryFlowWords(
         const val homes = "Homes"
         const val waitingChanges = "Waiting Changes"
         const val finishChange = "Finish This Change"          // finishChange(change)
-        const val stopChange = "Stop This Change"              // stopChanges()
+        const val stopChange = "Stop This Change"              // stopChanges(waitingChanges)
         const val letDeviceIn = "Let a Device In"
         const val addPasskey = "Add Passkey"
         const val addSecurityKey = "Add Security Key"
@@ -638,6 +640,7 @@ class LibraryFlowWords(
         if (does.givesMore.isNotEmpty()) add("Gives more access to ${list(does.givesMore, someone)}.")
         if (does.changesHomes) add("Changes the homes that keep your library.")
         if (does.newHomes.isNotEmpty()) add("Adds a home at ${names(does.newHomes, "and")}.")
+        for (rule in does.rules) add("Changes a rule: $rule.")
         if (does.mayDoMore) add("It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here.")
     }
     private fun party(p: LibraryWaitingChange.Party, kind: String): String =
@@ -700,6 +703,16 @@ class LibraryFlowWords(
         if (h.unreachable) add("not answering")
     }.joinToString(" · ")
 
+    private fun operations(o: DeviceAsking.Operations): List<String> {
+        if (o.usual.isEmpty() && o.extra.isEmpty()) return listOf(
+            if (o.suggests) "No limit on what it could suggest in ${o.namespace}. You still approve each suggestion."
+            else "No limit on what it could do in ${o.namespace}, also beyond what an agent usually gets.")
+        val what = if (o.suggests) "suggest" else "do"
+        return listOfNotNull(
+            o.usual.takeIf { it.isNotEmpty() }?.let { "In ${o.namespace} it could $what: ${it.joinToString(", ")}." },
+            o.extra.takeIf { it.isNotEmpty() }?.let { "Beyond what an agent usually gets, in ${o.namespace} it could $what: ${it.joinToString(", ")}." })
+    }
+
     fun asking(a: DeviceAsking, nowMs: Long = System.currentTimeMillis()): Screen {
         val what = when (a.kind) {
             DeviceAsking.Kind.DEVICE -> "A device calling itself “${a.name}”"
@@ -715,6 +728,9 @@ class LibraryFlowWords(
             a.changes.takeIf { it.isNotEmpty() }?.let { "It could change ${it.joinToString(", ")}." },
             a.suggests.takeIf { it.isNotEmpty() }?.let { "It could suggest changes to ${it.joinToString(", ")}; you approve them." },
             readOnly(a.reads, a.changes, a.suggests).takeIf { it.isNotEmpty() }?.let { "It could read ${it.joinToString(", ")}." },
+            *a.operations.flatMap(::operations).toTypedArray(),
+            a.writes?.let { "It could make at most $it ${if (it == 1L) "change" else "changes"} in all." },
+            "Its request sets conditions on its own access. They can only limit it.".takeIf { a.hasConditions },
             *notGiven.toTypedArray(),
             a.endsMs?.let { "Its access ends ${onDay(it, nowMs)}." } ?: "Its access has no end until you remove it.",
             "Only let it in if you just asked for this on your own device.",

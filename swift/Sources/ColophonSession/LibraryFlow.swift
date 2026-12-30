@@ -426,6 +426,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// It was let in without everything it asked for: a service the screen didn't allow, or something never given here.
         /// Not `sent`: it gets in once this device syncs.
         case letInWithLess(name: String, sent: Bool)
+        /// The library's own rules make letting it in wait, until `due`. Until then it can be stopped with the changes that wait.
+        case letInWaits(name: String, due: Date)
         /// It asks only for services, and none was allowed (`DeviceAsking.allowedServices`): it was not let in, and the
         /// request can still be answered.
         case noServiceAllowed(name: String)
@@ -706,6 +708,8 @@ public struct LibraryWaitingChange: Sendable, Equatable, Identifiable {
         public var changesHomes = false
         /// The hosts of the homes it lets in.
         public var newHomes: [String] = []
+        /// What it does to the library's rules beside that, each in words.
+        public var rules: [String] = []
         public var isRecovery = false
         /// Nothing here proves that this is all: it may change other rules of the library too.
         public var mayDoMore = true
@@ -725,6 +729,7 @@ public struct LibraryWaitingChange: Sendable, Equatable, Identifiable {
                 let host = URL(string: endpoint)?.host() ?? endpoint
                 if !newHomes.contains(host) { newHomes.append(host) }
             }
+            rules = change.rules
             isRecovery = change.recovery
             // The one proof the core gives that a change does nothing beside what its fields name.
             mayDoMore = !change.removesKeyOnly
@@ -772,6 +777,10 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
         let extra: [String]
     }
     var operations: [OperationScope] = []
+    /// How many changes it may make in all; nil: no limit.
+    var writes: UInt64?
+    /// Its request sets conditions on its own access. They only limit it.
+    var hasConditions = false
     /// Whether the asking app is new enough for this library, to say before the person allows it. It stops nothing: `allow`
     /// works all the same. Its words are `LibraryFlowWords.appAge(_:)`.
     public var appAge: LibraryAppAge = .fine

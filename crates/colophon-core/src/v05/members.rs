@@ -135,6 +135,17 @@ pub struct Request {
 pub const JOIN_REQUEST_LIFETIME_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 impl Request {
+    /// What it asks to be: `device`, `app`, `agent` or `server`, or a kind this version doesn't know.
+    pub fn kind_name(&self) -> &str {
+        match &self.kind {
+            MemberKind::Device => "device",
+            MemberKind::App => "app",
+            MemberKind::Agent => "agent",
+            MemberKind::Server => "server",
+            MemberKind::Unknown(other) => other,
+        }
+    }
+
     /// When this request stops being one a device allows (`created` + [`JOIN_REQUEST_LIFETIME_MS`]), for a
     /// device's request; `None` for an app's, agent's or server's, which keep no such end.
     pub fn join_ends_ms(&self) -> Option<i64> {

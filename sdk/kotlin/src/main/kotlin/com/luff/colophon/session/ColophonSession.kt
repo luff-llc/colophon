@@ -682,8 +682,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      */
     suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false) =
         syncMutex.withLock { owner { worker.enactChange(id, keeping, asSigned) } }
-    /** Calls off every waiting change of law. */
-    suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
+    /**
+     * Calls off every waiting change of law, all at once. [only]: the IDs of those the person read (`notices.waiting`). When another
+     * one waits by then, or none does, it throws [SessionError.WaitingChanged] and nothing is called off.
+     */
+    suspend fun cancelChanges(only: List<String>? = null) = syncMutex.withLock { owner { worker.cancelChanges(only) } }
     /**
      * Lets in `homes`, and with `adding` adds that key (a passkey, say, with roles APPROVE and CONTROL), in ONE change of law
      * the owner signs with the new key's own proof. It takes effect at once: the new key then builds its own slot, so it

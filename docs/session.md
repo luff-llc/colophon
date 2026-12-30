@@ -396,7 +396,7 @@ refused:revoked` at the door, or refused by its own check once it has synced the
   that may. When another one waits by then, or none does, it throws `SessionError.waitingChanged`, calls nothing off, and `waiting` has what
   waits now. It returns `StoppedChanges`: those of `only` that no longer waited (`gone`: each took effect, or someone called it off), whether the
   homes have the stop (`isAtHome`; until then what waited can still take effect), and whether something else waits by now (`moreWaits`). After `waitingChanged` offer
-  `cancelAllChanges()` (Kotlin and JavaScript have only this one, as `cancelChanges()`) too, which calls off whatever waits, read or not, so that nobody who keeps making changes can hold off a stop. The entry
+  `cancelAllChanges()` (in Kotlin and JavaScript, `cancelChanges()` with no list) too, which calls off whatever waits, read or not, so that nobody who keeps making changes can hold off a stop. The entry
   that calls changes off names none of them, but it goes on from the changes this device has. When another device recorded one that this one hasn't received yet,
   the homes refuse the stop (`changeRefused("fork")`) and nothing is called off; `cancelAllChanges()` then syncs and signs again, a few times. Where no home answers, one of the two comes second
   later, and the device that made it says so (`cameSecond`). `enactChange(_:)` puts one in

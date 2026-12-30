@@ -3063,6 +3063,48 @@ fn what_a_grant_with_an_end_allows_happens_once_the_home_has_recorded_it() {
     assert!(faults.is_empty() && is_in(&owner, &agent), "{faults:?}");
 }
 
+/// An app opens an engine for one change and never syncs with it.
+#[test]
+fn an_engine_that_never_syncs_has_its_change_recorded_before_it_ends() {
+    let (mut s, ci, mut e, src) = approver(NOW + HOUR);
+    let agent = lets_an_agent_in(&mut s, &ci, &mut e, &src, NOW);
+    // No answer, or a refusal: nothing happened, and what was dropped is named.
+    for (answer, why) in [
+        (None, "noAnswer"),
+        (Some(Response { status: 409, headers: vec![], body: b"{}".to_vec() }), "fork"),
+        (Some(Response { status: 503, headers: vec![], body: vec![] }), "unavailable"),
+        (Some(Response { status: 200, headers: vec![], body: b"{}".to_vec() }), "unavailable"),
+    ] {
+        let waits = e.awaits_recording().unwrap();
+        let request = e.recording_request().unwrap().unwrap();
+        assert!(request.url.ends_with("/authority") && request.home == s.home);
+        let OfferEnd::Refused { code, keep, dropped } = e.recorded(answer.as_ref()).unwrap() else { panic!("{why}") };
+        assert!(code == why && keep.is_empty() && dropped[0].digest == waits, "{code}");
+        assert!(e.awaits_recording().is_none() && e.recording_request().unwrap().is_none() && !is_in(&e, &agent));
+        lets_an_agent_in(&mut s, &ci, &mut e, &src, NOW);
+    }
+    let request = e.recording_request().unwrap().unwrap();
+    let answer = s.sim.answer(&s.f.host, &request, NOW + 1_000);
+    let OfferEnd::Keep(stores) = e.recorded(Some(&answer)).unwrap() else { panic!("the home took it") };
+    assert!(is_in(&e, &agent) && e.recording_request().unwrap().is_none());
+    // Only the home's signature says for good what it holds.
+    assert_eq!(e.signed_up_to(&s.home, &answer), Some(e.account().head().0));
+    let mut bare: Value = serde_json::from_slice(&answer.body).unwrap();
+    bare.as_object_mut().unwrap().remove("head").unwrap();
+    let bare = Response { body: bare.to_string().into_bytes(), ..answer.clone() };
+    assert_eq!(e.signed_up_to(&s.home, &bare), None);
+    assert_eq!(e.signed_up_to(&agent, &answer), None);
+    // What it stored is enough to open again.
+    assert!(stores.iter().any(|(path, _)| path.starts_with("authority/")), "{:?}", stores.iter().map(|s| &s.0).collect::<Vec<_>>());
+    for (path, bytes) in stores {
+        src.put(&path, bytes);
+    }
+    let options = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+        .with_modules(support::data_modules::registry());
+    let id = colophon_core::v05::account::Identity::Controller(ci);
+    assert!(is_in(&Engine::open(src.clone(), src.listing(), id, options, None, NOW + 2_000).unwrap(), &agent));
+}
+
 #[test]
 fn what_the_home_records_after_the_grant_has_ended_never_happens() {
     let (mut s, ci, mut e, src) = approver(NOW + 60_000);

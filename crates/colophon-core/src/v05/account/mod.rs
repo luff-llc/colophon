@@ -171,7 +171,7 @@ pub use intake::WaitingLimits;
 pub use action::{
     admitted_request, check_added_roles, new_key_statement, proven_key, read_offered_key, ActionInfo,
     Admission, CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence,
-    LawStatement, PendingAction, SignerChoice, UnprovenKey,
+    LawStatement, PendingAction, SignerChoice, UnprovenKey, WritingKept,
 };
 #[cfg(feature = "v5-writers")]
 pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};

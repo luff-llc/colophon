@@ -999,7 +999,7 @@ impl Wire for SimHome {
     }
 }
 impl SimHome {
-    fn answer(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+    pub fn answer(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
         let rest = req
             .url
             .strip_prefix(&self.base)
