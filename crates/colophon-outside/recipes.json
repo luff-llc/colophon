@@ -23,7 +23,41 @@
         "key": {
           "header": "X-Gitea-Delivery"
         }
-      }
+      },
+      "reads": [
+        "activitypub.person",
+        "admin.cron-list",
+        "admin.unadopted-list",
+        "issue.subscriptions",
+        "issue.tracked-times",
+        "notification.notify-get-*",
+        "notification.notify-new-available",
+        "organization.org-get",
+        "organization.org-get-*",
+        "organization.org-is-*",
+        "organization.org-list-*",
+        "organization.team-search",
+        "repository.actions-get-*",
+        "repository.actions-list-*",
+        "repository.repo-check-*",
+        "repository.repo-compare-*",
+        "repository.repo-download-*",
+        "repository.repo-get",
+        "repository.repo-get-*",
+        "repository.repo-list-*",
+        "repository.repo-new-pin-allowed",
+        "repository.repo-pull-request-is-merged",
+        "repository.repo-search",
+        "repository.repo-signing-key",
+        "repository.repo-tracked-times",
+        "repository.repo-validate-*",
+        "repository.topic-search",
+        "repository.user-current-check-*",
+        "user.current-check-*",
+        "user.current-get-*",
+        "user.current-list-*",
+        "user.current-tracked-times"
+      ]
     }
   },
   "github": {
@@ -51,7 +85,39 @@
         "key": {
           "header": "X-GitHub-Delivery"
         }
-      }
+      },
+      "reads": [
+        "codespaces.codespace-machines-for-authenticated-user",
+        "codespaces.pre-flight-with-repo-for-authenticated-user",
+        "codespaces.repo-machines-for-authenticated-user",
+        "copilot.copilot-content-exclusion-for-organization",
+        "copilot.copilot-enterprise-one-day-usage-metrics",
+        "copilot.copilot-enterprise-repos-one-day-report",
+        "copilot.copilot-enterprise-usage-metrics",
+        "copilot.copilot-enterprise-user-teams-one-day-report",
+        "copilot.copilot-organization-one-day-usage-metrics",
+        "copilot.copilot-organization-repos-one-day-report",
+        "copilot.copilot-organization-usage-metrics",
+        "copilot.copilot-organization-user-teams-one-day-report",
+        "copilot.copilot-organization-users-one-day-usage-metrics",
+        "copilot.copilot-organization-users-usage-metrics",
+        "copilot.copilot-users-one-day-usage-metrics",
+        "copilot.copilot-users-usage-metrics",
+        "dependabot.repository-access-for-enterprise",
+        "dependabot.repository-access-for-org",
+        "meta.root",
+        "orgs.custom-properties-for-repos-get-*",
+        "orgs.external-properties-for-repos-get-*",
+        "repos.codeowners-errors",
+        "repos.custom-properties-for-repos-get-repository-values",
+        "search.code",
+        "search.commits",
+        "search.issues-and-pull-requests",
+        "search.labels",
+        "search.repos",
+        "search.topics",
+        "search.users"
+      ]
     }
   },
   "gmail": {
@@ -96,7 +162,10 @@
         "freebusy.query": {
           "does": "read"
         }
-      }
+      },
+      "reads": [
+        "events.instances"
+      ]
     }
   },
   "google-drive": {
@@ -152,6 +221,17 @@
       },
       "without": [
         "token"
+      ],
+      "reads": [
+        "conversations.members",
+        "conversations.replies",
+        "dnd.team-info",
+        "search.messages",
+        "team.access-logs",
+        "team.billable-info",
+        "team.integration-logs",
+        "users.conversations",
+        "users.identity"
       ]
     }
   }

@@ -1,7 +1,7 @@
 //! A service document: what an outside app can do, and the exact request each action makes.
 //!
 //! ```json
-//! {"format": "colophon/service/1", "service": "shelf", "title": "Shelf",
+//! {"format": "outside-service.1", "service": "shelf", "title": "Shelf",
 //!  "at": "https://api.shelf.example/v1", "auth": {"kind": "key", "in": "header", "name": "Authorization", "before": "Bearer "},
 //!  "actions": {"notes.create": {"does": "write", "title": "Write a note", "method": "POST", "path": "/shelves/{shelf}/notes",
 //!     "body": "json", "takes": {"shelf": {"in": "path", "type": "string", "needed": true},
@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 /// What a service document says it is.
-pub const FORMAT: &str = "colophon/service/1";
+pub const FORMAT: &str = "outside-service.1";
 /// The most actions in one document.
 const MAX_ACTIONS: usize = 4_000;
 
@@ -286,11 +286,11 @@ pub fn origin(url: &str) -> &str {
     &url[..end]
 }
 
-/// The `{names}` of a path, or none if it isn't one.
+/// The `{names}` of a path, or none if it isn't one. A `%` could hide a `..` or a `/`.
 fn names_in(path: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let mut rest = path.strip_prefix('/')?;
-    if rest.split('/').any(|p| matches!(p, "." | "..")) || !path.bytes().all(|b| b.is_ascii_graphic() && !b"?#\\".contains(&b)) {
+    if rest.split('/').any(|p| matches!(p, "." | "..")) || !path.bytes().all(|b| b.is_ascii_graphic() && !b"?#%\\".contains(&b)) {
         return None;
     }
     while let Some(open) = rest.find('{') {

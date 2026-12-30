@@ -350,10 +350,15 @@ fn run_words(run: &Value, agent: &str, connection: &str) -> String {
         match run["does"].as_str() { Some("delete") => "deletes", Some("read") => "reads", _ => "changes" }, run["to"].as_str().unwrap_or_default());
     for (name, value) in input.as_object().into_iter().flatten() {
         let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-        out.push_str(&format!("  {name}: {}\n", value.replace('\n', "\n    ")));
+        out.push_str(&format!("  {}: {}\n", seen(name), seen(&value).replace('\n', "\n    ")));
     }
     out.push_str(&format!("  run {}", run["id"].as_str().unwrap_or_default()));
     out
+}
+
+/// A text with what doesn't show in it named, such as `<U+200B>`, so that the person sees all they say yes to.
+fn seen(text: &str) -> String {
+    text.chars().map(|c| if colophon_core::v05::names::invisible(c) { format!("<U+{:04X}>", u32::from(c)) } else { c.into() }).collect()
 }
 
 /// The runs that wait for an answer, with who wants them.

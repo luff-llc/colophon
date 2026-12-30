@@ -19,13 +19,13 @@ use colophon_outside::service::{Action, Does, Request, Service};
 use colophon_outside::find;
 use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How old the keeper's copy of the library may be when it decides, and how old when the home can't be reached.
 const FRESH_MS: i64 = 3_000;
@@ -38,9 +38,23 @@ const SOON_MS: i64 = 15 * 60_000;
 const FILES_MS: i64 = 1_000;
 /// The most a request to the keeper may hold.
 const MAX_BODY: usize = 1 << 20;
-/// The most requests open at once, and the most of them that wait for an app.
+/// The most requests that wait for their answer at once, and the most of them that wait for an app.
 const MAX_OPEN: usize = 64;
 const MAX_ACTING: usize = 16;
+/// How long a whole request may take to come in, and how many may be coming in at once. One more, and the oldest of
+/// them is let go: whoever sends at once is done long before, so connections that only stand there keep nobody out.
+const COMES_IN: Duration = Duration::from_secs(10);
+const MAX_COMING: usize = 32;
+/// What one agent may ask of the keeper in a minute, and have done or judged in one connection.
+const ASKS_A_MINUTE: usize = 240;
+const RUNS_A_MINUTE: usize = 60;
+/// What one agent's requests in one connection may add to the library in an hour, in bytes: it stays there for good.
+const WRITES_AN_HOUR: usize = 4 << 20;
+/// The most of its requests in one connection that wait for the person at once, and the most they hold together.
+const MAX_WAITING: usize = 20;
+const MAX_WAITING_BYTES: usize = 1 << 20;
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 3_600_000;
 /// The answers to recorded runs, kept here for the agent to come back for.
 const RESULTS: &str = "results.json";
 const MAX_RESULTS: usize = 100;
@@ -80,6 +94,52 @@ struct Ready {
     hook: Option<String>,
 }
 
+/// A run that waits for the person.
+struct Wait {
+    since: i64,
+    /// The agent and the connection.
+    of: String,
+    size: usize,
+}
+
+impl Wait {
+    fn new(since: i64, run: &Value) -> Self {
+        let text = |k: &str| run[k].as_str().unwrap_or_default();
+        Self { since, of: whose(text("agent"), text("connection")), size: size(run) }
+    }
+}
+
+fn whose(agent: &str, connection: &str) -> String {
+    format!("{agent} {connection}")
+}
+
+/// What a run adds to the library, near enough.
+fn size(run: &Value) -> usize {
+    ["input", "to"].iter().map(|k| run[*k].as_str().map_or(0, str::len)).sum::<usize>() + 1_000
+}
+
+/// What was used of an allowance, by name, in stretches of time that begin with the first use.
+#[derive(Default)]
+struct Used(BTreeMap<String, (i64, usize)>);
+
+impl Used {
+    /// Takes `n` of `most` in `span`, or says in how many seconds there is more.
+    fn take(&mut self, name: String, n: usize, most: usize, span: i64, now: i64) -> Result<(), i64> {
+        // A clock that was set back begins a new stretch.
+        self.0.retain(|_, (since, _)| (0..HOUR_MS).contains(&(now - *since)));
+        let (since, used) = self.0.entry(name).or_insert((now, 0));
+        if now - *since >= span {
+            (*since, *used) = (now, 0);
+        }
+        // The first always passes: something larger than the whole allowance would wait for ever.
+        if *used > 0 && *used + n > most {
+            return Err(((*since + span - now) / 1_000).max(1));
+        }
+        *used += n;
+        Ok(())
+    }
+}
+
 struct Keeper<'e> {
     env: &'e mut Env,
     s: Session,
@@ -95,8 +155,11 @@ struct Keeper<'e> {
     looked: i64,
     /// The reading of the library that the person's answers were last looked for in.
     answers: i64,
-    /// The runs that wait, each with when it began to.
-    waiting: BTreeMap<String, i64>,
+    /// The runs that wait.
+    waiting: BTreeMap<String, Wait>,
+    used: Used,
+    /// The connections whose apps asked to be left alone, and until when.
+    resting: BTreeMap<String, i64>,
     /// Something was written and not sent yet.
     unsent: bool,
     /// What the person was told last on standard error, so as not to say it again.
@@ -128,7 +191,7 @@ pub(super) fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> Cli
     std::thread::spawn(move || listen(&listener, &door));
     let now = env.now();
     let mut k = Keeper { env, s, member, dir, all: o.get("--record").is_some(), tell, acting: Arc::default(), ready: BTreeMap::new(),
-        synced: now, tried: now, looked: 0, answers: 0, waiting: BTreeMap::new(), unsent: false, said: String::new() };
+        synced: now, tried: now, looked: 0, answers: 0, waiting: BTreeMap::new(), used: Used::default(), resting: BTreeMap::new(), unsent: false, said: String::new() };
     k.begin()?;
     loop {
         match told.recv_timeout(Duration::from_millis(500)) {
@@ -186,7 +249,7 @@ impl Keeper<'_> {
                         "why": "The keeper stopped while this was on its way. Look in the app before you do it again."}))?;
                     self.unsent = true;
                 }
-                Some("waiting") => drop(self.waiting.insert(id, now)),
+                Some("waiting") => drop(self.waiting.insert(id, Wait::new(now, &run))),
                 _ => {}
             }
         }
@@ -279,7 +342,7 @@ impl Keeper<'_> {
         if now - self.looked > FILES_MS {
             self.files()?;
         }
-        let soon = self.waiting.values().any(|since| now - since < SOON_MS);
+        let soon = self.waiting.values().any(|w| now - w.since < SOON_MS);
         self.read_again(if self.waiting.is_empty() { i64::MAX } else if soon { LOOK_MS } else { LATER_MS })?;
         if self.answers == self.synced || self.stale() {
             return Ok(());
@@ -307,7 +370,6 @@ impl Keeper<'_> {
             Next::Changed => ("failed", "The answer is to something else than what was asked."),
             Next::Go => return self.go(id, &run),
         };
-        self.waiting.remove(id);
         self.close(id, &run, state, why)
     }
 
@@ -315,6 +377,8 @@ impl Keeper<'_> {
     fn close(&mut self, id: &str, run: &Value, state: &str, why: &str) -> CliResult<()> {
         let ended = self.now();
         put(&mut self.s, "run", json!({"id": id, "state": state, "why": why, "ended": ended}))?;
+        // Only now: what couldn't be written down is looked at again.
+        self.waiting.remove(id);
         self.unsent = true;
         self.log(json!({"agent": run["agent"], "connection": run["connection"], "action": run["action"], "does": run["does"], "run": id}), state, None, 0);
         Ok(())
@@ -322,7 +386,6 @@ impl Keeper<'_> {
 
     /// The person said yes: the same run is judged and built once more, and done.
     fn go(&mut self, id: &str, run: &Value) -> CliResult<()> {
-        self.waiting.remove(id);
         let text = |k: &str| run[k].as_str().unwrap_or_default();
         let input: Value = serde_json::from_str(text("input")).unwrap_or(Value::Null);
         let connection = text("connection").to_owned();
@@ -340,7 +403,12 @@ impl Keeper<'_> {
         }
         match service.request(site.as_deref(), action, &input) {
             Ok(req) if to(&req) == text("to") && action.does.word() == text("does") => {
+                if self.rests(&connection).is_some() {
+                    // The yes stands, and is looked at again.
+                    return Ok(());
+                }
                 put(&mut self.s, "run", json!({"id": id, "state": "running"}))?;
+                self.waiting.remove(id);
                 self.unsent = true;
                 let line = json!({"agent": run["agent"], "connection": connection, "action": action.name, "does": action.does.word()});
                 self.start(Job { run: Some(id.to_owned()), connection, line, reply: None }, service.clone(), req, action.does != Does::Read);
@@ -348,6 +416,13 @@ impl Keeper<'_> {
             }
             _ => self.close(id, run, "failed", "The app's description changed since you were asked."),
         }
+    }
+
+    /// For how many seconds the app of a connection still wants to be left alone.
+    fn rests(&mut self, connection: &str) -> Option<i64> {
+        let now = self.env.now();
+        self.resting.retain(|_, until| *until > now);
+        self.resting.get(connection).map(|until| (until - now + 999) / 1_000)
     }
 
     fn app(&self, id: &str) -> Option<(Arc<Service>, Option<String>)> {
@@ -381,6 +456,9 @@ impl Keeper<'_> {
         if let Some(id) = &job.run {
             value["run"] = json!(id);
         }
+        if let Some(secs) = outcome.rest {
+            self.resting.insert(job.connection.clone(), self.env.now() + secs * 1_000);
+        }
         self.log(job.line, outcome.state, outcome.status, ms);
         // It is done, whatever comes of writing it down.
         if let Err(e) = self.write_down(job.run.as_deref(), &job.connection, &value, (outcome.state, outcome.status, outcome.why, ms), outcome.sign_in_works) {
@@ -403,7 +481,7 @@ impl Keeper<'_> {
             }
             put(&mut self.s, "run", end)?;
             self.unsent = true;
-            self.keep(id, value)?;
+            self.keep(id, connection, value)?;
         }
         if let Some(works) = works {
             let trouble: String = works.err().unwrap_or_default().chars().take(120).collect();
@@ -428,10 +506,10 @@ impl Keeper<'_> {
     }
 
     fn results(&self) -> CliResult<Map<String, Value>> {
-        Ok(self.dir.read(RESULTS, 64 << 20)?.and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default())
+        results(&self.dir)
     }
 
-    fn keep(&mut self, run: &str, value: &Value) -> CliResult<()> {
+    fn keep(&mut self, run: &str, connection: &str, value: &Value) -> CliResult<()> {
         let now = self.env.now();
         let mut all = self.results()?;
         all.retain(|_, v| now - v["at"].as_i64().unwrap_or(0) < KEEP_MS);
@@ -444,7 +522,7 @@ impl Keeper<'_> {
         } else {
             value.clone()
         };
-        all.insert(run.to_owned(), json!({"at": now, "value": value}));
+        all.insert(run.to_owned(), json!({"at": now, "connection": connection, "value": value}));
         self.dir.write_atomic(RESULTS, Value::Object(all).to_string().as_bytes())
     }
 
@@ -469,12 +547,25 @@ impl Keeper<'_> {
         if self.stale() {
             return Err(CliError::transport("the keeper can't reach the library's home, so it can't know what you may do now. Try again later"));
         }
+        let now = self.env.now();
+        let mut full = None;
+        let used = &mut self.used;
         // Of the keeper alone: a call signed for another service, or for something else to ask, is refused.
         let digest = hex(&Sha256::digest(ask.as_bytes()));
         let accepted = accept(&self.s, call, &audience(self.s.id()), PURPOSE, |c| {
-            if c.args == json!({"sha256": digest}) { Ok(()) } else { Err(CliError::refused("malformed", "the call was signed for another request")) }
-        })?;
-        let (_, agent) = signer(&accepted);
+            if c.args != json!({"sha256": digest}) {
+                return Err(CliError::refused("malformed", "the call was signed for another request"));
+            }
+            // Before the list of calls already seen is written once more.
+            used.take(signer(c).1, 1, ASKS_A_MINUTE, MINUTE_MS, now).map_err(|secs| {
+                full = Some(secs);
+                CliError::refused("busy", "too many requests")
+            })
+        });
+        if let Some(secs) = full {
+            return Ok(Some(busy(secs, "You ask too often.")));
+        }
+        let (_, agent) = signer(&accepted?);
         let ask: Value = crate::args::parse_json(ask).map_err(|e| usage(format!("the request is JSON: {e}")))?;
         let text = |k: &str| ask[k].as_str().unwrap_or_default();
         let list = ask["do"] == "list";
@@ -564,11 +655,19 @@ impl Keeper<'_> {
             self.log(line, why.code(), None, 0);
             return Ok(Some(no(why.code(), why.words(action.does))));
         }
+        let of = whose(agent, connection);
+        let clock = self.env.now();
+        if let Err(secs) = self.used.take(format!("{of} runs"), 1, RUNS_A_MINUTE, MINUTE_MS, clock) {
+            return Ok(Some(busy(secs, "You ask for too much in this app at once.")));
+        }
         if self.acting.load(SeqCst) >= MAX_ACTING {
-            return Ok(Some(no("busy", "The keeper is busy: try again in a moment.")));
+            return Ok(Some(busy(2, "The keeper is busy.")));
         }
         let changes = action.does != Does::Read;
         if !changes && !self.all && may == May::Yes {
+            if let Some(secs) = self.rests(connection) {
+                return Ok(Some(busy(secs, "The app asked to be left alone for a while.")));
+            }
             self.start(Job { run: None, connection: connection.into(), line, reply: Some(reply.clone()) }, service.clone(), req, false);
             return Ok(None);
         }
@@ -590,15 +689,26 @@ impl Keeper<'_> {
             return self.see(agent, &id).map(Some);
         }
         let waits = may == May::Ask;
+        if let Some(secs) = self.rests(connection).filter(|_| !waits) {
+            return Ok(Some(busy(secs, "The app asked to be left alone for a while.")));
+        }
+        let (many, held) = self.waiting.values().filter(|w| w.of == of).fold((0, 0), |(n, b), w| (n + 1, b + w.size));
+        if waits && (many >= MAX_WAITING || many > 0 && held + size(&run) > MAX_WAITING_BYTES) {
+            return Ok(Some(busy(300, "Too many of your requests in this app wait for the person already: they have to be answered first.")));
+        }
+        if let Err(secs) = self.used.take(format!("{of} writes"), size(&run), WRITES_AN_HOUR, HOUR_MS, clock) {
+            return Ok(Some(busy(secs, "You asked for too much in this app in the last hour.")));
+        }
         run["state"] = json!(if waits { "waiting" } else { "running" });
         if waits {
             run["until"] = json!(format_date(self.env.now() + WAITS * 1_000));
         }
         // Written down first. What can't be written down isn't done.
+        let wait = Wait::new(clock, &run);
         put(&mut self.s, "run", run).map_err(|e| CliError::refused("tooLong", &format!("this can't be written down, so it isn't done: {}", e.detail())))?;
         self.unsent = true;
         if waits {
-            self.waiting.insert(id.clone(), self.env.now());
+            self.waiting.insert(id.clone(), wait);
             self.log(line, "waiting", None, 0);
             return self.see(agent, &id).map(Some);
         }
@@ -663,7 +773,7 @@ impl Keeper<'_> {
     }
 
     fn kept(&self, connection: &str) -> CliResult<(String, Value)> {
-        let file = format!("{connection}.events.json");
+        let file = events_file(connection);
         let v = self.dir.read(&file, 64 << 20)?.and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_else(|| json!({"next": 1, "events": []}));
         Ok((file, v))
     }
@@ -731,6 +841,30 @@ impl Keeper<'_> {
     }
 }
 
+/// A no for now, with when to ask again.
+fn busy(secs: i64, why: &str) -> Value {
+    let mut v = no("busy", format!("{why} Nothing was done. Ask again in {secs} seconds."));
+    v["retryAfter"] = json!(secs);
+    v
+}
+
+/// What the app of a connection sent.
+pub(super) fn events_file(connection: &str) -> String {
+    format!("{connection}.events.json")
+}
+
+fn results(dir: &Dir) -> CliResult<Map<String, Value>> {
+    Ok(dir.read(RESULTS, 64 << 20)?.and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default())
+}
+
+/// Takes away what is kept of a connection's answers.
+pub(super) fn forget(dir: &Dir, connection: &str) -> CliResult<()> {
+    let mut all = results(dir)?;
+    let had = all.len();
+    all.retain(|_, v| v["connection"] != connection);
+    if all.len() == had { Ok(()) } else { dir.write_atomic(RESULTS, Value::Object(all).to_string().as_bytes()) }
+}
+
 /// Where a request goes, for the person to read before they say yes. What it carries stands in `input`.
 fn to(req: &Request) -> String {
     format!("{} {}", req.method, req.url)
@@ -758,19 +892,75 @@ fn takes(action: &Action) -> Value {
 
 fn listen(listener: &TcpListener, tell: &Sender<Told>) {
     let open = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
-        if open.load(SeqCst) >= MAX_OPEN {
-            answer(&stream, 503, &no("busy", "The keeper is busy: try again in a moment."));
+    // The requests that are coming in, oldest first.
+    let coming: Arc<Mutex<VecDeque<(u64, TcpStream)>>> = Arc::default();
+    for (n, stream) in (0..).zip(listener.incoming()) {
+        let Ok(stream) = stream else {
+            // No more connections for now: not again and again at once.
+            std::thread::sleep(Duration::from_millis(50));
             continue;
+        };
+        let Ok(same) = stream.try_clone() else { continue };
+        {
+            let mut coming = coming.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while coming.len() >= MAX_COMING {
+                let Some((_, oldest)) = coming.pop_front() else { break };
+                let _ = oldest.shutdown(Shutdown::Both);
+            }
+            coming.push_back((n, same));
         }
-        open.fetch_add(1, SeqCst);
-        let (open, tell) = (open.clone(), tell.clone());
+        let (open, tell, coming) = (open.clone(), tell.clone(), coming.clone());
         std::thread::spawn(move || {
-            let (code, v) = one(&stream, &tell);
+            let asked = read(&stream);
+            coming.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(m, _)| *m != n);
+            let waits = open.fetch_add(1, SeqCst);
+            let (code, v) = match asked {
+                Err(refused) => refused,
+                Ok(_) if waits >= MAX_OPEN => (503, busy(2, "The keeper is busy.")),
+                Ok(asked) => asked.answered(&tell),
+            };
             answer(&stream, code, &v);
             open.fetch_sub(1, SeqCst);
         });
+    }
+}
+
+/// A connection that has to be done with sending by `end`, however it spreads what it sends.
+struct Until<'a> {
+    stream: &'a TcpStream,
+    end: Instant,
+}
+
+impl std::io::Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+/// A whole request that came in.
+enum Came {
+    Hook { connection: String, headers: Vec<(String, String)>, body: Vec<u8> },
+    Asks { call: String, ask: String },
+}
+
+impl Came {
+    /// Waits for the keeper's answer.
+    fn answered(self, tell: &Sender<Told>) -> Answer {
+        let (reply, answered) = channel();
+        let told = match self {
+            Came::Hook { connection, headers, body } => Told::Hook { connection, headers, body, reply },
+            Came::Asks { call, ask } => Told::Asks { call, ask, reply },
+        };
+        let gone = || (503, no("unavailable", "the keeper stopped answering"));
+        if tell.send(told).is_err() {
+            return gone();
+        }
+        answered.recv_timeout(super::app::ANSWER * 2 + Duration::from_secs(60)).unwrap_or_else(|_| gone())
     }
 }
 
@@ -790,11 +980,10 @@ fn answer(mut stream: &TcpStream, code: u16, v: &Value) {
     let _ = write!(stream, "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
 }
 
-/// Reads one request and waits for its answer.
-fn one(stream: &TcpStream, tell: &Sender<Told>) -> Answer {
-    let bad = |why: &str| (400, no("malformed", why));
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
-    let mut reader = BufReader::new(stream);
+/// Reads one request, or says what is wrong with it.
+fn read(stream: &TcpStream) -> Result<Came, Answer> {
+    let bad = |why: &str| Err((400, no("malformed", why)));
+    let mut reader = BufReader::new(Until { stream, end: Instant::now() + COMES_IN });
     // The head is at most 64 KB, so that a line without an end takes no memory.
     let mut head = (&mut reader).take(64 * 1024);
     let mut lines = Vec::new();
@@ -815,34 +1004,43 @@ fn one(stream: &TcpStream, tell: &Sender<Told>) -> Answer {
     let get = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
     let connection = path.strip_prefix("/in/").filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit()));
     if path != "/v1" && connection.is_none() {
-        return (404, no("notFound", "a keeper answers at /v1"));
+        return Err((404, no("notFound", "a keeper answers at /v1")));
     }
     if method != "POST" {
-        return (405, no("malformed", "a keeper is asked with POST"));
+        return Err((405, no("malformed", "a keeper is asked with POST")));
     }
     if get("transfer-encoding").is_some() {
         return bad("say how long the body is (Content-Length)");
     }
     let Some(len) = get("content-length").and_then(|l| l.parse::<usize>().ok()) else { return bad("say how long the body is (Content-Length)") };
     if len > MAX_BODY {
-        return (413, no("tooLong", "that is over 1 MB"));
+        return Err((413, no("tooLong", "that is over 1 MB")));
     }
     let mut body = vec![0u8; len];
     if reader.read_exact(&mut body).is_err() {
         return bad("the body broke off");
     }
-    let (reply, answered) = channel();
-    let told = match connection {
-        Some(c) => Told::Hook { connection: c.to_owned(), headers, body, reply },
+    Ok(match connection {
+        Some(c) => Came::Hook { connection: c.to_owned(), headers, body },
         None => {
             let v: Value = serde_json::from_slice(&body).unwrap_or_default();
             let (Some(call), Some(ask)) = (v["call"].as_str(), v["ask"].as_str()) else { return bad("a request is {\"call\", \"ask\"}, both text") };
-            Told::Asks { call: call.to_owned(), ask: ask.to_owned(), reply }
+            Came::Asks { call: call.to_owned(), ask: ask.to_owned() }
         }
-    };
-    let gone = || (503, no("unavailable", "the keeper stopped answering"));
-    if tell.send(told).is_err() {
-        return gone();
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_allowance_ends_and_begins_again() {
+        let mut u = Used::default();
+        let mut take = |name: &str, n, now| u.take(name.into(), n, 10, MINUTE_MS, now);
+        assert_eq!((take("a", 99, 0), take("a", 1, 1_000)), (Ok(()), Err(59)));
+        assert_eq!((take("b", 6, 1_000), take("b", 4, 1_000), take("b", 1, 1_000)), (Ok(()), Ok(()), Err(60)));
+        assert_eq!((take("a", 1, 60_000), take("b", 1, 60_000)), (Ok(()), Err(1)));
     }
-    answered.recv_timeout(super::app::ANSWER * 2 + Duration::from_secs(60)).unwrap_or_else(|_| gone())
 }

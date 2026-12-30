@@ -118,8 +118,7 @@ pub fn may(reach: Option<&Value>, asked: &Asked<'_>) -> May {
         None | Some(Value::Bool(false)) => {}
         Some(_) => return no(Why::NoReach),
     }
-    // Dates of one spelling sort as text.
-    if there("until").is_some_and(|u| u.as_str().is_none_or(|u| u.len() != asked.now.len() || u <= asked.now)) {
+    if there("until").is_some_and(|u| crate::over(u, asked.now)) {
         return no(Why::Ended);
     }
     if there("only").is_some_and(|only| !among(asked.action, only)) {

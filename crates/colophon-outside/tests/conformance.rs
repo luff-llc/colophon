@@ -102,6 +102,29 @@ fn recipes_keep_the_sign_in_at_the_app() {
     }
 }
 
+/// The names, in each app's own description on 30 December 2026, of what is sent as GET and doesn't begin with a word
+/// for reading. Someone looked at each: `asks` holds those that change something, or that nobody can be sure of.
+#[test]
+fn a_get_that_changes_something_is_no_read() {
+    let seen: Value = serde_json::from_str(include_str!("gets.json")).unwrap();
+    for (app, r) in recipes().as_object().unwrap() {
+        let of = |what: &str| seen[app][what].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect::<Vec<_>>();
+        let (reads, asks) = (of("reads"), of("asks"));
+        let paths: serde_json::Map<String, Value> = reads.iter().chain(&asks).chain(&["things.list"]).enumerate()
+            .map(|(i, n)| (format!("/{i}"), json!({"get": {"operationId": n}}))).collect();
+        let mut with = r["with"].clone();
+        with.as_object_mut().unwrap().remove("actions");
+        let (document, left) = colophon_outside::import::import(&json!({"openapi": "3.0.0", "info": {}, "paths": paths}), app, &with).unwrap();
+        assert!(left.is_empty(), "{app}: {left:?}");
+        for (names, right) in [(reads, true), (asks, false), (vec!["things.list"], true)] {
+            for n in names {
+                assert_eq!(document["actions"][n]["does"] == "read", right, "{app}: {n}");
+            }
+        }
+    }
+    assert!(seen["slack"]["asks"].as_array().unwrap().contains(&json!("files.remote.share")));
+}
+
 /// Writes one record as `by`, whose device is an owner's where `owner` says so; `true` when the core takes it.
 fn write(state: &mut KindState, clock: &mut u64, kind: &str, by: &str, payload: Value) -> bool {
     let refused = |s: &KindState| serde_json::to_value(s).unwrap()["invalid"].as_u64().unwrap();
@@ -135,4 +158,22 @@ fn a_run_goes_one_way() {
     assert!(go(run("2", "waiting")));
     assert!(go(json!({"id": "2", "state": "declined"})));
     assert!(!go(json!({"id": "2", "state": "running"})));
+}
+
+/// Only an owner's device says how far an agent may go, and only it says yes: the core refuses both from anyone else.
+#[test]
+fn nobody_else_gives_or_says_yes() {
+    let id = "a".repeat(32);
+    let records = [("answer", json!({"id": id, "asked": "d", "yes": true})),
+        ("reach", json!({"id": id, "agent": "b".repeat(32), "connection": "c".repeat(32), "read": "yes", "write": "yes", "delete": "yes"}))];
+    for (kind, record) in records {
+        let mut open = kinds();
+        let mut state = KindState::new(std::sync::Arc::new(Kinds::parse(open.clone()).unwrap()));
+        assert!(!write(&mut state, &mut 0, kind, "k", record.clone()), "{kind}");
+        // The same record without the rule is taken, so it is the rule that refused it.
+        let document = open.iter_mut().find(|k| k["name"] == kind).unwrap();
+        document["rules"].as_object_mut().unwrap().remove("writers");
+        let mut state = KindState::new(std::sync::Arc::new(Kinds::parse(open).unwrap()));
+        assert!(write(&mut state, &mut 0, kind, "k", record), "{kind}");
+    }
 }

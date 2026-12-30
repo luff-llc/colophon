@@ -24,7 +24,7 @@ const SIGN_IN: Duration = Duration::from_secs(600);
 
 const HOW: &str = "outside connect <app> [--name <name>] [--site <https://...>] [--from <url|file> [--with <file>]] \
      [--key-file <file|->] [--user <name>] [--client-id <id> [--client-secret-file <file|->] [--scopes a,b] [--paste]] \
-     [--webhooks] [--again]";
+     [--webhooks] [--again] [--yes]";
 
 /// Every connection here, by ID.
 pub(super) fn all(dir: &Dir) -> CliResult<Vec<Connection>> {
@@ -63,9 +63,11 @@ fn read(from: &str) -> CliResult<Value> {
     serde_json::from_slice(&text).map_err(|e| usage(format!("{from} is not JSON ({e}). A description in YAML has to be turned into JSON first")))
 }
 
-/// The document of an app: a recipe's, or one made from a description that the person names.
+/// The document of an app: a recipe's, or one made from a description that the person names. Only the second may be a
+/// service document already: in the first, where the sign-in goes is the recipe's to say and not what was fetched.
 fn document(app: &str, site: Option<&str>, from: Option<&str>, with: Option<&str>) -> CliResult<(Value, usize)> {
     let recipe = &recipes()[app];
+    let own = from.is_some();
     let name = slug(app);
     let with = with.map(read).transpose()?;
     let (from, with) = match (from, recipe.is_object()) {
@@ -84,7 +86,10 @@ fn document(app: &str, site: Option<&str>, from: Option<&str>, with: Option<&str
         }
     };
     let described = read(&from)?;
-    if described["format"] == FORMAT {
+    if own && described["format"] == FORMAT {
+        if !with.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err(usage(format!("{from} is a service document already, so --with has nothing to be laid over: change the document")));
+        }
         return Ok((described, 0));
     }
     let (document, left) = import::import(&described, &name, &with).map_err(|e| usage(format!("{from}: {e}")))?;
@@ -93,7 +98,7 @@ fn document(app: &str, site: Option<&str>, from: Option<&str>, with: Option<&str
 
 pub(super) fn connect(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--name", "--site", "--from", "--with", "--key-file", "--user", "--client-id", "--client-secret-file", "--scopes", "--port"],
-        &["--paste", "--webhooks", "--again"])?;
+        &["--paste", "--webhooks", "--again", "--yes"])?;
     let [app] = o.positionals.as_slice() else { return Err(usage(HOW)) };
     let name = o.get("--name").unwrap_or(app);
     if slug(name) != name || name.len() > 64 {
@@ -118,8 +123,14 @@ pub(super) fn connect(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> C
             return Err(usage(format!("{name} is another app, or at another address: give this one another --name")));
         }
     }
-    env.say(&format!("{}: {} actions{}. The sign-in goes to {} and nowhere else.", service.title, service.actions.len(),
-        if left > 0 { format!(" ({left} left out)") } else { String::new() }, origin(&base)));
+    let goes = goes_to(&service.auth, &base);
+    env.say(&format!("{}: {} actions{}. {}", service.title, service.actions.len(),
+        if left > 0 { format!(" ({left} left out)") } else { String::new() }, goes.words()));
+    // Before anything secret is asked for. A recipe's addresses are Colophon's own word; these are someone else's.
+    if (o.get("--from").is_some() || o.get("--with").is_some()) && !goes.0.is_empty() {
+        crate::owner::ask(env, o.has("--yes"), "These addresses come from the description you named. Are they the app's own? [y/N] ",
+            "nothing was connected, and nothing was sent")?;
+    }
     if let Some(help) = &service.help {
         env.say(&format!("Where to get it: {help}"));
     }
@@ -148,7 +159,11 @@ pub(super) fn connect(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> C
     have.push(c.clone());
     index(&dir, &have.iter().map(|c| c.id.clone()).collect::<Vec<_>>())?;
     let mut text = format!("Connected {} as {name}. No agent may use it until you say so on a device of yours: colophon outside give <agent> {name}", c.title);
-    let mut value = json!({"ok": true, "connection": c.id, "name": name, "service": c.service, "actions": service.actions.len(), "leftOut": left, "goesTo": origin(&base)});
+    let mut value = json!({"ok": true, "connection": c.id, "name": name, "service": c.service, "actions": service.actions.len(), "leftOut": left, "goesTo": goes.0});
+    if let SignIn::OAuth { granted: Some(granted), .. } = &c.sign_in {
+        value["granted"] = json!(granted);
+        text.push_str(&format!("\nThe app let it in for: {granted}"));
+    }
     if let (Some(hook), true) = (hook, o.has("--webhooks")) {
         value["webhook"] = json!({"path": format!("/in/{}", c.id), "secret": hook});
         text.push_str(&format!("\nIn the app, add a webhook (as JSON) to <the keeper's address>/in/{} with the secret {hook}", c.id));
@@ -163,13 +178,36 @@ pub(super) fn disconnect(env: &mut Env, wanted: Option<&str>, rest: &[String]) -
     let c = have.iter().find(|c| c.name == *name || c.id == *name).ok_or_else(|| usage(format!("there is no connection {name} here")))?;
     index(&dir, &have.iter().filter(|h| h.id != c.id).map(|c| c.id.clone()).collect::<Vec<_>>())?;
     let (sign_in, document) = files(&c.id);
-    for file in [sign_in, document] {
+    for file in [sign_in, document, super::keeper::events_file(&c.id)] {
         if dir.has(&file) {
             dir.shred(&file)?;
         }
     }
+    super::keeper::forget(&dir, &c.id)?;
     Ok(ok(json!({"ok": true, "connection": c.id}),
         format!("The sign-in to {} is gone from here. End it in {} too: what the app gave out, only the app can take back.", c.name, c.title)))
+}
+
+/// Every address that gets something of a sign-in, and what for.
+struct Goes(Vec<Value>);
+
+impl Goes {
+    fn words(&self) -> String {
+        if self.0.is_empty() {
+            return "It asks for no sign-in.".into();
+        }
+        let list: Vec<String> = self.0.iter().map(|g| format!("{} ({})", g["at"].as_str().unwrap_or_default(), g["what"].as_str().unwrap_or_default())).collect();
+        format!("The sign-in goes to {}, and nowhere else.", list.join(", "))
+    }
+}
+
+fn goes_to(auth: &Auth, base: &str) -> Goes {
+    let one = |at: &str, what: &str| json!({"at": origin(at), "what": what});
+    Goes(match auth {
+        Auth::None => vec![],
+        Auth::OAuth(o) => vec![one(&o.authorize, "you sign in there, in the browser"), one(&o.token, "gets the code, the client secret and each renewal"), one(base, "gets the token, with every request")],
+        _ => vec![one(base, "gets it with every request")],
+    })
 }
 
 /// The person says yes in the browser, and the app sends it back to this computer (OAuth 2.0 with PKCE).

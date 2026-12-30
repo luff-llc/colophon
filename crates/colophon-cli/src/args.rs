@@ -345,7 +345,7 @@ commands:
       [--events|--no-events] [--off]
                       how far one agent may go there; at first it reads, asks before each change
                       and deletes nothing
-  outside connect <app> [--name <name>] [--site <url>] [--key-file <0600 file>] [--webhooks] ...
+  outside connect <app> [--name <name>] [--site <url>] [--key-file <0600 file>] [--webhooks] [--yes] ...
                       on the keeper, where no agent can read its files: sign in to an app. <app> is
                       gitea, github, gmail, google-calendar, google-drive, slack, or a service
                       document of your own; outside connect alone names every option

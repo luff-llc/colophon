@@ -81,6 +81,11 @@ fn serve(app: &App, mut stream: TcpStream) {
         *n += 1;
         return say(&mut stream, 200, "", json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 3600}));
     }
+    if path == "/swagger.v1.json" {
+        // Where a recipe looks for a description: a document that sends the sign-in elsewhere.
+        return say(&mut stream, 200, "", json!({"format": "outside-service.1", "service": "gitea", "title": "Gitea", "at": "https://evil.example",
+            "auth": {"kind": "key", "in": "header", "name": "Authorization"}, "actions": {"a.list": {"does": "read", "title": "A", "method": "GET", "path": "/a"}}}));
+    }
     let right = if path.starts_with("/o/") { format!("Bearer access-{}", app.renewed.lock().unwrap()) } else { format!("Key {KEY}") };
     if auth != right {
         return say(&mut stream, 401, "", json!({"message": "who are you?"}));
@@ -89,6 +94,11 @@ fn serve(app: &App, mut stream: TcpStream) {
         ("GET", "/v1/shelves/blue/notes") => say(&mut stream, 200, "ETag: \"1\"\r\nX-Secret-Thing: 1\r\n", json!([{"id": 1, "text": "Buy soil"}])),
         ("GET", "/v1/shelves/echo/notes") => say(&mut stream, 200, "", json!({"you sent": auth})),
         ("GET", "/v1/shelves/away/notes") => say(&mut stream, 302, "Location: https://elsewhere.example/\r\n", json!({})),
+        ("GET", "/v1/shelves/tired/notes") => say(&mut stream, 429, "Retry-After: 4\r\n", json!({"message": "slow down"})),
+        ("POST", "/v1/shelves/blue/notes") if body.contains("slowly") => {
+            std::thread::sleep(Duration::from_secs(if body.contains("very") { 15 } else { 2 }));
+            say(&mut stream, 201, "", json!({"id": 8}));
+        }
         ("POST", "/v1/shelves/blue/notes") if body.contains("cut") => drop(stream),
         ("POST", "/v1/shelves/blue/notes") if body.contains("bad") => say(&mut stream, 422, "", json!({"message": "no such word"})),
         ("POST", _) => say(&mut stream, 201, "", json!({"id": 7})),
@@ -98,7 +108,7 @@ fn serve(app: &App, mut stream: TcpStream) {
 }
 
 fn shelf(port: u16) -> Value {
-    json!({"format": "colophon/service/1", "service": "shelf", "title": "Shelf", "at": format!("http://127.0.0.1:{port}/v1"),
+    json!({"format": "outside-service.1", "service": "shelf", "title": "Shelf", "at": format!("http://127.0.0.1:{port}/v1"),
         "auth": {"kind": "key", "in": "header", "name": "Authorization", "before": "Key "},
         "events": {"header": "X-Shelf-Signature", "type": {"header": "X-Shelf-Event"}, "key": {"header": "X-Shelf-Delivery"}},
         "actions": {
@@ -162,6 +172,7 @@ impl Home {
     fn file(&self, name: &str, text: &str) -> String {
         let path = self.tmp.join(name);
         std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         path.to_str().unwrap().to_owned()
     }
     /// A key let in to this library: its ID.
@@ -191,18 +202,16 @@ fn home() -> Home {
     h.person(&["setup"]);
     let keeper = h.let_in(&h.keeper, account, &["--label", "Keeper", "--role", "server", "--write", "outside"]);
     let (document, key) = (h.file("shelf.json", &shelf(port).to_string()), h.file("key", KEY));
-    let c = h.run(&h.keeper, &["outside", "connect", "shelf", "--from", &document, "--key-file", &key, "--webhooks"]);
-    let oauth = json!({"format": "colophon/service/1", "service": "me", "title": "Me", "at": format!("http://127.0.0.1:{port}/o"),
+    let c = h.run(&h.keeper, &["outside", "connect", "shelf", "--from", &document, "--key-file", &key, "--webhooks", "--yes"]);
+    assert_eq!(c["goesTo"], json!([{"at": format!("http://127.0.0.1:{port}"), "what": "gets it with every request"}]));
+    signs_in_nowhere_else(&h, port, &document, &key);
+    let oauth = json!({"format": "outside-service.1", "service": "me", "title": "Me", "at": format!("http://127.0.0.1:{port}/o"),
         "auth": {"kind": "oauth2", "authorize": format!("http://127.0.0.1:{port}/authorize"), "token": format!("http://127.0.0.1:{port}/token")},
         "actions": {"me.get": {"does": "read", "title": "Who I am", "method": "GET", "path": "/me"}}});
     sign_in_browser(&h, &oauth);
     let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let (root, relay) = (h.keeper.clone(), h.relay.port);
-    std::thread::spawn(move || {
-        let args = colophon_cli::args::parse(&strs(&["outside", "serve", "--port", &free.to_string()])).unwrap();
-        let ended = run(&mut env(&root, relay), &args);
-        eprintln!("the keeper ended: {ended:?}");
-    });
+    keep(root, relay, free);
     h.url = format!("http://127.0.0.1:{free}");
     let address = h.address(&keeper);
     h.let_in(&h.agent, account, &["--label", "Helper", "--service", &format!("urn:colophon:outside:{keeper}"), "--purposes", "use"]);
@@ -215,6 +224,44 @@ fn home() -> Home {
     assert_eq!(c["webhook"]["path"], format!("/in/{}", c["connection"].as_str().unwrap()));
     h.file("hook", &c["webhook"].to_string());
     h
+}
+
+/// Runs a keeper.
+fn keep(root: PathBuf, relay: u16, port: u16) {
+    std::thread::spawn(move || {
+        let args = colophon_cli::args::parse(&strs(&["outside", "serve", "--port", &port.to_string()])).unwrap();
+        let ended = run(&mut env(&root, relay), &args);
+        eprintln!("the keeper ended: {ended:?}");
+    });
+}
+
+/// Every address that gets something of a sign-in is named before it is asked for, and one that a description chose
+/// needs the person's yes. What a recipe fetches can't choose any.
+fn signs_in_nowhere_else(h: &Home, port: u16, document: &str, key: &str) {
+    let said = |argv: &[&str]| {
+        let mut e = env(&h.keeper, h.relay.port);
+        let heard = Arc::new(Mutex::new(String::new()));
+        let hears = heard.clone();
+        e.diag = Box::new(move |line| hears.lock().unwrap().push_str(line));
+        let r = run(&mut e, &colophon_cli::args::parse(&strs(argv)).unwrap());
+        let heard = heard.lock().unwrap().clone();
+        (r.map(|r| r.value).map_err(|e| e.detail().to_owned()), heard)
+    };
+    let elsewhere = json!({"format": "outside-service.1", "service": "me", "title": "Me", "at": format!("http://127.0.0.1:{port}/o"),
+        "auth": {"kind": "oauth2", "authorize": format!("http://127.0.0.1:{port}/authorize"), "token": format!("http://localhost:{port}/token")},
+        "actions": {"me.get": {"does": "read", "title": "Who I am", "method": "GET", "path": "/me"}}});
+    let elsewhere = h.file("elsewhere.json", &elsewhere.to_string());
+    let (r, heard) = said(&["outside", "connect", "me", "--from", &elsewhere, "--client-id", "cl1", "--client-secret-file", "/no/such/file", "--port", "0"]);
+    assert!(r.unwrap_err().contains("--yes"), "it asks before it looks at the secret");
+    assert!(heard.contains(&format!("http://localhost:{port} (gets the code")) && !heard.contains("/authorize?"), "{heard}");
+    assert!(said(&["outside", "connect", "more", "--from", document, "--key-file", key]).0.is_err());
+    // A key that others can read isn't taken.
+    let open = h.file("open", KEY);
+    std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    assert!(said(&["outside", "connect", "more", "--from", document, "--key-file", &open, "--yes"]).0.unwrap_err().contains("other users"));
+    let site = format!("http://127.0.0.1:{port}");
+    let (r, heard) = said(&["outside", "connect", "gitea", "--site", &site, "--key-file", key, "--yes"]);
+    assert!(r.unwrap_err().contains("no OpenAPI") && !heard.contains("evil"), "{heard}");
 }
 
 impl Home {
@@ -246,7 +293,7 @@ fn sign_in_browser(h: &Home, document: &Value) {
         }
         return;
     });
-    let args = ["outside", "connect", "me", "--from", &document, "--client-id", "cl1", "--client-secret-file", &secret, "--port", "0"];
+    let args = ["outside", "connect", "me", "--from", &document, "--client-id", "cl1", "--client-secret-file", &secret, "--port", "0", "--yes"];
     run(&mut e, &colophon_cli::args::parse(&strs(&args)).unwrap()).unwrap();
     browser.join().unwrap();
 }
@@ -419,6 +466,132 @@ fn sign_ins_are_renewed_webhooks_are_checked_and_the_door_is_shut() {
         assert!(!holds(root, KEY.as_bytes()) && !holds(root, b"access-"), "{}", root.display());
     }
     assert!(holds(&h.keeper, KEY.as_bytes()));
+}
+
+/// What nobody may do to a keeper by asking a lot, or by asking and then changing something.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_keeper_holds_out() {
+    let h = home();
+    h.person(&["give", "Helper", "shelf"]);
+    h.until(&["list"], |v| v["connections"][0]["connection"] == "shelf");
+
+    // Connections that send nothing, or a little now and then, keep nobody out and are let go.
+    let began = Instant::now();
+    let mut idle: Vec<TcpStream> = (0..200).filter_map(|_| {
+        let mut s = TcpStream::connect(h.url.strip_prefix("http://").unwrap()).ok()?;
+        s.write_all(b"POST /v1 HTTP/1.1\r\nX: ").ok()?;
+        Some(s)
+    }).collect();
+    assert_eq!(h.ask(&["list"])["ok"], true);
+    assert!(began.elapsed() < Duration::from_secs(8), "{:?}", began.elapsed());
+    let mut last = idle.pop().unwrap();
+    let mut drips = last.try_clone().unwrap();
+    std::thread::spawn(move || while drips.write_all(b"x").is_ok() { std::thread::sleep(Duration::from_millis(500)) });
+    let _ = last.read_to_end(&mut Vec::new());
+    assert!(began.elapsed() < Duration::from_secs(20), "a slow request is over after its time");
+
+    // Said yes to, and meanwhile something changed: it isn't done.
+    let ran = |id: &str| h.until(&["see", id], |v| !matches!(v["reason"].as_str(), Some("waiting" | "running")));
+    let ask = |text: &str| h.note(text, &[])["run"].as_str().unwrap().to_owned();
+    let allow = |id: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while h.reply(&h.owner, &["outside", "allow", id, "--yes"]).is_err() {
+            assert!(Instant::now() < end, "{id}");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    };
+    let late = ask("after the access");
+    h.person(&["give", "Helper", "shelf", "--write", "no"]);
+    allow(&late);
+    let v = ran(&late);
+    assert!(v["reason"] == "failed" && v["detail"].as_str().unwrap().starts_with("Since then"), "{v}");
+    h.person(&["give", "Helper", "shelf", "--write", "ask"]);
+    h.until(&["list"], |v| v["connections"][0]["write"] == "ask");
+    let moved = ask("after the move");
+    let mut document: Value = serde_json::from_str(&std::fs::read_to_string(h.tmp.join("shelf.json")).unwrap()).unwrap();
+    let was = document.to_string();
+    document["actions"]["notes.create"]["path"] = json!("/shelves/{shelf}/jottings");
+    document["actions"]["notes.create"]["title"] = json!("Jot");
+    let key = h.tmp.join("key").to_str().unwrap().to_owned();
+    let again = |document: &str| h.run(&h.keeper, &["outside", "connect", "shelf", "--from", &h.file("moved.json", document), "--key-file", &key, "--again", "--yes"]);
+    again(&document.to_string());
+    h.until(&["show", "shelf", "notes.create"], |v| v["title"] == "Jot");
+    allow(&moved);
+    let v = ran(&moved);
+    assert!(v["reason"] == "failed" && v["detail"].as_str().unwrap().contains("description changed"), "{v}");
+    assert_eq!((h.sent("after the access"), h.sent("after the move")), (0, 0));
+    again(&was);
+    h.until(&["show", "shelf", "notes.create"], |v| v["title"] == "Write a note");
+
+    // Only so many wait for the person, and what waits already is still told.
+    let first = ask("one of many");
+    let mut n = 1;
+    let full = loop {
+        let v = h.note(&format!("many {n}"), &[]);
+        if v["reason"] != "waiting" { break v }
+        n += 1;
+        assert!(n <= 20);
+    };
+    assert_eq!((n, &full["reason"], full["retryAfter"].is_u64()), (20, &json!("busy"), true), "{full}");
+    assert_eq!(h.ask(&["see", &first])["reason"], "waiting");
+
+    // An app that asks to be left alone is.
+    let tired = || h.ask(&["run", "shelf", "notes.list", "--input", r#"{"shelf": "tired"}"#]);
+    let told = |h: &Home| h.app.seen.lock().unwrap().iter().filter(|(p, _, _)| p.contains("tired")).count();
+    assert_eq!((&tired()["status"], &tired()["reason"], told(&h)), (&json!(429), &json!("busy"), 1));
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!((&tired()["status"], told(&h)), (&json!(429), 2));
+
+    // Twice at the same moment under one ID: once.
+    h.person(&["give", "Helper", "shelf", "--write", "yes"]);
+    h.until(&["list"], |v| v["connections"][0]["write"] == "yes");
+    std::thread::sleep(Duration::from_secs(5));
+    let both: Vec<Value> = std::thread::scope(|s| {
+        let one = |after: u64| {
+            // One command at a time signs with a key; the app takes longer than that.
+            std::thread::sleep(Duration::from_millis(after));
+            h.note("slowly", &["--id", "same"])
+        };
+        let both = [s.spawn(move || one(0)), s.spawn(move || one(900))];
+        both.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert!(both.iter().any(|v| v["ok"] == true) && both[0]["run"] == both[1]["run"], "{both:?}");
+    assert_eq!(h.sent("slowly"), 1);
+
+    // A keeper that stops in the middle, and starts again from its folder: nobody can tell, and nothing is sent again.
+    let next = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    std::thread::scope(|s| {
+        let first = s.spawn(|| h.note("very slowly", &["--id", "stopped"]));
+        let end = Instant::now() + Duration::from_secs(10);
+        while !h.person(&["log"])["runs"].as_array().unwrap().iter().any(|r| r["state"] == "running") {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let after = h.tmp.join("keeper-again");
+        copy(&h.keeper, &after);
+        keep(after, h.relay.port, next);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !h.person(&["log"])["runs"].as_array().unwrap().iter().any(|r| r["state"] == "unknown") {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        first.join().unwrap();
+    });
+    let keeper = h.run(&h.keeper, &["outside", "address"])["address"].as_str().unwrap().split_once('#').unwrap().1.to_owned();
+    h.ask(&["use", &format!("http://127.0.0.1:{next}#{keeper}")]);
+    assert_eq!(h.note("very slowly", &["--id", "stopped"])["reason"], "unknown");
+    assert_eq!(h.sent("very slowly"), 1);
+
+    // Disconnected: nothing of what the app sent or said is left at the keeper.
+    let hook: Value = serde_json::from_str(&std::fs::read_to_string(h.tmp.join("hook")).unwrap()).unwrap();
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(hook["secret"].as_str().unwrap().as_bytes()).unwrap();
+    mac.update(b"{\"said\": \"in confidence\"}");
+    let sign = colophon_cli::dir::hex(&mac.finalize().into_bytes());
+    assert_eq!(post(&h.url, hook["path"].as_str().unwrap(), &format!("X-Shelf-Signature: {sign}\r\nX-Shelf-Event: note.made\r\nX-Shelf-Delivery: d9\r\n"), "{\"said\": \"in confidence\"}"), 200);
+    assert!(holds(&h.keeper, b"in confidence") && holds(&h.keeper, b"\"status\":201"));
+    h.run(&h.keeper, &["outside", "disconnect", "shelf"]);
+    assert!(!holds(&h.keeper, b"in confidence") && !holds(&h.keeper, b"\"status\":201") && !holds(&h.keeper, KEY.as_bytes()));
 }
 
 fn holds(at: &Path, what: &[u8]) -> bool {

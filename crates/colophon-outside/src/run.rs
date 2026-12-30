@@ -8,14 +8,15 @@ use sha2::{Digest, Sha256};
 /// How long a run waits for an answer, in seconds.
 pub const WAITS: i64 = 24 * 3_600;
 
-/// The digest of what a run does (`asked`), from its record: SHA-256, in hex, over a first line `colophon/outside/run/1`
-/// and the fields `id`, `agent`, `connection`, `action`, `to` and `input`, each on a line of its own. `input` is the
-/// JSON text as it was judged, so no reader spells it differently.
+/// The digest of what a run does (`asked`), from its record: SHA-256, in hex, over a first line `outside-run.1`
+/// and the fields `id`, `agent`, `connection`, `action`, `to` and `input`, each on a new line as its length in bytes
+/// (UTF-8), `:` and its text. With the lengths, no two runs give the same text. `input` is the JSON text as it was
+/// judged, so no reader spells it differently.
 pub fn asked(run: &Value) -> String {
-    let mut text = String::from("colophon/outside/run/1");
+    let mut text = String::from("outside-run.1");
     for field in ["id", "agent", "connection", "action", "to", "input"] {
-        text.push('\n');
-        text.push_str(run[field].as_str().unwrap_or_default());
+        let value = run[field].as_str().unwrap_or_default();
+        text.push_str(&format!("\n{}:{value}", value.len()));
     }
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -53,8 +54,7 @@ pub fn next(run: &Value, answer: Option<&Value>, now: &str) -> Next {
     if answer.is_some_and(|a| a["yes"] == false) {
         return Next::Declined;
     }
-    // Dates of one spelling sort as text; one that can't be read is over.
-    if run["until"].as_str().is_none_or(|u| u.len() != now.len() || u <= now) {
+    if crate::over(&run["until"], now) {
         return Next::Expired;
     }
     let Some(answer) = answer else { return Next::Wait };

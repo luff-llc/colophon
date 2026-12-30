@@ -1,8 +1,8 @@
 //! A service document from the description a provider publishes of its own app: OpenAPI 3, Swagger 2 or Google Discovery.
 //!
 //! A description says how to call an app and not what a call does to it. What an action does is taken from its method
-//! and its name, and where the two differ, from the one that does more: a search sent as POST counts as a write until a
-//! person's own part (`with`) says that it only reads. It never goes the other way by itself.
+//! and its name, and where the two differ, from the one that does more: a search sent as POST counts as a write, and so
+//! does a GET whose name doesn't say that it reads, until a person's own part (`with`) says otherwise.
 use crate::service::{is_action_name, Does, Service, FORMAT};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -12,14 +12,17 @@ pub type LeftOut = Vec<(String, String)>;
 
 /// Words in a name of something that takes away.
 const TAKES_AWAY: &[&str] = &["delete", "remove", "destroy", "revoke", "purge", "trash", "archive", "cancel", "clear", "wipe", "erase", "uninstall", "leave", "kick", "expire", "terminate", "suspend", "dismiss", "disable"];
-/// Words in a name of something that changes, whatever its method says.
-const CHANGES: &[&str] = &["create", "update", "set", "send", "post", "add", "invite", "join", "open", "close", "rename", "edit", "mark", "upload", "start", "end", "insert", "modify", "move", "merge", "approve", "schedule", "enable", "unarchive"];
+/// The first words of a name of something that only reads. Some apps change things with a GET, so its method alone
+/// doesn't say it.
+const READS: &[&str] = &["get", "list", "search", "find", "query", "info", "history", "lookup", "test", "download", "export", "check", "fetch", "read", "show", "view", "count", "compare", "diff", "describe", "status"];
 
 /// The document and what was left out of it.
 ///
 /// `with` is a person's own part, laid over what the description says: any field of the document, for one action the
 /// fields of it that should be others, `only`, a list of the names to keep (`issues.*` for all that begin so), and
-/// `without`, values that no action should take, such as a `token` that the description has beside the sign-in.
+/// `without`, values that no action should take, such as a `token` that the description has beside the sign-in, and
+/// `reads`, more actions sent as GET that only read (names, or beginnings with `*`). `reads` says nothing of another
+/// method, and it may name what the description no longer has.
 pub fn import(description: &Value, service: &str, with: &Value) -> Result<(Value, LeftOut), String> {
     let mut left = Vec::new();
     let mut out = if description["discoveryVersion"].is_string() {
@@ -32,17 +35,23 @@ pub fn import(description: &Value, service: &str, with: &Value) -> Result<(Value
     out["format"] = json!(FORMAT);
     out["service"] = json!(service);
     if let Some(with) = with.as_object() {
-        for (k, v) in with.iter().filter(|(k, _)| !matches!(k.as_str(), "only" | "without" | "actions")) {
+        for (k, v) in with.iter().filter(|(k, _)| !matches!(k.as_str(), "only" | "without" | "reads" | "actions")) {
             out[k.as_str()] = v.clone();
         }
         if let Some(only) = with.get("only").and_then(Value::as_array) {
-            let keep = |n: &str| only.iter().filter_map(Value::as_str).any(|o| o.strip_suffix('*').map_or(o == n, |start| n.starts_with(start)));
-            let gone = only.iter().filter_map(Value::as_str).find(|o| !out["actions"].as_object().into_iter().flatten().any(|(n, _)| o.strip_suffix('*').map_or(*o == n, |start| n.starts_with(start))));
+            let keep = |n: &str| only.iter().filter_map(Value::as_str).any(|o| named(o, n));
+            let gone = only.iter().filter_map(Value::as_str).find(|o| !out["actions"].as_object().into_iter().flatten().any(|(n, _)| named(o, n)));
             if let Some(gone) = gone {
                 return Err(format!("\"only\" names {gone}, which the description doesn't have"));
             }
             if let Some(m) = out["actions"].as_object_mut() {
                 m.retain(|n, _| keep(n));
+            }
+        }
+        let reads: Vec<&str> = with.get("reads").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        for (n, a) in out["actions"].as_object_mut().into_iter().flatten() {
+            if matches!(a["method"].as_str(), Some("GET" | "HEAD")) && reads.iter().any(|r| named(r, n)) {
+                a["does"] = json!("read");
             }
         }
         for (name, change) in with.get("actions").and_then(Value::as_object).into_iter().flatten() {
@@ -82,6 +91,11 @@ pub fn import(description: &Value, service: &str, with: &Value) -> Result<(Value
     Ok((out, left))
 }
 
+/// Whether `pattern`, a name or a beginning with `*`, names this action.
+fn named(pattern: &str, name: &str) -> bool {
+    pattern.strip_suffix('*').map_or(pattern == name, |start| name.starts_with(start))
+}
+
 /// One piece of a name as small words with `-` between: `createIssue` is `create-issue`.
 fn kebab(s: &str) -> String {
     let mut out = String::new();
@@ -118,10 +132,9 @@ fn does(method: &str, name: &str) -> Does {
     let first = last.split('-').next().unwrap_or_default();
     match method {
         "DELETE" => Does::Delete,
-        // A GET is looked at only by its first word: `list-closed` and `download-archive` read.
+        // Only by its first word: `list-closed` and `download-archive` read, and `cancel-check` doesn't.
         "GET" | "HEAD" if TAKES_AWAY.contains(&first) => Does::Delete,
-        "GET" | "HEAD" if CHANGES.contains(&first) => Does::Write,
-        "GET" | "HEAD" => Does::Read,
+        "GET" | "HEAD" if READS.contains(&first) => Does::Read,
         _ if has(TAKES_AWAY) => Does::Delete,
         _ => Does::Write,
     }

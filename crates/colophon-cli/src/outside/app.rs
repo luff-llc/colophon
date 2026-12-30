@@ -38,19 +38,43 @@ pub(super) enum SignIn {
     Basic { user: String, password: String },
     /// A sign-in in the browser. `ends` is when `access` ends, in milliseconds, or 0 for never.
     #[serde(rename_all = "camelCase")]
-    OAuth { client: String, client_secret: Option<String>, access: String, refresh: Option<String>, ends: i64 },
+    OAuth { client: String, client_secret: Option<String>, access: String, refresh: Option<String>, ends: i64,
+        /// What the app says it let this in for, when it says.
+        granted: Option<String> },
 }
 
 impl SignIn {
-    fn secrets(&self) -> Vec<&str> {
-        match self {
-            SignIn::None => vec![],
-            SignIn::Key { key } => vec![key],
-            SignIn::Basic { password, .. } => vec![password],
-            SignIn::OAuth { client_secret, access, refresh, .. } =>
-                [Some(access), client_secret.as_ref(), refresh.as_ref()].into_iter().flatten().map(String::as_str).collect(),
+    /// Every spelling of the sign-in that an app may say back: as it is, and as it was sent.
+    fn secrets(&self) -> Vec<String> {
+        let (all, sent) = match self {
+            SignIn::None => (vec![], None),
+            SignIn::Key { key } => (vec![key], None),
+            SignIn::Basic { user, password } => (vec![password], Some(STANDARD.encode(format!("{user}:{password}")))),
+            SignIn::OAuth { client_secret, access, refresh, .. } => ([Some(access), client_secret.as_ref(), refresh.as_ref()].into_iter().flatten().collect(), None),
+        };
+        let mut out: Vec<String> = sent.into_iter().collect();
+        for s in all {
+            let percent = encode(s);
+            let quoted = json!(s).to_string();
+            let quoted = quoted[1..quoted.len() - 1].to_owned();
+            out.extend([STANDARD.encode(s), percent.replace("%20", "+"), lower(&percent), percent, quoted.replace('/', "\\/"), quoted, s.clone()]);
         }
+        out.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        out.dedup();
+        out
     }
+}
+
+/// `%2F` as `%2f`; the rest of the text as it is.
+fn lower(percent: &str) -> String {
+    let mut left = 0;
+    percent.chars().map(|c| {
+        if c == '%' {
+            left = 3;
+        }
+        left = i32::max(left - 1, -1);
+        if left >= 0 { c.to_ascii_lowercase() } else { c }
+    }).collect()
 }
 
 /// One connection, as its file holds it.
@@ -182,16 +206,17 @@ pub(super) fn token(at: &OAuth, client: &str, client_secret: Option<&str>, refre
         return Err(if answer.status >= 500 || answer.status == 429 { CliError::transport(why) } else { CliError::refused("signIn", &why) });
     };
     let ends = v["expires_in"].as_i64().or_else(|| v["expires_in"].as_str()?.parse().ok()).map_or(0, |s| now + s.max(0) * 1_000);
+    let granted = v["scope"].as_str().map(|s| s.chars().take(4_000).collect());
     // A refresh that brings no new one keeps the old.
     let refresh = v["refresh_token"].as_str().or(refresh).map(str::to_owned);
-    Ok(SignIn::OAuth { client: client.into(), client_secret: client_secret.map(str::to_owned), access: access.into(), refresh, ends })
+    Ok(SignIn::OAuth { client: client.into(), client_secret: client_secret.map(str::to_owned), access: access.into(), refresh, ends, granted })
 }
 
 /// The sign-in to use now. A token that ends soon, or that the app just refused (`refused`), is renewed first, by one
 /// request at a time, and kept before it is used: some apps end the old one at once.
 fn usable(dir: &Dir, shared: &Mutex<Connection>, auth: &Auth, refused: Option<&str>, now: i64) -> CliResult<Connection> {
     let mut c = shared.lock().map_err(|_| CliError::local("the sign-in can't be used: start the keeper again"))?;
-    let (Auth::OAuth(at), SignIn::OAuth { client, client_secret, access, refresh, ends }) = (auth, &c.sign_in) else {
+    let (Auth::OAuth(at), SignIn::OAuth { client, client_secret, access, refresh, ends, granted: before }) = (auth, &c.sign_in) else {
         return Ok(c.clone());
     };
     let ending = *ends > 0 && *ends <= now + EARLY_MS;
@@ -199,7 +224,10 @@ fn usable(dir: &Dir, shared: &Mutex<Connection>, auth: &Auth, refused: Option<&s
         return Ok(c.clone());
     }
     let refresh = refresh.as_deref().ok_or_else(|| CliError::refused("signIn", "the sign-in has ended, and the app gave nothing to renew it with: connect it again"))?;
-    let sign_in = token(at, client, client_secret.as_deref(), Some(refresh), &[("grant_type", "refresh_token"), ("refresh_token", refresh)], now)?;
+    let mut sign_in = token(at, client, client_secret.as_deref(), Some(refresh), &[("grant_type", "refresh_token"), ("refresh_token", refresh)], now)?;
+    if let SignIn::OAuth { granted, .. } = &mut sign_in {
+        *granted = granted.take().or_else(|| before.clone());
+    }
     // The person may have connected it anew or taken it away meanwhile: that stands.
     if Connection::load(dir, &c.id)?.is_none_or(|file| file.at != c.at) {
         return Err(CliError::local("the connection was changed just now: try again"));
@@ -220,24 +248,26 @@ pub(super) struct Outcome {
     pub status: Option<u16>,
     /// What to say of the connection: that its sign-in doesn't work, or that it does.
     pub sign_in_works: Option<Result<(), String>>,
+    /// How many seconds the app asks to be left alone.
+    pub rest: Option<i64>,
 }
 
 impl Outcome {
     pub fn not(reason: &str, why: String) -> Self {
-        Self { state: "failed", value: json!({"ok": false, "reason": reason, "detail": why}), why: Some(why), status: None, sign_in_works: None }
+        Self { state: "failed", value: json!({"ok": false, "reason": reason, "detail": why}), why: Some(why), status: None, sign_in_works: None, rest: None }
     }
 }
 
 /// Takes every trace of the sign-in out of an answer: some apps say back what they were sent.
-fn without(secrets: &[&str], body: Vec<u8>) -> Vec<u8> {
+fn without(secrets: &[String], body: Vec<u8>) -> Vec<u8> {
     let found = |b: &[u8], s: &str| b.windows(s.len()).any(|w| w == s.as_bytes());
-    let bad: Vec<&&str> = secrets.iter().filter(|s| s.len() >= 6 && body.len() >= s.len() && found(&body, s)).collect();
+    let bad: Vec<&String> = secrets.iter().filter(|s| s.len() >= 6 && body.len() >= s.len() && found(&body, s)).collect();
     if bad.is_empty() {
         return body;
     }
     let mut text = String::from_utf8_lossy(&body).into_owned();
     for s in bad {
-        text = text.replace(*s, "[the sign-in]");
+        text = text.replace(s.as_str(), "[the sign-in]");
     }
     text.into_bytes()
 }
@@ -260,15 +290,17 @@ pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req:
             Ok(r) => r,
             Err(e) => return sign_in(e),
         };
+        // The words of the HTTP library may hold the address, and with it a key that goes in the query.
+        let clean = |why: &str| String::from_utf8_lossy(&without(&c.sign_in.secrets(), why.as_bytes().to_vec())).into_owned();
         match (send(&whole, ANSWER, MAX_ANSWER), &c.sign_in) {
             // Refused before it was done, so once more with a new token.
             (Ok(a), SignIn::OAuth { access, refresh: Some(_), .. }) if a.status == 401 && refused.is_none() => refused = Some(access.clone()),
             (Ok(a), _) => break (a, c),
             (Err(Failed::NoAnswer(why)), _) if changes => {
-                let detail = format!("{why} It may have been done all the same: look before you do it again.");
-                return Outcome { state: "unknown", value: json!({"ok": false, "reason": "unknown", "detail": detail}), why: Some(detail), status: None, sign_in_works: None };
+                let detail = format!("{} It may have been done all the same: look before you do it again.", clean(&why));
+                return Outcome { state: "unknown", value: json!({"ok": false, "reason": "unknown", "detail": detail}), why: Some(detail), status: None, sign_in_works: None, rest: None };
             }
-            (Err(e), _) => return Outcome::not("unavailable", e.words().to_owned()),
+            (Err(e), _) => return Outcome::not("unavailable", clean(e.words())),
         }
     };
     let status = answer.status;
@@ -293,8 +325,9 @@ pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req:
     if !told.is_empty() {
         value["headers"] = Value::Object(told);
     }
+    let rest = rest(status, &answer.headers, now);
     if did {
-        return Outcome { state: "done", value, why: None, status: Some(status), sign_in_works: Some(Ok(())) };
+        return Outcome { state: "done", value, why: None, status: Some(status), sign_in_works: Some(Ok(())), rest };
     }
     let message = ["message", "error", "detail"].iter().find_map(|k| said[*k].as_str().or_else(|| said[*k]["message"].as_str()));
     let why = match message {
@@ -309,7 +342,26 @@ pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req:
         value["detail"] = json!(format!("{why}. It may have been done all the same: look before you do it again."));
     }
     let sign_in_works = (status == 401).then(|| Err(format!("{} doesn't take the sign-in any more: connect it again", c.title)));
-    Outcome { state: if maybe { "unknown" } else { "failed" }, value, why: Some(why), status: Some(status), sign_in_works }
+    Outcome { state: if maybe { "unknown" } else { "failed" }, value, why: Some(why), status: Some(status), sign_in_works, rest }
+}
+
+/// The longest an app is left alone because it asked for it, in seconds.
+const MOST_REST: i64 = 3_600;
+
+/// How long the app asks to be left alone: by `Retry-After` with a refusal, or because its allowance is used up.
+fn rest(status: u16, headers: &[(String, String)], now: i64) -> Option<i64> {
+    let number = |k: &str| headers.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.trim().parse::<i64>().ok());
+    let asked = number("retry-after").filter(|_| matches!(status, 403 | 429 | 503));
+    let used = number("x-ratelimit-reset").filter(|_| number("x-ratelimit-remaining") == Some(0)).map(|at| at - now / 1_000);
+    let some = (status == 429).then_some(30);
+    asked.or(used.filter(|s| (1..=MOST_REST).contains(s))).or(some).map(|s| s.clamp(1, MOST_REST))
+}
+
+/// Opens a file with a secret in it, which nobody but this user may be able to read.
+fn private(path: &str) -> CliResult<std::fs::File> {
+    let file = std::fs::File::open(path).map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?;
+    crate::dir::check_private(&file, false, path)?;
+    Ok(file)
 }
 
 /// Reads a secret from a private file or standard input, or asks for it. Never from the command line, which every
@@ -317,8 +369,7 @@ pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req:
 pub(super) fn secret(env: &mut Env, from: Option<&str>, what: &str, flag: &str) -> CliResult<String> {
     let text = match from {
         Some("-") => crate::args::read_limited(std::io::stdin().lock(), 64 * 1024)?,
-        Some(path) => crate::args::read_limited(
-            std::fs::File::open(path).map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?, 64 * 1024)?,
+        Some(path) => crate::args::read_limited(private(path)?, 64 * 1024)?,
         None => env.answer.as_mut().and_then(|ask| ask(&format!("{what}: ")))
             .ok_or_else(|| crate::error::usage(format!("{what} is needed: {flag} <file>, or {flag} - to read it from standard input")))?,
     };
@@ -327,4 +378,33 @@ pub(super) fn secret(env: &mut Env, from: Option<&str>, what: &str, flag: &str) 
         return Err(crate::error::usage(format!("{what} is one line of text")));
     }
     Ok(text.to_owned())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_comes_back_in_no_spelling() {
+        let key = SignIn::Key { key: "k/ey \"1 + 2".into() };
+        let name = SignIn::Basic { user: "mira".into(), password: "pass/word".into() };
+        for (s, said) in [(&key, "k/ey \"1 + 2"), (&key, "k%2Fey%20%221%20%2B%202"), (&key, "k%2fey%20%221%20%2b%202"), (&key, "k%2Fey+%221+%2B+2"),
+            (&key, "k/ey \\\"1 + 2"), (&key, "k\\/ey \\\"1 + 2"), (&name, "Basic bWlyYTpwYXNzL3dvcmQ="), (&name, "pass%2Fword"), (&name, "pass/word")] {
+            let left = String::from_utf8(without(&s.secrets(), format!("you sent <{said}>").into_bytes())).unwrap();
+            assert!(left.contains("[the sign-in]") && !left.contains(said), "{said}: {left}");
+        }
+    }
+
+    #[test]
+    fn an_app_is_left_alone_as_long_as_it_asks() {
+        let of = |status, h: &[(&str, &str)]| rest(status, &h.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<Vec<_>>(), 1_000_000);
+        assert_eq!(of(200, &[("retry-after", "9")]), None);
+        assert_eq!(of(429, &[("retry-after", "9")]), Some(9));
+        assert_eq!(of(503, &[("retry-after", "99999999")]), Some(MOST_REST));
+        assert_eq!(of(429, &[("retry-after", "soon")]), Some(30));
+        assert_eq!(of(403, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1060")]), Some(60));
+        assert_eq!(of(200, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1060")]), Some(60));
+        assert_eq!(of(403, &[("x-ratelimit-remaining", "1"), ("x-ratelimit-reset", "1060")]), None);
+    }
 }

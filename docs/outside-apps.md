@@ -62,7 +62,8 @@ without a command line the same six things as MCP tools.
 ## How far an agent may go
 
 `outside give` writes one record for one agent in one connection. Reading, changing and deleting are each
-`yes`, `ask` or `no`; at first they are yes, ask and no. `--only` names actions, `--where` the values an input
+`yes`, `ask` or `no`; at first they are yes, ask and no. An action counts as reading only when its method is GET and
+its name says that it reads; where an app's description leaves doubt, it counts as a change. `--only` names actions, `--where` the values an input
 must have, `--until` when it ends, `--off` ends it now. An action that lacks an input named in `--where` is refused. Without a
 record an agent may do nothing, and isn't told what is connected.
 
@@ -77,6 +78,10 @@ yes that comes after you took the access away does nothing.
 started again. If a change was sent and no clear answer came back, the run ends as `unknown`. It isn't tried
 again, because the app may have done it.
 
+One agent can't fill a keeper. In one connection, 20 of its requests (1 MB) may wait for you at once, it may start 60
+in a minute, and what they add to the library ends at 4 MB in an hour. Past that, and while an app asks to be left alone
+(`Retry-After`), the answer is `busy` with `retryAfter` in seconds, and nothing was done.
+
 ## Which apps
 
 `gitea`, `github`, `gmail`, `google-calendar`, `google-drive` and `slack` are ready to connect. Any other
@@ -85,16 +90,23 @@ app with an OpenAPI 3, Swagger 2 or Google Discovery description in JSON works w
 entries in `crates/colophon-outside/recipes.json`).
 
 The description is fetched from its provider when you connect. Colophon ships none of them. The app's address
-and where the sign-in goes come from the recipe, not from what was fetched; with `--from` they come
-from the description or from `--with`, and `connect` says which address it is before it asks for a sign-in.
+and where the sign-in goes come from the recipe, not from what was fetched. With `--from` they come from the description
+or from `--with`. `connect` names every address that gets something of the sign-in, and what it gets, before it asks for
+anything secret; after `--from` or `--with` it also waits for your yes (`--yes` in a script). Read them: they should all
+be the app's own.
 
 A sign-in is a key, a name and password, or OAuth 2 with a client of your own (`--client-id`), which
-the keeper renews. Key files must be readable by their owner only (mode 0600).
+the keeper renews. A key file must be yours and readable by nobody else (mode 0600), or it is refused.
+
+Take the narrowest sign-in the app offers. For a key, that is chosen in the app: one repository, only the permissions
+needed. In the browser, `--scopes` asks for less than the recipe does, which for Gmail, Calendar and Drive is a lot; for
+example `--scopes https://www.googleapis.com/auth/gmail.readonly`. `connect` says what the app granted.
 
 ## What the app sends
 
 `connect --webhooks` prints a path and a secret to enter in the app. The keeper takes only what is signed with
-that secret, once each, and keeps the last 200 of each connection in its own files. An agent reads them with
+that secret, and keeps the last 200 of each connection in its own files. One that is sent again is
+dropped as long as the first is among those 200. An agent reads them with
 `outside events <connection>`, and only if you gave it `--events`: a webhook tells of everything
 in the app, so `--only` and `--where` can't narrow it. Where an app sends the kind and the number of a
 delivery in headers, as Gitea and GitHub do, its signature doesn't cover those two.
@@ -104,11 +116,30 @@ delivery in headers, as Gitea and GitHub do, its signature doesn't cover those t
 Every change an agent asks for is a `run` record in the part `outside`: who, which action, the content, the address,
 how it ended. `colophon outside log` shows them. Reads aren't recorded unless the keeper runs with
 `--record all`. The keeper prints a line for each request, without its content or the answer. Answers are kept by the keeper for a day, so
-an agent can ask again.
+an agent can ask again. `outside disconnect` deletes the sign-in, those answers and the webhooks of that connection.
 
-Agents don't need to read the part `outside`, and shouldn't: it shows what other agents asked for.
+The records stay. A `run` holds all that was given, such as the text and the recipients of a mail, and up to 120
+characters of what the app said when it refused; it is signed history of the library like any other record, and
+`disconnect` doesn't take it back. Every member that may read the part `outside` sees it. So give no agent
+that part: agents don't need it, and only what a member was given keeps it from reading there.
+
+## Before you connect a real account
+
+1. Run the keeper as another user or on another computer than every agent. Never copy its folder: two keepers from one
+   folder would each do what you say yes to once. To move it, connect anew.
+2. Take a narrow sign-in first: a token for one test repository, or a test account with `--scopes`.
+3. Begin with `--read ask` and `--only` with the few actions that are needed, and widen it when you have seen the log.
+4. Check that no agent can read the part `outside` (`colophon members`).
+5. Before the keeper can be reached from other computers, put a proxy with TLS and its own limits on requests in front
+   (nginx: `client_header_timeout`, `client_body_timeout`, `limit_conn`). The keeper takes a request only if it comes in
+   within 10 seconds and lets the oldest go when too many are coming in, but it can't tell strangers apart; the proxy can.
+   Publish only `/in/` if just webhooks come from outside.
 
 ## What it doesn't do
+
+- **An access isn't gone at once when the library's home holds back the news.** The keeper learns of `--off` and `revoke`
+  from the home, and acts as long as the home answers. To cut an agent off for certain, stop the keeper or
+  `outside disconnect` there.
 
 - **It can't hide a sign-in from an agent that can read the keeper's files.** An agent that runs as the same user on
   the same computer can. Use another user or another computer.
@@ -126,4 +157,5 @@ The rules are in the crate `colophon-outside`, without network or clock, and
 
 An agent sends `POST /v1` with `{"call": <a signed call>, "ask": "<JSON text>"}`. The call's audience is
 `urn:colophon:outside:<the keeper's ID>`, its purpose `use`, and its arguments `{"sha256": "<of the text in ask>"}`.
-The keeper takes each call once. The text in `ask` has `do`: `list`, `find`, `show`, `run`, `see` or `events`.
+The keeper takes each call once. The digest that a yes is to (`asked`) and the service document name their form
+in their first line and in `format`: `outside-run.1` and `outside-service.1`. The text in `ask` has `do`: `list`, `find`, `show`, `run`, `see` or `events`.

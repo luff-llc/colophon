@@ -50,6 +50,24 @@ fn text<'a>(input: &'a Value, field: &str) -> Result<&'a str, String> {
     input[field].as_str().ok_or_else(|| format!("this needs \"{field}\""))
 }
 
+/// A date as records have it, with or without thousandths, as the one spelling that sorts as text.
+fn date(s: &str) -> Option<String> {
+    let whole = match s.len() {
+        20 => format!("{}.000Z", s.strip_suffix('Z')?),
+        _ => s.to_owned(),
+    };
+    let right = whole.len() == 24 && whole.bytes().zip(*b"0000-00-00T00:00:00.000Z").all(|(b, like)| if like == b'0' { b.is_ascii_digit() } else { b == like });
+    right.then_some(whole)
+}
+
+/// Whether what ends at `until` is over at `now`. With a date that can't be read, it is.
+fn over(until: &Value, now: &str) -> bool {
+    match (until.as_str().and_then(date), date(now)) {
+        (Some(until), Some(now)) => until <= now,
+        _ => true,
+    }
+}
+
 /// The rules by name, for the cases and for a program in another language.
 ///
 /// | Name | Input | Answer |
