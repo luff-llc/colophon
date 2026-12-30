@@ -335,6 +335,27 @@ commands:
                       in another language: press, changesCard, accept, ...; it needs no library
   agent replay <request id> --brief <file> [--area <area.json>]
                       what an agent did for a request, step by step; it only reads
+  outside setup | connections | waiting | allow <run> | decline <run> | log [--limit <n>]
+                      apps outside the library, such as an issue tracker or a mailbox, for agents
+                      that never get the sign-in (docs/outside-apps.md). These are the person's side:
+                      add the part, see what is connected and who may use it, answer what waits for
+                      a yes, and see what was done
+  outside give <agent> <connection> [--read yes|ask|no] [--write yes|ask|no] [--delete yes|ask|no]
+      [--only <actions>|all] [--where <input>=<value>|<value>,...|none] [--until 30d|never]
+      [--events|--no-events] [--off]
+                      how far one agent may go there; at first it reads, asks before each change
+                      and deletes nothing
+  outside connect <app> [--name <name>] [--site <url>] [--key-file <0600 file>] [--webhooks] ...
+                      on the keeper, where no agent can read its files: sign in to an app. <app> is
+                      gitea, github, gmail, google-calendar, google-drive, slack, or a service
+                      document of your own; outside connect alone names every option
+  outside disconnect <connection> | serve [--port 7466] [--record all] | address [--at <url>]
+                      forget a sign-in, do what agents may ask for, and say where they reach it
+  outside use <address> | list | find <words> | show <connection> <action>
+  outside run <connection> <action> --input <json> [--id <id>] [--wait] [--timeout 10m] | see <run>
+  outside events <connection> [--after <n>] [--type <type>] [--wait] | mcp
+                      the agent's side: find an action, run it, and read what the app sent. mcp
+                      gives the same as MCP tools
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)
@@ -681,7 +702,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "module"
         | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "books" | "rename" | "tier" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
-        | "mcp-status" | "agent" | "follow" | "now" => Command::Ext {
+        | "mcp-status" | "agent" | "outside" | "follow" | "now" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },

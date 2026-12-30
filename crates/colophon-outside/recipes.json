@@ -1,0 +1,158 @@
+{
+  "gitea": {
+    "from": {
+      "site": "/swagger.v1.json"
+    },
+    "with": {
+      "title": "Gitea",
+      "at": {
+        "site": "/api/v1"
+      },
+      "auth": {
+        "kind": "key",
+        "in": "header",
+        "name": "Authorization",
+        "before": "token ",
+        "help": "Settings, Applications, on your Gitea"
+      },
+      "events": {
+        "header": "X-Gitea-Signature",
+        "type": {
+          "header": "X-Gitea-Event"
+        },
+        "key": {
+          "header": "X-Gitea-Delivery"
+        }
+      }
+    }
+  },
+  "github": {
+    "from": "https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json",
+    "with": {
+      "title": "GitHub",
+      "at": "https://api.github.com",
+      "auth": {
+        "kind": "key",
+        "in": "header",
+        "name": "Authorization",
+        "before": "Bearer ",
+        "help": "https://github.com/settings/personal-access-tokens"
+      },
+      "headers": {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+      },
+      "events": {
+        "header": "X-Hub-Signature-256",
+        "before": "sha256=",
+        "type": {
+          "header": "X-GitHub-Event"
+        },
+        "key": {
+          "header": "X-GitHub-Delivery"
+        }
+      }
+    }
+  },
+  "gmail": {
+    "from": "https://gmail.googleapis.com/$discovery/rest?version=v1",
+    "with": {
+      "title": "Gmail",
+      "at": "https://gmail.googleapis.com",
+      "auth": {
+        "kind": "oauth2",
+        "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+        "token": "https://oauth2.googleapis.com/token",
+        "with": {
+          "access_type": "offline",
+          "prompt": "consent"
+        },
+        "scopes": [
+          "https://www.googleapis.com/auth/gmail.modify"
+        ],
+        "help": "https://console.cloud.google.com/apis/credentials"
+      }
+    }
+  },
+  "google-calendar": {
+    "from": "https://calendar-json.googleapis.com/$discovery/rest?version=v3",
+    "with": {
+      "title": "Google Calendar",
+      "at": "https://www.googleapis.com/calendar/v3",
+      "auth": {
+        "kind": "oauth2",
+        "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+        "token": "https://oauth2.googleapis.com/token",
+        "with": {
+          "access_type": "offline",
+          "prompt": "consent"
+        },
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar"
+        ],
+        "help": "https://console.cloud.google.com/apis/credentials"
+      },
+      "actions": {
+        "freebusy.query": {
+          "does": "read"
+        }
+      }
+    }
+  },
+  "google-drive": {
+    "from": "https://www.googleapis.com/discovery/v1/apis/drive/v3/rest",
+    "with": {
+      "title": "Google Drive",
+      "at": "https://www.googleapis.com/drive/v3",
+      "auth": {
+        "kind": "oauth2",
+        "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+        "token": "https://oauth2.googleapis.com/token",
+        "with": {
+          "access_type": "offline",
+          "prompt": "consent"
+        },
+        "scopes": [
+          "https://www.googleapis.com/auth/drive"
+        ],
+        "help": "https://console.cloud.google.com/apis/credentials"
+      }
+    }
+  },
+  "slack": {
+    "from": "https://raw.githubusercontent.com/slackapi/slack-api-specs/master/web-api/slack_web_openapi_v2.json",
+    "with": {
+      "title": "Slack",
+      "at": "https://slack.com/api",
+      "auth": {
+        "kind": "key",
+        "in": "header",
+        "name": "Authorization",
+        "before": "Bearer ",
+        "help": "https://api.slack.com/apps"
+      },
+      "refused": {
+        "field": "ok",
+        "is": false
+      },
+      "events": {
+        "header": "X-Slack-Signature",
+        "before": "v0=",
+        "over": "v0:{time}:{body}",
+        "time": {
+          "header": "X-Slack-Request-Timestamp"
+        },
+        "type": {
+          "field": "event.type"
+        },
+        "key": {
+          "field": "event_id"
+        },
+        "challenge": "challenge"
+      },
+      "without": [
+        "token"
+      ]
+    }
+  }
+}

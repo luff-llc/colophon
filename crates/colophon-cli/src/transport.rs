@@ -278,7 +278,7 @@ impl HttpTransport {
         })
     }
 
-    fn config_builder() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    pub(crate) fn config_builder() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
         use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
         ureq::Agent::config_builder()
             .http_status_as_error(false)

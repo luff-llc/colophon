@@ -712,10 +712,11 @@ pub fn asks_text(terms: &Value) -> String {
         (e["access"].as_str().unwrap_or_default(), e["namespace"].as_str().unwrap_or_default())
     }));
     for s in terms["services"].as_array().into_iter().flatten() {
-        parts.push(format!(
-            "sign for {}",
-            s["audience"].as_str().unwrap_or("a service")
-        ));
+        let audience = s["audience"].as_str().unwrap_or("a service");
+        parts.push(match crate::outside::keeper_of(audience) {
+            Some(keeper) => format!("ask the keeper {}… for the outside apps you give it", &keeper[..8]),
+            None => format!("sign for {audience}"),
+        });
     }
     if parts.is_empty() {
         "nothing yet".into()

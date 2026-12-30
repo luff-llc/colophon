@@ -88,7 +88,8 @@ pub(crate) fn a_person_changes(command: &Command) -> bool {
     !only_reads(command)
         && !matches!(command, Command::Sync | Command::Mcp)
         && !matches!(command, Command::Ext { name, rest } if name.starts_with("mcp")
-            || name == "agent" && rest.first().is_some_and(|verb| verb == "mcp" || verb == "run"))
+            || name == "agent" && rest.first().is_some_and(|verb| verb == "mcp" || verb == "run")
+            || name == "outside" && !rest.first().is_some_and(|verb| matches!(verb.as_str(), "setup" | "give" | "allow" | "decline")))
 }
 
 /// Run a parsed command line.

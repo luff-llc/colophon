@@ -1,0 +1,142 @@
+[
+  {
+    "name": "answer",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "asked": { "type": "string", "max": 64 },
+      "yes": { "type": "boolean" }
+    },
+    "required": ["asked", "yes"],
+    "maxBytes": 1024,
+    "rules": {
+      "once": ["asked", "yes"],
+      "writers": {
+        "asked": ["controllers"],
+        "yes": ["controllers"]
+      }
+    }
+  },
+  {
+    "name": "connection",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "at": { "type": "timestamp" },
+      "ended": { "type": "boolean" },
+      "events": { "type": "boolean" },
+      "keeper": { "type": "id" },
+      "name": { "type": "string", "max": 64 },
+      "service": { "type": "string", "max": 64 },
+      "site": { "type": "string", "max": 500 },
+      "title": { "type": "string", "max": 200 },
+      "trouble": { "type": "string", "max": 500 }
+    },
+    "required": ["at", "keeper", "name", "service", "title"],
+    "maxBytes": 8192,
+    "rules": {
+      "writers": {
+        "at": ["maker"],
+        "ended": ["maker"],
+        "events": ["maker"],
+        "keeper": ["maker"],
+        "name": ["maker"],
+        "service": ["maker"],
+        "site": ["maker"],
+        "title": ["maker"],
+        "trouble": ["maker"]
+      }
+    }
+  },
+  {
+    "name": "reach",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "agent": { "type": "id" },
+      "connection": { "type": "id" },
+      "delete": { "type": "string", "max": 8 },
+      "events": { "type": "boolean" },
+      "off": { "type": "boolean" },
+      "only": { "type": "list", "of": "string", "max": 500 },
+      "read": { "type": "string", "max": 8 },
+      "until": { "type": "timestamp" },
+      "where": { "type": "json", "max": 20000 },
+      "write": { "type": "string", "max": 8 }
+    },
+    "required": ["agent", "connection", "delete", "read", "write"],
+    "maxBytes": 65536,
+    "rules": {
+      "writers": {
+        "agent": ["controllers"],
+        "connection": ["controllers"],
+        "delete": ["controllers"],
+        "events": ["controllers"],
+        "off": ["controllers"],
+        "only": ["controllers"],
+        "read": ["controllers"],
+        "until": ["controllers"],
+        "where": ["controllers"],
+        "write": ["controllers"]
+      }
+    }
+  },
+  {
+    "name": "run",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "action": { "type": "string", "max": 120 },
+      "agent": { "type": "id" },
+      "asked": { "type": "string", "max": 64 },
+      "at": { "type": "timestamp" },
+      "connection": { "type": "id" },
+      "does": { "type": "string", "max": 8 },
+      "ended": { "type": "timestamp" },
+      "input": { "type": "string", "max": 200000 },
+      "keeper": { "type": "id" },
+      "ms": { "type": "integer" },
+      "state": { "type": "string", "max": 16 },
+      "status": { "type": "integer" },
+      "title": { "type": "string", "max": 200 },
+      "to": { "type": "string", "max": 8000 },
+      "until": { "type": "timestamp" },
+      "why": { "type": "string", "max": 500 }
+    },
+    "required": ["action", "agent", "asked", "at", "connection", "does", "input", "keeper", "state", "title", "to"],
+    "maxBytes": 262144,
+    "rules": {
+      "once": ["action", "agent", "asked", "at", "connection", "does", "input", "keeper", "title", "to", "until"],
+      "transitions": {
+        "state": {
+          "": ["waiting", "running", "done", "failed", "unknown"],
+          "declined": [],
+          "done": [],
+          "expired": [],
+          "failed": [],
+          "running": ["done", "failed", "unknown"],
+          "unknown": [],
+          "waiting": ["running", "declined", "expired", "failed"]
+        }
+      },
+      "writers": {
+        "action": ["maker"],
+        "agent": ["maker"],
+        "asked": ["maker"],
+        "at": ["maker"],
+        "connection": ["maker"],
+        "does": ["maker"],
+        "ended": ["maker"],
+        "input": ["maker"],
+        "keeper": ["maker"],
+        "ms": ["maker"],
+        "state": ["maker"],
+        "status": ["maker"],
+        "title": ["maker"],
+        "to": ["maker"],
+        "until": ["maker"],
+        "why": ["maker"]
+      }
+    }
+  }
+]
