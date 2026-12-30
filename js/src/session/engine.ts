@@ -44,6 +44,11 @@ export class ColophonEngine {
   follower: ColophonEngine | undefined;
   /** Who the person was shown and chose to leave behind, for the one operation this engine was opened for. */
   chosen: readonly LeftBehind[] = [];
+  /**
+   * For an owner engine: sends the home a change that counts only once the home has recorded it, and stores it then. Until that
+   * is done the change has not happened, and this engine never syncs, so every finish waits for it.
+   */
+  record: ((stores: Written['stores']) => Promise<void>) | undefined;
   /** Calls of this engine in progress, and the engine to free once they have returned. */
   private calls = 0;
   private ending: AccountEngine | undefined;
@@ -145,6 +150,7 @@ export class ColophonEngine {
       throwIfAborted(signal);
       let written: Written;
       try { written = plain<Written>(this.run(e => e.finish(action, toSignatures(signatures)))); } catch (error) { throw refusedForReaders(error); }
+      await this.record?.(written.stores);
       if (then) await then(written);
       return written;
     } finally {

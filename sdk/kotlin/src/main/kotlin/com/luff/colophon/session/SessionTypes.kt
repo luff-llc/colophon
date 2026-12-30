@@ -76,12 +76,18 @@ sealed class SessionError(message: String, cause: Throwable? = null) : Exception
     /** The change that waited stays waiting (`enactChange`): made now, it would take back what someone wrote, or put out someone let in since. */
     class WouldTakeBack(cause: Throwable? = null) : InvalidCommand(
         "This change would take back what someone wrote while it waited, or put out someone let in since. Call it off and make it again to keep that.", cause)
+    /** Other changes wait than the person read, or none does (`cancelChanges`). Nothing was called off. */
+    class WaitingChanged : SessionError("What waits changed since you read it, so nothing was stopped. Read all of it again, then stop it.")
     /**
-     * The library's homes refused the change just made ([code], or `fork` where another device's change came first), so
-     * this device didn't keep it.
+     * The library's homes refused the change just made ([code], or `fork` where another device's change came first, or, for a
+     * change that counts only once the home has it, `noAnswer` where none came and `notSent` where the home couldn't be
+     * asked, or `partly` where it took only the first part of it), so this device didn't keep it.
      */
     class ChangeRefused(val code: String) : SessionError(
         if (code == "fork") "Another device changed the library at the same moment, so the library's home didn't take this change. Look at the library and make it again if you still want it."
+        else if (code == "noAnswer") "The library's home didn't answer, and this change counts only once the home has it, so this device didn't keep it. The home may have the change all the same: sync and look before you make it again."
+        else if (code == "notSent") "The library's home couldn't be asked just now, and this change counts only once the home has it. Nothing was sent. Make it again when the home can be reached."
+        else if (code == "partly") "The library's home took only the first part of this change. That part is made, and the rest isn't. Sync and look at the library before you make the rest again."
         else "The library's home didn't take this change (${code.removePrefix("refused:")}), so this device didn't keep it either.")
     /** The account would be created without a home and the host did not opt out (spec §18). */
     class NoHome : SessionError("This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it.")
@@ -424,6 +430,8 @@ data class WaitingChange(
     val homes: Boolean,
     /** The addresses of the homes it lets in. */
     val homeEndpoints: List<String>,
+    /** What else it does to the library's rules, each in words: waits, who may change, cancel or recover, and what stays with other limits. */
+    val rules: List<String> = listOf(),
 ) {
     data class Key(val id: String, val label: String)
     /** The request (base64) of the one it lets in, when it does nothing beside that. */
@@ -440,7 +448,7 @@ data class WaitingChange(
             fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
             WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), m["recorded"] as Boolean, (m["due_ms"] as Number).toLong(),
                 m["recovery"] as Boolean, keys("admits"), texts("removes"), m["ends_writing"] as Boolean, texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("adds_limited"), texts("drops_keys"), m["removes_key_only"] as Boolean,
-                m["homes"] as Boolean, texts("home_endpoints")).apply { letsInOnly = m["lets_in_only"] as String? }
+                m["homes"] as Boolean, texts("home_endpoints"), texts("rules")).apply { letsInOnly = m["lets_in_only"] as String? }
         }
     }
 }

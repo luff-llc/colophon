@@ -238,6 +238,11 @@ class LeavingBehindTest {
         assertTrue("needs an update first" in oldHome && "Study" in oldHome)
         val asking = DeviceAsking("a", "Old tablet", DeviceAsking.Kind.DEVICE, listOf("notes"), listOf(), listOf(), null)
         val plain = words.asking(asking).lines
+        // What it asks to do, how much and under what conditions is said too.
+        val full = asking.copy(operations = listOf(DeviceAsking.Operations("notes", false, listOf("note.save"), listOf("note.clear"))), writes = 5, hasConditions = true)
+        val more = words.asking(full).lines - plain.toSet()
+        assertEquals(4, more.size, "$more")
+        assertTrue(more.any { "note.clear" in it } && more.any { "5" in it }, "$more")
         val late = (words.asking(asking.copy(needsNewVersion = true)).lines - plain.toSet()).single()
         assertTrue("up to date" in late)
         val all = said + oldHome + late + change.title + change.lines + only.title + only.lines + (ended + behind + reasons).flatMap { listOf(it.title, it.line) }

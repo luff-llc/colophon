@@ -3904,7 +3904,8 @@ import ColophonHosts
             let row: [String: Any] = ["id": "c1", "by": "k1", "issued_ms": 1, "recorded": true, "due_ms": 2, "recovery": false,
                                       "admits": admits.map { [$0, "Phone"] }, "removes": [String](), "ends_writing": false, "widens": [String](),
                                       "adds_keys": [[String]](), "adds_owners": [String](), "adds_limited": [String](), "drops_keys": [String](),
-                                      "removes_key_only": false, "homes": false, "home_endpoints": [String](), "lets_in_only": first.base64EncodedString()]
+                                      "removes_key_only": false, "homes": false, "home_endpoints": [String](), "rules": [String](),
+                                      "lets_in_only": first.base64EncodedString()]
             return try #require(try WaitingChange.list(String(decoding: JSONSerialization.data(withJSONObject: [row]), as: UTF8.self)).first)
         }
         let change = try waiting(admits: [member])

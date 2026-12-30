@@ -448,6 +448,7 @@ export class LibraryFlowWords {
       ...(does.givesMore.length > 0 ? [`Gives more access to ${names(does.givesMore, UNNAMED)}.`] : []),
       ...(does.changesHomes ? ['Changes the homes that keep your library.'] : []),
       ...(does.newHomes.length > 0 ? [`Adds a home at ${andList(does.newHomes)}.`] : []),
+      ...does.rules.map(rule => `Changes a rule: ${rule}.`),
       ...(does.mayDoMore ? ['It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here.'] : []),
     ];
   }

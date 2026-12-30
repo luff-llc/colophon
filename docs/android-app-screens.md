@@ -43,7 +43,7 @@ Null: `words.letInProblem(flow.letInProblem.value)`. The watch interval must be 
 ## Keys and access that wait (keys.waiting, keys.held-dates, keys.list-remove)
 - Rows: `facts(st).keys`, each with `words.key(key)`. `isWaiting`: not a key yet, `waitingUntilMs` says when.
 - `key.canFinish`: show Finish (`Page.finishKey`) -> `flow.finishWaitingKey()` (one passkey or security key prompt). Works after a relaunch. Don't compare dates yourself.
-- Stop one: Waiting changes page, `words.confirmStopChange()`, then `flow.stopChanges()`. It calls off every waiting change.
+- Stop one: Waiting changes page, `words.confirmStopChange()`, then `flow.stopChanges(shown)` with the waiting changes the page shows. It calls off every waiting change, and nothing when one waits that the page didn't show (`WaitingChanged`).
 - Remove: `words.confirmRemoveKey(key)`, then `flow.removeKey(id)`. Hide it for `isLastOwner` and for `isWaiting && !isUnfinished`.
 - Show `words.notice(notice)` after each: new `KeyPending` (another key is still being added); `KeyWaiting`, `KeyRemovalWaiting`, `AccessWaiting` and `ChangeNeedsProposal` carry the date.
 - An own `when` over `LibraryFlowNotice` needs a branch for `KeyPending`.

@@ -35,10 +35,12 @@ import com.luff.colophon.CallTarget
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.ListedPath
 import com.luff.colophon.Notices
+import com.luff.colophon.OfferResult
 import com.luff.colophon.PairingTransferKey
 import com.luff.colophon.Pending
 import com.luff.colophon.PairingFailureLimiter
 import com.luff.colophon.PairingStage
+import com.luff.colophon.RefusedChange
 import com.luff.colophon.Report
 import com.luff.colophon.RequestInfo
 import com.luff.colophon.RequestSpec
@@ -250,7 +252,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
     private suspend fun persist(written: Written, on: ColophonEngine? = null) = persist(written.stores, on)
     /** Persists a finish's stores in the same uncancellable step as the finish (`ColophonEngine.execute`). */
-    private fun persistOn(owner: ColophonEngine?): suspend (Written) -> Unit = { if (owner == null) persist(it) else keep(it.stores, owner) }
+    @JvmSynthetic internal fun persistOn(owner: ColophonEngine?): suspend (Written) -> Unit = { if (owner == null) persist(it) else keep(it.stores, owner) }
     /**
      * Persists what the owner's key signed, once the homes were offered the changes of the library in it (spec §17.5
      * "Homes first"): every later change goes on from the one before, so one that is kept and that no home takes would
@@ -265,41 +267,106 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val known = homes.mapNotNull { home ->
                 listOfNotNull(synced[home.id], tookOffer[owner.account to home.id]).maxOrNull()?.let { HomeHolds(home.id, it) }
             }
-            val end = System.nanoTime() + HomeLimits.OFFER_TIME_MS * 1_000_000
-            val waits = HashMap<String, Retry>()
             val result = owner.run { it.offerChange(stores, known) }.use { offer ->
-                while (true) {
-                    val request = offer.next() ?: break
-                    val home = homes.firstOrNull { it.id == request.home }?.let(::transportFor)?.takeIf { it.isAllowed && pending(request.home) == null }
-                    val left = (end - System.nanoTime()) / 1_000_000
-                    // However it fails, the home may have it.
-                    val answer = if (home == null || left <= 0) null else try { withTimeoutOrNull(left) { home.transport.send(request) } }
-                        catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
-                    val refusal = answer?.let { HomeRefusal.of(it.status.toInt(), it.headers, it.body) }
-                    refusal?.retryAfterSeconds?.let { wait ->
-                        val problem = refusal.code?.takeIf { it.startsWith("refused:") }?.let { HomeProblem.RemoteCallRefused(it, wait) } ?: HomeProblem.HomeUnavailable(wait)
-                        waits[request.home] = Retry(nowMs + wait * 1000L, HomeIssue(request.home, problem))
-                    }
-                    if (answer?.status?.toInt() == 200) lastSent(request.body)?.let { taken ->
-                        // The home has it from here on, whatever it says before the next sync.
-                        tookOffer[owner.account to request.home] = taken.seq.toULong()
-                        val at = homes.firstOrNull { it.id == request.home }?.endpoints.orEmpty()
-                        try { historyMarks.raise(owner.account, taken, at) } catch (_: Exception) { /* the next sync notes it */ }
-                    }
-                    offer.answered(answer)
-                }
+                note(if (automatic) listOf() else offer.changes())
+                val ask = asksHomes(owner, homes)
+                while (true) offer.answered(ask(offer.next() ?: break).answer)
                 offer.end()
             }
-            val refused = result.refused ?: return persist(result.stores, owner)
-            retry.putAll(waits)
-            if (!automatic) {
-                // Noted before anything else: only this tells what to say if one of them comes back.
-                journal.refused = (journal.refused + result.dropped).takeLast(64)
-                saveJournal()
-            }
-            persist(result.stores, owner)
-            throw SessionError.ChangeRefused(refused)
+            settle(result, owner)
         } catch (e: Throwable) { owner.discard(); throw e } // It holds what is not stored.
+    }
+    /**
+     * Sends the library's home the change [owner] just signed where it counts only once the home has recorded it, and stores it
+     * with the home's receipt. The owner's engine never syncs, so nothing else would send it. [stores] is what else it made:
+     * copies the change relies on, stored first, whatever the home says.
+     */
+    private suspend fun recordAtHome(owner: ColophonEngine, stores: List<Store>) {
+        try {
+            val waiting = owner.run { it.recordingChanges() }
+            if (waiting.isEmpty()) return
+            persist(stores + copiesForTests, owner)
+            var kept = false
+            note(waiting)
+            val ask = asksHomes(owner, owner.run { it.homes() })
+            while (true) {
+                val (sent, answer) = ask(owner.run { it.recordingRequest() } ?: break)
+                if (!sent) {
+                    forget(noted) // No home can have it.
+                    throw SessionError.ChangeRefused(if (kept) "partly" else "notSent")
+                }
+                val result = owner.run { it.recorded(answer) }
+                settle(if (kept && result.refused != null) result.copy(refused = "partly") else result, owner, owner.run { it.recordingChanges() })
+                kept = true
+            }
+        } catch (e: Throwable) { owner.discard(); throw e }
+    }
+    /** Sends one request after another, all within [HomeLimits.OFFER_TIME_MS], and heeds a home that asks to wait, whatever becomes of the change. */
+    private fun asksHomes(owner: ColophonEngine, homes: List<Home>): suspend (HttpRequest) -> Asked {
+        val end = System.nanoTime() + HomeLimits.OFFER_TIME_MS * 1_000_000
+        taking = listOf()
+        return { request ->
+            val home = homes.firstOrNull { it.id == request.home }?.let(::transportFor)?.takeIf { it.isAllowed && pending(request.home) == null }
+            val left = (end - System.nanoTime()) / 1_000_000
+            var sent = false
+            // However it fails, the home may have it.
+            val answer = if (home == null || left <= 0) null else try { sent = true; withTimeoutOrNull(left) { home.transport.send(request) } }
+                catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+            val refusal = answer?.let { HomeRefusal.of(it.status.toInt(), it.headers, it.body) }
+            // A home that can't read the change yet defers that one upload, and the sync says so: the rest goes on.
+            refusal?.takeIf { it.code != "newerFormat" }?.retryAfterSeconds?.let { wait ->
+                val problem = refusal.code?.takeIf { it.startsWith("refused:") }?.let { HomeProblem.RemoteCallRefused(it, wait) } ?: HomeProblem.HomeUnavailable(wait)
+                retry[request.home] = Retry(nowMs + wait * 1000L, HomeIssue(request.home, problem))
+            }
+            if (answer?.status?.toInt() == 200) lastSent(request.body)?.let { taken ->
+                tookOffer[owner.account to request.home] = taken.seq.toULong()
+                taking += Taken(taken, homes.firstOrNull { it.id == request.home }?.endpoints.orEmpty(), request.home, answer)
+            }
+            Asked(sent, answer)
+        }
+    }
+    /** Stores what became of a change the homes were asked to take. One they refused stays noted, as they may have it, and so do those that wait. */
+    private suspend fun settle(result: OfferResult, owner: ColophonEngine, waiting: List<RefusedChange> = listOf()) {
+        val taken = taking
+        taking = listOf()
+        persist(result.stores, owner)
+        val open = (result.dropped + waiting).map { it.digest }.toSet()
+        forget(noted.filter { it.digest !in open })
+        // The home has it from here on, whatever it says before the next sync. Only what it signed for is noted: the note
+        // never goes back, and a home that only said so may not have it.
+        for (took in taken) {
+            val signed = owner.run { it.signedUpTo(took.home, took.answer) } ?: continue
+            if (signed < took.head.seq.toULong()) continue
+            try { historyMarks.raise(owner.account, took.head, took.endpoints) } catch (_: Exception) { /* the next sync notes it */ }
+        }
+        result.refused?.let { throw SessionError.ChangeRefused(it) }
+    }
+    private class Taken(val head: KnownHead, val endpoints: List<String>, val home: String, val answer: HttpAnswer)
+    /** What homes took in the offer that goes on, with their answers. */
+    private var taking: List<Taken> = listOf()
+    /** Whether a request was sent to a home at all, and what it answered. */
+    private data class Asked(val sent: Boolean, val answer: HttpAnswer?)
+    /** Tests only: more to store before a home is asked to record a change. */
+    @get:JvmSynthetic @set:JvmSynthetic internal var copiesForTests: List<Store> = listOf()
+    private var noted: List<RefusedChange> = listOf()
+    /**
+     * Remembers these changes before a home is asked to take them: if this device stops before the answer is stored, or a home
+     * that refused one has it after all, only this tells the person that it was made (`refusedStands`).
+     */
+    private fun note(changes: List<RefusedChange>) {
+        noted = changes
+        if (changes.isEmpty()) return
+        loadJournal()
+        journal.refused = (journal.refused + changes).takeLast(64)
+        saveJournal()
+    }
+    /** These are stored, so the library itself tells of them. */
+    private fun forget(changes: List<RefusedChange>) {
+        if (changes.isEmpty()) return
+        val gone = changes.map { it.digest }.toSet()
+        noted = noted.filter { it.digest !in gone }
+        journal.refused = journal.refused.filter { it.digest !in gone }
+        saveJournal()
     }
     /** What this device does by itself that the homes refused on this head. They would refuse it again with every sync. */
     private suspend fun heldOff(engine: ColophonEngine): List<SessionJournal.HeldOff> {
@@ -1031,6 +1098,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         try {
             named(owner)
             owner.follower = engine
+            owner.record = { recordAtHome(owner, it) }
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
             if (expected != null && (locked || expected !== engine)) throw SessionError.StaleRevision()
             val answered = journal.shownTransitions
@@ -1091,7 +1159,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. [homes]: the
      * address each home it lets in was asked at, in the order of its acts.
      */
-    private suspend fun byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: String, then: (suspend (Written) -> Unit)?,
+    @JvmSynthetic internal suspend fun byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: String, then: (suspend (Written) -> Unit)?,
                               homes: List<String> = listOf()): Written {
         val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
@@ -1282,9 +1350,13 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         withFinalSync(review, KeyCustody.of(keeping)) { owner, custody, ownerId, check -> enact(id, owner, custody, ownerId, asSigned, automatic, check) }
     }
     /** Calls off every waiting change of law, signed by the owner key. */
-    suspend fun cancelChanges(): SessionSnapshot = gated {
+    suspend fun cancelChanges(only: List<String>? = null): SessionSnapshot = gated {
         if (engine == null) reconcile()
-        withOwner { owner, custody, ownerId -> byLaw(owner, custody, ownerId, "{\"operation\":\"cancel\"}", persistOn(owner)) }
+        withOwner { owner, custody, ownerId ->
+            val now = owner.run(::waitingChanges).map { it.id }
+            if (only != null && (now.isEmpty() || !only.containsAll(now))) throw SessionError.WaitingChanged()
+            byLaw(owner, custody, ownerId, "{\"operation\":\"cancel\"}", persistOn(owner))
+        }
         reconcile()
     }
     internal fun actJson(act: String, argsJson: String, change: Boolean): String =
@@ -1519,6 +1591,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         try {
             named(owner)
             owner.follower = engine
+            owner.record = { recordAtHome(owner, it) }
             owner.run { it.acceptSeedTransfer(key, pairing, sealed) }
             owner.run { it.load() }
             // The device that let this key in has usually given it its slot already.

@@ -130,6 +130,12 @@ impl<S: RecordSource> Engine<S> {
 }
 
 impl Offer {
+    /// The changes it offers. A host that notes them before it sends the first request can still say what became of one
+    /// ([`Engine::refused_stands`]) if it stops before the answer is stored.
+    pub fn changes(&self) -> Vec<RefusedChange> {
+        self.entries.iter().map(|(seq, e)| RefusedChange { seq: *seq, digest: e.digest.clone() }).collect()
+    }
+
     /// The next request to send, until none is left.
     #[allow(clippy::should_implement_trait)] // the answer comes in between
     pub fn next(&mut self) -> Option<Request> {
@@ -227,7 +233,7 @@ fn authority_seq(path: &str) -> Option<u64> {
 }
 
 /// The `result` a home answered, where it is a name.
-fn result_of(answer: &Response) -> Option<String> {
+pub(super) fn result_of(answer: &Response) -> Option<String> {
     let body = Some(&answer.body).filter(|body| body.len() <= 65_536)?;
     let value: Value = serde_json::from_slice(body).ok()?;
     let result = value.get("result")?.as_str()?;

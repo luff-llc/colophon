@@ -37,13 +37,20 @@ export class SessionError extends Error {
 }
 
 /**
- * The library's homes refused the change just made (`refusal`: their code, or `fork` where another device's change came
- * first), so this device didn't keep it.
+ * The library's homes refused the change just made (`refusal`: their code, `fork` where another device's change came
+ * first, or, for a change that counts only once the home has it, `noAnswer` where none came and `notSent` where the home
+ * couldn't be asked, or `partly` where it took only the first part of it), so this device didn't keep it.
  */
 export class ChangeRefused extends SessionError {
   constructor(readonly refusal: string) {
     super('changeRefused', { message: refusal === 'fork'
       ? 'Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it.'
+      : refusal === 'noAnswer'
+      ? 'The library’s home didn’t answer, and this change counts only once the home has it, so this device didn’t keep it. The home may have the change all the same: sync and look before you make it again.'
+      : refusal === 'notSent'
+      ? 'The library’s home couldn’t be asked just now, and this change counts only once the home has it. Nothing was sent. Make it again when the home can be reached.'
+      : refusal === 'partly'
+      ? 'The library’s home took only the first part of this change. That part is made, and the rest isn’t. Sync and look at the library before you make the rest again.'
       : `The library’s home didn’t take this change (${refusal.replace(/^refused:/, '')}), so this device didn’t keep it either.` });
   }
 }

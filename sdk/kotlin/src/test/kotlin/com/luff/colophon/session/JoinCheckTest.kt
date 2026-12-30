@@ -34,6 +34,31 @@ class JoinCheckTest {
     /** What a phone holds of a library that isn't its own request. */
     private fun kept(medium: RecordMedium) = medium.listing().map { it.path }.filter { !it.startsWith("requests/") }
 
+    @Test(timeout = 300_000) fun aPhoneLetInUnderRulesThatWaitIsToldAsWaiting() = runBlocking<Unit> {
+        val phones = PhonesAtAHome("waits")
+        try {
+            val old = phones.Phone("Old phone")
+            phones.library(old)
+            phones.pass(2_000)
+            val own = old.flow.facts(old.session.state.value).keys.single { it.kind == LibraryKey.Kind.THIS_DEVICE }.id
+            old.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"$own"}}""")
+            repeat(3) { phones.pass(1_000); old.session.syncNow(); phones.relay.tick() }
+            val new = phones.Phone("New phone")
+            new.flow.start()
+            val asking = meet(new, old)
+            assertTrue(old.flow.confirmCheck(asking))
+            old.flow.allow(asking)
+            val notice = assertIs<LibraryFlowNotice.LetInWaits>(old.flow.notice.value)
+            assertTrue(assertNotNull(notice.untilMs) > phones.now.get() + 3_500_000)
+            assertTrue("isn’t in yet" in words.notice(notice), words.notice(notice))
+            val waiting = old.flow.facts(old.session.state.value).waitingChanges
+            assertEquals(1, waiting.size)
+            // It can be stopped, as the notice says.
+            old.flow.stopChanges(waiting)
+            assertEquals(listOf(), old.flow.facts(old.session.state.value).waitingChanges)
+        } finally { phones.close() }
+    }
+
     @Test(timeout = 300_000) fun theLibraryOpensOnlyOnceBothDevicesShowTheSame() = runBlocking<Unit> {
         val phones = PhonesAtAHome("compare")
         try {

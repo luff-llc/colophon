@@ -235,4 +235,91 @@ import ColophonSavedKit
     @Test(arguments: [2, 3]) func twoDevicesAndRealHomesAtQuorumTwo(homeCount: Int) async throws {
         try await journey(history: .members, homeCount: homeCount)
     }
+
+    /// A key whose right has an end changes the library only once a home recorded the change. The app waits for that, says
+    /// so when it fails, and keeps what was recorded.
+    @Test(.timeLimit(.minutes(2))) func aKeyWithAnEndLetsAnAgentInOnlyOnceTheHomeRecordedIt() async throws {
+        let (relays, configs, transport) = homes(1)
+        defer { transport.release.finish(); relays.forEach { $0.stop() } }
+        let approver = SoftwareKeys(), id = try await KeyCustody.keyID(of: approver)
+        let first = Device(homes: configs, createWithoutHome: false, additional: [AdditionalController(provider: approver, label: "Approver")])
+        await first.session.create()
+        first.session.stopSync()
+        #expect(await settle(first), "\(describe(first))")
+        let uploads = AnsweringTransport(home: relays[0].transport())
+        let history = first.medium.snapshot().filter { $0.key.hasPrefix("authority/") }
+        let second = Device(medium: MemoryMedium(files: history), owner: approver,
+                            homes: [HomeConfiguration(endpoint: URL(string: relays[0].base + "/")!, transport: uploads)], createWithoutHome: false)
+        await second.session.restore()
+        second.session.stopSync()
+        try await approveByScan(joining: second.session, approving: first.session)
+        #expect(await settle(first), "\(describe(first))")
+        _ = await second.session.syncNow()
+        await second.session.refresh()
+        #expect(await settle(second), "\(describe(second))")
+
+        // From now on the second key alone may only let others in, for a service, for a day.
+        let service = ServiceTerms(audience: "https://deploy.example", purposes: ["deploy"])
+        let end = Int(Date().timeIntervalSince1970) + 86_400
+        try await first.session.performAct("approver.add", arguments: Data(#"{"key":"\#(id)","services":{"https://deploy.example":["deploy"]},"expires":\#(end)}"#.utf8))
+        try await first.session.worker.changeLawForTests { shown, own in
+            let said = try JSONSerialization.jsonObject(with: shown) as? [String: Any]
+            var law = try #require(said?["law"] as? [String: Any])
+            let me = ["key": own], other = ["key": id]
+            law["amend"] = me
+            law["sensitive"] = ["either": [me, ["both": [me, other]] as [String: Any]] as [Any]] as [String: Any]
+            return try JSONSerialization.data(withJSONObject: ["operation": "amend", "law": law] as [String: Any])
+        }
+        await first.session.refresh()
+        #expect(await settle(first), "\(describe(first))")
+        #expect(await settle(second), "\(describe(second))")
+
+        let agent = Device(medium: MemoryMedium(files: history), homes: joining(relays), createWithoutHome: false, services: [service])
+        await agent.session.restore()
+        agent.session.stopSync()
+        let expires = try accountFormatDate(ms: Int64(end - 3_600) * 1000)
+        func letIn() async throws {
+            let scanned = try await second.session.scanRequest(try await agent.session.exportRequest())
+            try await second.session.approve(scanned.request, pairing: scanned.pairing, services: ServiceGrant(services: [service], expires: expires))
+        }
+        func isIn(_ device: Device) -> Bool { device.session.members.contains { $0.id == agent.session.memberID } }
+        func kept() -> Set<String> { Set(second.medium.snapshot().keys.filter { $0.hasPrefix("authority/") }) }
+        let before = kept()
+        for (answer, code) in [(nil, "noAnswer"), (HttpAnswer(status: 422, headers: [], body: Data(#"{"result":"malformed"}"#.utf8)), "malformed")] as [(HttpAnswer?, String)] {
+            await uploads.answerNext(with: answer)
+            // Copies a change relies on are stored before the home is asked, whatever it answers.
+            let copy = Store(path: "ops/copy/\(code).json", bytes: Data("{}".utf8))
+            await second.session.worker.storeFirstForTests([copy])
+            await #expect(throws: SessionError.changeRefused(code)) { try await letIn() }
+            #expect(!isIn(second))
+            #expect(kept() == before)
+            #expect(second.medium.snapshot()[copy.path] != nil, "the copy is stored all the same")
+        }
+        await second.session.worker.storeFirstForTests([])
+        let asked = await uploads.count
+        try await letIn()
+        #expect(await uploads.count == asked + 1, "the home was asked once")
+        #expect(isIn(second), "\(describe(second))")
+        #expect(kept().count == before.count + 1)
+        #expect(await settle(first), "\(describe(first))")
+        #expect(isIn(first), "\(describe(first))")
+    }
+}
+
+/// Answers the next upload of a change of the library in a home's place, or loses its answer.
+private actor AnsweringTransport: HomeTransport {
+    private let home: any HomeTransport
+    private var next: HttpAnswer??
+    private(set) var count = 0
+    init(home: any HomeTransport) { self.home = home }
+    func answerNext(with answer: HttpAnswer?) { next = .some(answer) }
+    func send(_ request: HttpRequest) async throws -> HttpAnswer {
+        guard request.method == .post, request.url.hasSuffix("/authority") else { return try await home.send(request) }
+        count += 1
+        guard let answer = next else { return try await home.send(request) }
+        next = nil
+        guard let answer else { throw HomeTransportError.offline("connection lost") }
+        return answer
+    }
+    func delete(url: String, headers: [Header]) async throws -> HttpAnswer { try await home.delete(url: url, headers: headers) }
 }

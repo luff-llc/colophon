@@ -436,6 +436,11 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
             return !SessionWorker.letInFields.contains(key)
         }
     }
+    /// How many changes it may make in all, and whether it sets conditions on its own access.
+    var limits: (writes: UInt64?, conditions: Bool) {
+        let terms = (try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8))) as? [String: Any]
+        return ((terms?["writes"] as? NSNumber)?.uint64Value, terms?["conditions"] != nil)
+    }
     struct Record: Decodable, Sendable {
         let namespace: String
         let access: String
@@ -521,13 +526,16 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let homes: Bool
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
+    /// What else it does to the library's rules, each in words: waits, who may change, cancel or recover, and what stays
+    /// with other limits.
+    public let rules: [String]
     /// The request (base64) of the one it lets in, when it does nothing beside that.
     let letsInOnly: String?
     public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [], endsWriting: Bool = false,
-                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], addsLimited: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = []) {
+                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], addsLimited: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = [], rules: [String] = []) {
         self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
         self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.addsLimited = addsLimited; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
-        self.homeEndpoints = homeEndpoints
+        self.homeEndpoints = homeEndpoints; self.rules = rules
         letsInOnly = nil
     }
     /// The request by which it lets `member` in, when it does nothing beside it and that says the same as `request`: a
@@ -655,6 +663,9 @@ extension SessionError: LocalizedError {
         case .noHome: "This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it."
         case .ownerRequired: "This step needs the account owner's key."
         case .changeRefused("fork"): "Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it."
+        case .changeRefused("noAnswer"): "The library’s home didn’t answer, and this change counts only once the home has it, so this device didn’t keep it. The home may have the change all the same: sync and look before you make it again."
+        case .changeRefused("notSent"): "The library’s home couldn’t be asked just now, and this change counts only once the home has it. Nothing was sent. Make it again when the home can be reached."
+        case .changeRefused("partly"): "The library’s home took only the first part of this change. That part is made, and the rest isn’t. Sync and look at the library before you make the rest again."
         case .changeRefused(let code): "The library’s home didn’t take this change (\(code.hasPrefix("refused:") ? String(code.dropFirst(8)) : code)), so this device didn’t keep it either."
         case .waitingChanged: "What waits is not what was read, or nothing waits any more, so nothing was called off. See what waits now."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."

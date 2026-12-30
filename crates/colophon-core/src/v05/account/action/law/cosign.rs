@@ -35,7 +35,10 @@ impl LawEvidence {
                 let raw = decode_base64(raw, bounds::REQUEST_BODY * 2 + 4_096)?;
                 let request = crate::v05::members::Request::parse(&raw, true)?;
                 request.check_names()?;
-                Ok(json!({"member": request.member_id(), "label": request.label, "terms": m["terms"]}))
+                Ok(json!({
+                    "member": request.member_id(), "label": request.label, "kind": request.kind_name(),
+                    "endpoints": request.endpoints, "terms": m["terms"],
+                }))
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(json!({"members": members, "access": c.access, "links": c.links, "removed": c.removed, "retained": c.retained, "rules": c.rules}))
@@ -46,14 +49,14 @@ impl LawEvidence {
         &self.keys
     }
 
-    /// The id and the label of each key the change brings in.
-    pub fn new_keys(&self) -> Result<Vec<(String, String)>> {
+    /// Each key the change brings in.
+    pub fn new_keys(&self) -> Result<Vec<crate::v05::descriptor::Controller>> {
         self.keys
             .iter()
             .map(|k| {
                 let c = crate::v05::descriptor::Controller::parse(k.clone(), "keys[]")?;
                 c.check_names()?;
-                Ok((c.id(), c.label().to_owned()))
+                Ok(c)
             })
             .collect()
     }

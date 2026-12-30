@@ -90,6 +90,9 @@ class HomeProblemError extends Error {
   constructor(readonly problem: HomeProblem) { super(problem.kind); this.name = 'HomeProblemError'; }
 }
 
+/** A change of the library, by its place in the history and its entry's digest. */
+type NotedChange = { seq: bigint; digest: string };
+type OfferResult = { refused?: string; stores: Store[]; dropped: NotedChange[] };
 /** The library before someone's writing ends: the engine, its head and the homes that keep it. */
 interface FinalReview { device: ColophonEngine; head: string; homes: Set<string> }
 /** An exchange that sends only these records (operation IDs), and what it says of them, also when it throws. */
@@ -251,42 +254,94 @@ export class SessionWorker {
         const seq = a > b ? a : b;
         return seq > 0n ? [new glue.HomeHolds(id, seq)] : [];
       });
-      const ends = AbortSignal.timeout(HomeLimits.offerTimeMs);
       const offer = owner.run(e => e.offer_change(stores.map(s => new glue.Store(s.path, s.bytes)), known));
-      const waits = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
-      let result: { refused?: string; stores: Store[]; dropped: { seq: bigint; digest: string }[] };
+      let result: OfferResult;
       try {
-        for (let request = offer.next(); request; request = offer.next()) {
-          const { home, method, url, headers, body } = plain<HttpRequest>(request);
-          const named = homes.find(h => h.id === home);
-          const target = named && this.transportFor(named);
-          let answer: HomeAnswer | undefined;
-          if (target?.isAllowed && !this.retryFor(home) && !ends.aborted) {
-            // However it fails, the home may have it.
-            answer = await raceAbort(target.transport.send({ method: methodName(method), url, headers, body }, ends), ends).catch(() => undefined);
-          }
-          const { code, retryAfterSeconds } = (answer && homeRefusal(answer)) ?? {};
-          if (retryAfterSeconds !== undefined) {
-            waits.set(home, { until: this.nowMs + retryAfterSeconds * 1000, denied: false,
-              problem: code?.startsWith('refused:') ? { kind: 'remoteCallRefused', code, retryAfterSeconds } : { kind: 'homeUnavailable', retryAfterSeconds } });
-          }
-          const last = answer?.status === 200 ? lastSent(body) : undefined;
-          if (last !== undefined) this.took.set(`${owner.account} ${home}`, last);
-          offer.answered(answer && new glue.HttpAnswer(answer.status, answer.headers.map(h => new glue.Header(h.name, h.value)), answer.body));
-        }
+        await this.note(automatic ? [] : plain<NotedChange[]>(offer.changes()));
+        const ask = this.asksHomes(owner, homes);
+        for (let request = offer.next(); request; request = offer.next()) offer.answered((await ask(request)).answer);
         result = plain(offer.end());
       } finally { offer.free(); }
-      if (result.refused === undefined) return await this.persist(result.stores, owner);
-      for (const [home, wait] of waits) this.retry.set(home, wait);
-      if (!automatic) {
-        // Noted before anything else: only this tells what to say if one of them comes back.
-        this.journal.refused = [...this.journal.refused, ...result.dropped].slice(-64);
-        await this.saveJournal();
-      }
-      await this.persist(result.stores, owner);
-      throw new ChangeRefused(result.refused);
+      await this.settle(result, owner);
     } catch (error) { owner.discard(); throw error; } // It holds what is not stored.
   }
+  /**
+   * Sends the library's home the change `owner` just signed where it counts only once the home has recorded it, and stores it
+   * with the home's receipt. The owner's engine never syncs, so nothing else would send it. `stores` is what else it made:
+   * copies the change relies on, stored first, whatever the home says.
+   */
+  private async recordAtHome(owner: ColophonEngine, stores: readonly Store[]): Promise<void> {
+    try {
+      const waiting = plain<NotedChange[]>(owner.run(e => e.recording_changes()));
+      if (waiting.length === 0) return;
+      await this.persist([...stores], owner);
+      await this.note(waiting);
+      const ask = this.asksHomes(owner, plain<Home[]>(owner.run(e => e.homes())));
+      let kept = false;
+      for (let request = owner.run(e => e.recording_request()); request; request = owner.run(e => e.recording_request())) {
+        const { sent, answer } = await ask(request);
+        if (!sent) {
+          await this.forget(this.noted); // No home can have it.
+          throw new ChangeRefused(kept ? 'partly' : 'notSent');
+        }
+        const result = plain<OfferResult>(owner.run(e => e.recorded(answer)));
+        if (kept && result.refused !== undefined) result.refused = 'partly';
+        await this.settle(result, owner, plain<NotedChange[]>(owner.run(e => e.recording_changes())));
+        kept = true;
+      }
+    } catch (error) { owner.discard(); throw error; }
+  }
+  /** Sends one request after another, each unless its home can't be asked now (`sent`), all within `HomeLimits.offerTimeMs`, and heeds a home that asks to wait, whatever becomes of the change. */
+  private asksHomes(owner: ColophonEngine, homes: readonly Home[]): (request: glue.HttpRequest) => Promise<{ sent: boolean; answer: glue.HttpAnswer | undefined }> {
+    const ends = AbortSignal.timeout(HomeLimits.offerTimeMs);
+    return async asked => {
+      const { home, method, url, headers, body } = plain<HttpRequest>(asked);
+      const named = homes.find(h => h.id === home);
+      const target = named && this.transportFor(named);
+      let answer: HomeAnswer | undefined;
+      let sent = false;
+      if (target?.isAllowed && !this.retryFor(home) && !ends.aborted) {
+        sent = true;
+        // However it fails, the home may have it.
+        answer = await raceAbort(target.transport.send({ method: methodName(method), url, headers, body }, ends), ends).catch(() => undefined);
+      }
+      const { code, retryAfterSeconds } = (answer && homeRefusal(answer)) ?? {};
+      // A home that can't read the change yet defers that one upload, and the sync says so: the rest goes on.
+      if (retryAfterSeconds !== undefined && code !== 'newerFormat') {
+        this.retry.set(home, { until: this.nowMs + retryAfterSeconds * 1000, denied: false,
+          problem: code?.startsWith('refused:') ? { kind: 'remoteCallRefused', code, retryAfterSeconds } : { kind: 'homeUnavailable', retryAfterSeconds } });
+      }
+      const last = answer?.status === 200 ? lastSent(body) : undefined;
+      if (last !== undefined) this.took.set(`${owner.account} ${home}`, last);
+      return { sent, answer: answer && new glue.HttpAnswer(answer.status, answer.headers.map(h => new glue.Header(h.name, h.value)), answer.body) };
+    };
+  }
+  /** Stores what became of a change the homes were asked to take. One they refused stays noted, as they may have it, and so do those that wait. */
+  private async settle(result: OfferResult, owner: ColophonEngine, waiting: readonly NotedChange[] = []): Promise<void> {
+    const { refused, stores, dropped } = result;
+    await this.persist(stores, owner);
+    await this.forget(this.noted.filter(n => ![...dropped, ...waiting].some(c => c.digest === n.digest)));
+    if (refused !== undefined) throw new ChangeRefused(refused);
+  }
+  /**
+   * Remembers these changes before a home is asked to take them: if this device stops before the answer is stored, or a home
+   * that refused one has it after all, only this tells the person that it was made (`refused_stands`).
+   */
+  private async note(changes: readonly NotedChange[]): Promise<void> {
+    this.noted = changes;
+    if (changes.length === 0) return;
+    await this.loadJournal();
+    this.journal.refused = [...this.journal.refused, ...changes].slice(-64);
+    await this.saveJournal();
+  }
+  /** These are stored, so the library itself tells of them. */
+  private async forget(changes: readonly NotedChange[]): Promise<void> {
+    if (changes.length === 0) return;
+    this.noted = this.noted.filter(n => !changes.includes(n));
+    this.journal.refused = this.journal.refused.filter(r => !changes.some(c => c.digest === r.digest));
+    await this.saveJournal();
+  }
+  private noted: readonly NotedChange[] = [];
   /** What this device does by itself that the homes refused on this head. They would refuse it again with every sync. */
   private heldOff(engine: ColophonEngine): { what: string; until: number; code: string }[] {
     if (this.journal.heldOff.length === 0) return [];
@@ -1047,6 +1102,7 @@ export class SessionWorker {
     const owner = this.named(ColophonEngine.open({ medium: this.storage, listing: this.storage.listing(), identity: { kind: 'controller', id: ownerId }, account,
       namespaces: [], deviceKey, nowMs: this.nowMs }));
     owner.follower = this.engine; owner.chosen = leaveBehind;
+    owner.record = stores => this.recordAtHome(owner, stores);
     return owner;
   }
 

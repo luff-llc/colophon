@@ -74,7 +74,7 @@ class WaitingChangesToldTest {
             for (p in listOf(phone, old)) p.session.stopSync()
 
             // On screen the app shows it itself. What still waits when the app leaves the screen is told then.
-            old.flow.stopChanges(); sync()
+            old.flow.stopChanges(old.flow.facts(old.session.state.value).waitingChanges); sync()
             here.library.foreground()
             val second = addKey("Red key")
             here.library.backgroundRefresh()
