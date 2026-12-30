@@ -89,7 +89,8 @@ extension LibraryFlowWords {
         case .readingOnDevice: "What is on \(thisDevice) can still be read; nothing new is saved or sent."
         case .nothing: "Nothing here was changed."
         }
-        var (wayOn, action) = wayOnWords(info.wayOn, now: now)
+        let words = wayOnWords(info.wayOn, now: now), action = words.1
+        var wayOn = words.0
         if case .copyDamaged(homeHasIt: false) = reason { wayOn = "\(noFreshCopy) \(wayOn)" }
         return LibraryReasonWords(title: title(reason, now: now), line: [still, wayOn].filter { !$0.isEmpty }.joined(separator: " "),
                                   action: action)

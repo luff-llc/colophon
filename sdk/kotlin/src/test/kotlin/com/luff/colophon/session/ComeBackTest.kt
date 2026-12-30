@@ -990,6 +990,43 @@ class ComeBackTest {
         assertEquals(listOf(two), asker.open().keepOut(listOf(two)).keptOut)
     }
 
+    /** What an earlier key never sent lies in the damaged copy then: it is still listed, kept out as before, and can be added. */
+    @Test(timeout = 300_000)
+    fun whatWasNeverSentIsStillThereAfterAFreshCopy() = inWorld {
+        library.revoke(asker.keys.id)
+        settled(library)
+        for (id in listOf("one", "two", "three")) note(asker.open(), id)
+        assertFalse(asker.open().syncNow())
+        asker.flow.askToBeLetInAgain()
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        settled(asker.open())
+        val left = asker.open().keepOut(listOf(asker.open().unsentChanges().changes.first()))
+        assertEquals(1 to 2, left.keptOut.size to left.changes.size)
+
+        asker.open().shutdown()
+        val had = asker.medium.listing().map { it.path } - "authority/00000001.json"
+        asker.medium.forget("authority/00000001.json")
+        asker.restart()
+        assertEquals("copyDamaged", asker.flow.reason.value?.code)
+        asker.flow.getFreshCopy()
+        settled(asker.open())
+        val aside = asker.medium.asides().single()
+        assertEquals(had, aside.paths())
+        assertTrue(asker.medium.listing().size < had.size)
+        assertEquals(left, asker.open().unsentChanges())
+        asker.restart()
+        settled(asker.open())
+        assertEquals(left, asker.open().unsentChanges())
+        assertEquals(left.changes.drop(1), asker.open().writeUnsent(listOf(left.changes.first(), left.keptOut.single())).changes)
+        settled(asker.open())
+        settled(library)
+        for (id in listOf("one", "two")) assertTrue("\"$id\"" in library.view("notes"), id)
+        assertFalse("\"three\"" in library.view("notes"))
+        assertEquals(had, aside.paths())
+    }
+
     /** What the person can't pick is said until they don't want to hear it, and again when there is more of it. */
     @Test fun whatCannotBePickedIsSaidUntilThePersonKnows() {
         val dir = Files.createTempDirectory("colophon-kept-out-").toFile()

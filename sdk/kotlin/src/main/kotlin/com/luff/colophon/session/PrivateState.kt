@@ -161,6 +161,9 @@ internal class SessionJournal(
  * one file per part under `parts/`. A part's name ends in an ID made from its content, so a save writes only the parts
  * the engine made since the last one and removes those the state no longer names. Parts are written before the header, so
  * a save cut short leaves a state that still opens. Anything an earlier layout left is deleted, never read.
+ *
+ * `verifier` alone is a state too: the history this app verified and how far each home had it. The engine then reads every
+ * record again.
  */
 internal class SavedStateCache(private val directory: File) {
     private fun folder(account: String): File {
@@ -173,8 +176,8 @@ internal class SavedStateCache(private val directory: File) {
         directory.listFiles { f -> f.name.startsWith("saved-") && f.name != folder.name && account in f.name }?.forEach { it.deleteRecursively() }
         val verifier = AtomicFile.read(File(folder, "verifier"), MAXIMUM_BYTES)
         val checkpoint = AtomicFile.read(File(folder, "checkpoint"), MAXIMUM_BYTES)
-        if (verifier == null || checkpoint == null) null else SavedState(verifier, checkpoint,
-            parts(folder).map { SavedPart(it.name.replace('~', '/'), it.readBytes()) }, listOf())
+        if (verifier == null) null else SavedState(verifier, checkpoint ?: ByteArray(0),
+            if (checkpoint == null) listOf() else parts(folder).map { SavedPart(it.name.replace('~', '/'), it.readBytes()) }, listOf())
     } catch (_: java.io.IOException) {
         null
     }
@@ -191,6 +194,22 @@ internal class SavedStateCache(private val directory: File) {
     }
 
     fun remove(account: String) { folder(account).deleteRecursively() }
+
+    /**
+     * Before this app's records are set aside with [label]: what the engine had read of them goes beside too, for it says
+     * nothing of the records that come in their place. The `verifier` stays, so a home that shows less of the history than
+     * this app knows still isn't believed.
+     */
+    fun setAside(label: String) {
+        for (folder in directory.listFiles { f -> f.isDirectory && f.name.startsWith("saved-$LAYOUT-") }.orEmpty()) {
+            val beside = File(directory, "engine $label/${folder.name}")
+            for (name in listOf("checkpoint", "parts")) {
+                val from = File(folder, name)
+                if (!from.exists()) continue
+                if (!beside.isDirectory && !beside.mkdirs() || !from.renameTo(File(beside, name))) throw StorageException.Unavailable("cannot set $name aside")
+            }
+        }
+    }
 
     private fun parts(folder: File): List<File> = File(folder, "parts").listFiles()?.filter { !it.name.startsWith(".") }?.sortedBy { it.name } ?: listOf()
     /** A part's name as a file name: its `/` become `~`, which no part name holds. */

@@ -505,18 +505,47 @@ object ColophonDevice {
 
     /**
      * Moves this app's damaged copy of its library ([DeviceAuthority.isDamaged]) beside where its records go, and the
-     * session's journal with it. Nothing is deleted; the note, this app's keys and the device key stay, so [openOwn] gets
-     * the library from its home again. Throws, and changes nothing, when the copy isn't damaged.
+     * session's journal and what the engine had read of it with it. Nothing is deleted; the note, this app's keys and the
+     * device key stay, so [openOwn] gets the library from its home again, and the history this app had verified stays too: a
+     * home that shows less of it isn't believed. Throws, and changes nothing, when the copy isn't damaged.
      */
     internal fun setAsideDamaged(app: DeviceApp) {
         if (!DeviceAuthority.isDamaged(app.medium, app.now())) throw SessionError.DestinationChanged()
         val label = "set aside ${java.time.Instant.ofEpochMilli(app.now()).toString().replace(':', '-')} ${java.util.UUID.randomUUID()}"
+        val journal = SessionJournal.file(app.privateDirectory)
+        // Which library the copy is of, only its session knows: the note can name another one.
+        val library = runCatching { SessionJournal.read(journal)?.account }.getOrNull() ?: app.notes.read()?.account
+        val noted = SetAsideNote(app.privateDirectory)
+        library?.let { noted.add(SetAsideNote.Copy(label, it, System.currentTimeMillis())) }
+        SavedStateCache(app.privateDirectory).setAside(label)
         app.medium.setAside(label)
         // Stopped before this, the journal is that of the same library, which the next open reads as it did.
-        val journal = SessionJournal.file(app.privateDirectory)
         if (journal.isFile && !journal.renameTo(File(journal.parentFile, "session $label.json"))) throw StorageException.Unavailable("cannot set the session's journal aside")
-        // A copy of what the engine had read, made again from the records.
-        app.notes.read()?.let { SavedStateCache(app.privateDirectory).remove(it.account) }
+    }
+
+    /**
+     * Says to [hears] which library's damaged copy was set aside and when, until it answers true, also after a stop. One whose
+     * records stayed where they were after all is forgotten.
+     */
+    internal suspend fun tellSetAside(app: DeviceApp, hears: suspend (String, Long) -> Boolean) {
+        val noted = SetAsideNote(app.privateDirectory)
+        val copies = noted.read().ifEmpty { return }
+        val there = app.medium.asides().map { it.label }.toSet()
+        for (copy in copies) if (copy.label !in there || hears(copy.library, copy.atMs)) noted.remove(copy)
+    }
+
+    /** The damaged copies set aside that nobody was told of yet. */
+    private class SetAsideNote(privateDirectory: File) {
+        data class Copy(val label: String, val library: String, val atMs: Long)
+        private val file = File(privateDirectory, "library-copies-set-aside.json")
+        fun read(): List<Copy> = (AtomicFile.read(file, 1024 * 1024)?.let { runCatching { Json.obj(it.toString(Charsets.UTF_8)) }.getOrNull() }?.get("copies") as? List<*>).orEmpty().mapNotNull {
+            val copy = it as? Map<*, *> ?: return@mapNotNull null
+            Copy(copy["label"] as? String ?: return@mapNotNull null, copy["library"] as? String ?: return@mapNotNull null, (copy["atMs"] as? Number)?.toLong() ?: 0)
+        }
+        fun add(copy: Copy) = write(read() + copy)
+        fun remove(copy: Copy) = write(read() - copy)
+        private fun write(copies: List<Copy>) = AtomicFile.write(file, Json.write(mapOf("copies" to copies.map {
+            mapOf("label" to it.label, "library" to it.library, "atMs" to it.atMs) })).toByteArray())
     }
 
     /**

@@ -232,7 +232,8 @@ extension UnsentChange {
 }
 
 /// What earlier keys of this device left in the folders `LibraryRecords.setAside` moved, and what of it was written
-/// again. All apps of the group share both, as they share the records.
+/// again. All apps of the group share both, as they share the records. A folder there that can't be read, or a record in it,
+/// is passed over: it may have been set aside because it was damaged, and the others are still to be found.
 struct ApartRecords: Sendable {
     private let kept: [(folder: FolderMedium, chunks: Set<String>)]
     private let written: URL?
@@ -249,9 +250,9 @@ struct ApartRecords: Sendable {
         var folders: [(folder: FolderMedium, chunks: Set<String>)] = [], found: [String: Data] = [:]
         for aside in try FileManager.default.contentsOfDirectory(atPath: parent.path).sorted() where aside.hasPrefix(name + " set aside ") {
             let there = FolderMedium(folder: parent.appendingPathComponent(aside))
-            let paths = try there.listing().map(\.path)
+            guard let paths = try? there.listing().map(\.path) else { continue }
             for path in paths where !held.contains(path) && found[path] == nil && earlier.contains(where: { path.hasPrefix("ops/\($0)/") }) {
-                found[path] = try there.read(path)
+                found[path] = try? there.read(path)
             }
             folders.append((folder: there, chunks: Set(paths.filter { $0.hasPrefix("blobs/") })))
         }

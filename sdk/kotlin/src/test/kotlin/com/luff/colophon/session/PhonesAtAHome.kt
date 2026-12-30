@@ -47,8 +47,11 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
         /** Runs once, before the session next takes in its records: what is written to them then came from elsewhere. */
         @Volatile var beforeTakingIn: (() -> Unit)? = null
         private fun takingIn() = Throwable().stackTrace.firstOrNull { it.className.endsWith(".SessionWorker") }?.methodName.orEmpty().startsWith("reconcile")
+        /** The records can't be moved. */
+        @Volatile var cannotMove = false
         fun medium(): RecordMedium = object : RecordMedium by FolderMedium(records) {
             private val folder = FolderMedium(records)
+            override fun setAside(label: String) = if (cannotMove) throw StorageException.Unavailable("cannot move") else folder.setAside(label)
             override fun listing(): List<MediumEntry> { 
                 if (readFails && takingIn()) { readFails = false; throw StorageException.Unavailable("busy") }
                 beforeTakingIn?.takeIf { takingIn() }?.let { beforeTakingIn = null; it() }

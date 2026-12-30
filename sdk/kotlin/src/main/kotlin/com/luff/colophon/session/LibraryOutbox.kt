@@ -68,6 +68,11 @@ data class OutboxStatus(
     val problem: LibraryReason? = null,
     /** Changes an earlier run kept can't be read any more: this device no longer has the key they were sealed with. */
     val lost: Boolean = false,
+    /**
+     * Changes that were in this device's damaged copy of the library when it was set aside, and that no home is known to
+     * have. They aren't in the library any more. Listed until the app says that the person knows ([LibraryOutbox.forgetLeftBehind]).
+     */
+    val leftBehind: List<OutboxItem> = listOf(),
 )
 
 /**
@@ -110,6 +115,8 @@ class LibraryOutbox(folder: File, private val secrets: DeviceSecretStore, capaci
     private val inFlight = HashSet<String>()
     private val fates = LinkedHashMap<String, OutboxFate>()
     private val unsent = ArrayList<Unsent>()
+    /** Those of [unsent] that a copy set aside kept ([copySetAside]). */
+    private val leftBehind = ArrayList<Unsent>()
     /** Why the library as a whole can't take a change ([waits]), and why the one tried last did not go in. */
     private var applyReason: LibraryReason? = null
     private var triedReason: LibraryReason? = null
@@ -300,17 +307,31 @@ class LibraryOutbox(folder: File, private val secrets: DeviceSecretStore, capaci
     }
 
     /**
-     * This device's copy of [library] was damaged and is set aside: the changes that were in it, and that no home is known to
-     * have, are not in the fresh copy. They are refused with `copyDamaged`, never said to be sent. What still waits to go into
-     * the library stays.
+     * This device's copy of [library] was damaged and was set aside at [atMs]: the changes that were in it, and that no home is
+     * known to have, are not in the fresh copy. They are refused with `copyDamaged`, never said to be sent, and listed in
+     * [OutboxStatus.leftBehind], also after the app starts again. What still waits to go into the library stays. False when
+     * that couldn't be kept: ask again.
      */
-    suspend fun copySetAside(library: String) = mutex.withLock {
+    suspend fun copySetAside(library: String, atMs: Long = System.currentTimeMillis()): Boolean = mutex.withLock {
+        try { load() } catch (e: Exception) { problem(e); return@withLock false }
+        val left = unsent.filter { it.library == library && it.appliedMs <= atMs }
+        if (left.isEmpty()) return@withLock true
+        unsent.removeAll(left.toSet())
+        leftBehind.addAll(left)
+        try { save() } catch (e: Exception) {
+            leftBehind.removeAll(left.toSet()); unsent.addAll(0, left)
+            problem(e)
+            return@withLock false
+        }
+        for (item in left) setFate(damaged(), item.id)
+        true
+    }
+    private fun damaged() = OutboxFate.Refused(LibraryReason(mapOf("code" to "copyDamaged", "homeHasIt" to true)))
+
+    /** The person knows of these ([OutboxStatus.leftBehind]), by their IDs: they aren't listed any more. The copy that has them stays. */
+    suspend fun forgetLeftBehind(ids: Collection<String>) = mutex.withLock {
         try { load() } catch (e: Exception) { problem(e); return@withLock }
-        val lost = unsent.filter { it.library == library }
-        if (lost.isEmpty()) return@withLock
-        unsent.removeAll(lost.toSet())
-        for (item in lost) setFate(OutboxFate.Refused(LibraryReason(mapOf("code" to "copyDamaged", "homeHasIt" to true))), item.id)
-        saveOrSay()
+        if (leftBehind.removeAll { it.id in ids }) saveOrSay()
     }
 
     /** This app left [library] on this device: what waits for it, or for its home, goes. Null: everything goes. */
@@ -320,6 +341,7 @@ class LibraryOutbox(folder: File, private val secrets: DeviceSecretStore, capaci
         val gone = entries.filter { library == null || it.library == library }
         entries.removeAll(gone.toSet())
         unsent.removeAll { library == null || it.library == library }
+        leftBehind.removeAll { library == null || it.library == library }
         for (entry in gone) setFate(OutboxFate.Refused(reason("forAnotherLibrary")), entry.id)
         loaded = true
         saveOrSay()
@@ -368,12 +390,13 @@ class LibraryOutbox(folder: File, private val secrets: DeviceSecretStore, capaci
         loaded = true
         for (entry in entries) setFate(OutboxFate.Waiting, entry.id)
         for (item in unsent) setFate(OutboxFate.Applied(item.operation), item.id)
+        for (item in leftBehind) setFate(damaged(), item.id)
         publish()
     }
 
     /** Writes everything that waits, sealed. Throws when it could not: the caller decides what that means. */
     private fun save() {
-        if (entries.isEmpty() && unsent.isEmpty()) Files.deleteIfExists(file.toPath())
+        if (entries.isEmpty() && unsent.isEmpty() && leftBehind.isEmpty()) Files.deleteIfExists(file.toPath())
         else withKey { AtomicFile.write(file, seal(encode().toByteArray(), it)) }
         _status.value = _status.value.copy(problem = null)
         publish()
@@ -387,7 +410,7 @@ class LibraryOutbox(folder: File, private val secrets: DeviceSecretStore, capaci
     }
 
     private fun publish() {
-        _status.value = _status.value.copy(items =
+        _status.value = _status.value.copy(leftBehind = leftBehind.map { OutboxItem(it.id, it.namespace, it.kind, it.madeMs, it.operation, damaged().reason) }, items =
             unsent.map { OutboxItem(it.id, it.namespace, it.kind, it.madeMs, it.operation, sendReason) } +
                 entries.map { OutboxItem(it.id, it.command.namespace, it.command.kind, it.madeMs, null, applyReason ?: triedReason) })
     }
@@ -399,18 +422,17 @@ class LibraryOutbox(folder: File, private val secrets: DeviceSecretStore, capaci
             "payload" to e.command.payloadJson, "coalesce" to e.coalesce, "madeMs" to e.madeMs,
             "fence" to e.fence?.let { mapOf("context" to it.context, "revision" to it.revision) },
         )
-    }, "unsent" to unsent.map { u ->
-        mapOf("id" to u.id, "library" to u.library, "namespace" to u.namespace, "kind" to u.kind, "madeMs" to u.madeMs,
-            "operation" to u.operation, "appliedMs" to u.appliedMs)
-    }))
+    }, "unsent" to unsent.map(::fields), "leftBehind" to leftBehind.map(::fields)))
+    private fun fields(u: Unsent) = mapOf("id" to u.id, "library" to u.library, "namespace" to u.namespace, "kind" to u.kind, "madeMs" to u.madeMs,
+        "operation" to u.operation, "appliedMs" to u.appliedMs)
 
     @Suppress("UNCHECKED_CAST")
     private fun decode(bytes: ByteArray) {
         val root = Json.obj(String(bytes, Charsets.UTF_8)) ?: throw StorageException.Unavailable("the outbox is not readable")
         // A read that stopped half way starts again.
-        entries.clear(); unsent.clear()
-        for (u in root["unsent"] as? List<Map<String, Any?>> ?: emptyList()) {
-            unsent.add(Unsent(u["id"] as? String ?: continue, u["library"] as? String ?: continue, u["namespace"] as? String ?: "",
+        entries.clear(); unsent.clear(); leftBehind.clear()
+        for ((name, list) in listOf("unsent" to unsent, "leftBehind" to leftBehind)) for (u in root[name] as? List<Map<String, Any?>> ?: emptyList()) {
+            list.add(Unsent(u["id"] as? String ?: continue, u["library"] as? String ?: continue, u["namespace"] as? String ?: "",
                 u["kind"] as? String ?: "", (u["madeMs"] as? Number)?.toLong() ?: 0, u["operation"] as? String ?: "",
                 (u["appliedMs"] as? Number)?.toLong() ?: 0))
         }

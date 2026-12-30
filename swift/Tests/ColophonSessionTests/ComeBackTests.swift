@@ -937,9 +937,68 @@ import Testing
         await flow.leave()
         #expect(flow.state == .open(.created) && flow.session?.libraryID != library, "\(flow.state)")
         let aside = try setAside(beside: folder)
+        let copy = try #require(aside.first)
         #expect(aside.count == 1)
-        #expect(try files(under: try #require(aside.first)) == had)
+        #expect(try files(under: copy) == had)
         await flow.session?.lock()
+    }
+
+    /// Files that came without this device's note: there is no library to leave, and the copy goes aside all the same.
+    @Test func aDamagedCopyWithoutANoteGoesAsideToo() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let app = fixture.app("First", folder: true)
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        let first = fixture.flow(app, named: "First")
+        await first.start()
+        let library = try #require(first.session?.libraryID)
+        await first.session?.lock()
+        try app.keychain.clearAccount()
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("authority/00000001.json"))
+        let had = try files(under: folder)
+
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        #expect(flow.state == .cannotOpen(.copyDamaged(homeHasIt: false)), "\(flow.state)")
+        await flow.leave()
+        #expect(flow.session != nil && flow.session?.libraryID != library, "\(flow.state)")
+        let aside = try setAside(beside: folder)
+        let copy = try #require(aside.first)
+        #expect(aside.count == 1)
+        #expect(try files(under: copy) == had)
+        await flow.session?.lock()
+    }
+
+    /// What this device knew of the library stays when its copy goes: a home that shows less of the history isn't believed.
+    @Test func aFreshCopyIsNeverOlderThanWhatThisDeviceKnew() async throws {
+        let (world, app, flow, _) = try await letInDevice()
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        let session = try #require(flow.session)
+        #expect(await session.syncNow())
+        await session.lock()
+        let verifier = app.privateContainer.appendingPathComponent("Checkpoints/\(world.library)/verifier")
+        let verified = try Data(contentsOf: verifier)
+        let noted = try app.keychain.historyMark(of: world.library), kept = try app.keychain.account()?.knownHead
+        let known = try #require(KnownHead.further(kept, noted))
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("authority/00000001.json"))
+
+        world.home.showsUpTo = known.seq - 1
+        let next = world.fixture.flow(app, named: "Fresh")
+        await next.start()
+        await next.getFreshCopy()
+        #expect(next.session == nil, "\(next.state)")
+        #expect(try setAside(beside: folder).count == 1)
+        #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty)
+        #expect(try Data(contentsOf: verifier) == verified)
+        // What the engine had read of the records that went is beside too, not deleted.
+        let state = verifier.deletingLastPathComponent().appendingPathComponent("checkpoint")
+        #expect(!FileManager.default.fileExists(atPath: state.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: app.privateContainer.path).contains { $0.hasPrefix("Checkpoints set aside ") })
+
+        world.home.showsUpTo = nil
+        await next.start()
+        #expect(next.session?.libraryID == world.library, "\(next.state)")
+        await next.session?.lock()
+        await world.lock()
     }
 
     /// Giving up needs no home.

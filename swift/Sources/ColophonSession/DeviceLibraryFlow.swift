@@ -2862,11 +2862,17 @@ import os
     }
 
     public func getFreshCopy() async {
-        guard allowsDeviceLibraryActions, !isWorking, case .cannotOpen(.copyDamaged(homeHasIt: true)) = state else { return }
+        guard case .cannotOpen(.copyDamaged(homeHasIt: true)) = state else { return }
+        await setDamagedCopyAside()
+    }
+
+    /// And opens what this device's note names, or starts over where there is none.
+    private func setDamagedCopyAside() async {
+        guard allowsDeviceLibraryActions, !isWorking, case .cannotOpen(.copyDamaged(let homeHasIt)) = state else { return }
         // The copy here may have been put right since the screen came up (iCloud brought it again): then it is opened.
         let damaged: Bool
         do { damaged = try await LibraryRecords.inspect(app.records, now: settings.now()).damaged } catch { notice = failed(error); return }
-        guard !isWorking, case .cannotOpen(.copyDamaged(homeHasIt: true)) = state else { return }
+        guard !isWorking, case .cannotOpen(.copyDamaged(homeHasIt: homeHasIt)) = state else { return }
         await performLaunch(settingAside: damaged, quietPasskey: false)
     }
 
@@ -4585,6 +4591,10 @@ import os
 
     public func leave() async {
         guard allowsDeviceLibraryActions, !isWorking else { return }
+        if session == nil, removedSelection == nil, case .cannotOpen(.copyDamaged(homeHasIt: false)) = state {
+            // Files that came without this device's note: there is no library to leave, and the copy goes aside all the same.
+            do { if try app.keychain.selected() == nil { return await setDamagedCopyAside() } } catch { notice = failed(error); return }
+        }
         let leaving = session
         var removed = leaving == nil ? removedSelection : nil
         let stuck = leaving == nil && removed == nil ? stuckLibrary : nil

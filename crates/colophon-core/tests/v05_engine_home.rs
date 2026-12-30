@@ -856,6 +856,43 @@ fn a_home_that_went_back_takes_no_change_back() {
     assert_eq!((kept.account().head(), kept.late_changes().len()), (before, 0));
 }
 
+/// A device whose copy of a library was damaged keeps the engine's saved verifier and nothing else of what it had read. A
+/// home that then hands it a shorter history gives it nothing older than it knew, and is told apart as one that went back.
+#[test]
+fn the_verifier_alone_keeps_the_history_and_how_far_the_home_had_it() {
+    let mut w = world();
+    let frozen = w.s.sim.clone();
+    let shorter = device_source(&w.s);
+    w.authority_grows();
+    let (f, _) = w.pass('l', Mode::Honest, NOW + 2_000);
+    assert!(f.is_empty(), "{f:?}");
+    let known = w.laptop.account().head();
+    assert!(known.0 > frozen.head_seq());
+    let mut saved = w.laptop.save([9; 32]).unwrap();
+    saved.checkpoint.clear();
+    saved.parts.clear();
+    let now = NOW + 3_000;
+    let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(support::data_modules::registry());
+    let me = colophon_core::v05::account::Identity::Member(w.laptop_id.clone());
+    let open = |saved| Engine::open(shorter.clone(), shorter.listing(), me.clone(), options.clone(), saved, now).unwrap();
+    // Without it, the shorter history is all this device knows.
+    assert!(open(None).account().head().0 < known.0);
+    w.laptop = open(Some(&saved));
+    w.laptop_src = shorter.clone();
+    assert_eq!(w.laptop.account().head(), known);
+    let steps = w.laptop.begin_unlock_epochs();
+    let results = w.host.answer_epochs(&w.laptop_id, steps);
+    w.laptop.finish_unlock_epochs(results).unwrap();
+    let (f, _) = w.pass('l', Mode::Stale(Box::new(frozen)), now);
+    assert!(f.contains(&Fault::Rollback { home: w.s.home.clone() }), "{f:?}");
+    assert_eq!(w.laptop.account().head(), known);
+    // The home as it is gives it everything again.
+    let (f, _) = w.pass('l', Mode::Honest, now + 3_600_000);
+    assert!(f.is_empty(), "{f:?}");
+    assert_eq!(state_of(&w.laptop).0, known.0);
+    assert!(shorter.listing().iter().any(|path| path.starts_with("ops/")));
+}
+
 /// Another engine writes `file` as this one uploads.
 struct Meanwhile<'a> {
     inner: &'a mut dyn Wire,

@@ -37,6 +37,9 @@ public enum StorageLocation: Sendable {
 /// save) and one file per part under `parts/`. Every part name ends in an ID made from its content, so a save writes only
 /// the parts this folder does not hold yet (the tail that arrived since) and removes the ones the state no longer
 /// names. New parts are written before the header, so a save cut short leaves a state that still opens.
+///
+/// `verifier` alone is a state too: the history this app verified and how far each home had it. The engine then reads every
+/// record again.
 public actor CheckpointCache {
     private let folder: URL
     public init(privateContainer: URL) { folder = privateContainer.appendingPathComponent("Checkpoints") }
@@ -58,8 +61,10 @@ public actor CheckpointCache {
     /// bring-in); nil is the session's own.
     public func load(libraryID: String, part: String? = nil) throws -> Stored? {
         let dir = try location(libraryID, part: part)
-        guard let verifier = try readIfPresent(dir.appendingPathComponent("verifier")),
-              let checkpoint = try readIfPresent(dir.appendingPathComponent("checkpoint")) else { return nil }
+        guard let verifier = try readIfPresent(dir.appendingPathComponent("verifier")) else { return nil }
+        guard let checkpoint = try readIfPresent(dir.appendingPathComponent("checkpoint")) else {
+            return Stored(verifier: verifier, checkpoint: Data(), parts: [:])
+        }
         var parts: [String: Data] = [:]
         let partsDir = dir.appendingPathComponent("parts")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: partsDir.path)) ?? []
@@ -92,6 +97,28 @@ public actor CheckpointCache {
         let named = Set(made.keys).union(stored.kept.map(Self.fileName))
         for file in held where !named.contains(file) {
             try? FileManager.default.removeItem(at: partsDir.appendingPathComponent(file))
+        }
+    }
+
+    /// Before this app's records are set aside with `label`: what the engine had read of them goes beside too, for it says
+    /// nothing of the records that come in their place. Each `verifier` stays, so a home that shows less of the history than
+    /// this app knows still isn't believed.
+    public static func setAside(privateContainer: URL, label: String) throws {
+        let files = FileManager.default
+        let folder = privateContainer.appendingPathComponent("Checkpoints")
+        guard files.fileExists(atPath: folder.path) else { return }
+        var beside = privateContainer.appendingPathComponent("Checkpoints" + label)
+        for state in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            for name in ["checkpoint", "parts", screenFile] {
+                let from = state.appendingPathComponent(name)
+                guard files.fileExists(atPath: from.path) else { continue }
+                let to = beside.appendingPathComponent(state.lastPathComponent)
+                try files.createDirectory(at: to, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? beside.setResourceValues(values)
+                try files.moveItem(at: from, to: to.appendingPathComponent(name))
+            }
         }
     }
 

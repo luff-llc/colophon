@@ -56,7 +56,8 @@ class DamagedCopyTest {
             for ((phone, text) in listOf(maker to "{}", other to "not a record")) {
                 // One change the home never heard of, in the library here and followed by the outbox.
                 phone.online = false
-                val outbox = LibraryOutbox(File(folder, phone.name), MemoryDeviceSecrets())
+                val secrets = MemoryDeviceSecrets()
+                var outbox = LibraryOutbox(File(folder, phone.name), secrets)
                 val ticket = outbox.add(put("unsent on ${phone.name}"))
                 outbox.drain(phone.session)
                 assertIs<OutboxFate.Applied>(outbox.fate(ticket.id))
@@ -71,12 +72,32 @@ class DamagedCopyTest {
                 assertEquals(listOf(), phone.asides())
 
                 // While the home can't be reached: the damaged copy is aside, and the app goes on asking.
-                phone.flow.onSetAside = { outbox.copySetAside(it) }
+                // Storage that can't move it changes nothing, and nothing is said of the change in it.
+                phone.flow.onSetAside = { library, at -> outbox.copySetAside(library, at) }
+                phone.cannotMove = true
+                phone.flow.getFreshCopy()
+                phone.cannotMove = false
+                assertEquals(had, File(phone.dir, "records").all())
+                assertIs<OutboxFate.Applied>(outbox.fate(ticket.id))
+                phone.launch().start()
+                // The app is stopped once the copy is aside, before the outbox heard of it.
+                phone.flow.onSetAside = { _, _ -> false }
                 phone.flow.getFreshCopy()
                 assertIs<LibraryFlowState.Unreachable>(phone.flow.state.value, "${phone.flow.notice.value}")
                 assertEquals(had, phone.asides().single().all())
-                val refused = assertIs<OutboxFate.Refused>(outbox.fate(ticket.id))
-                assertEquals("copyDamaged", refused.reason.code)
+                assertIs<OutboxFate.Applied>(outbox.fate(ticket.id))
+                phone.launch().onSetAside = { library, at -> outbox.copySetAside(library, at) }
+                phone.flow.start()
+                // It says so until the person knows, also after the app starts again.
+                repeat(2) {
+                    assertEquals("copyDamaged", assertIs<OutboxFate.Refused>(outbox.fate(ticket.id)).reason.code)
+                    val left = outbox.status.value.leftBehind.single()
+                    assertEquals(ticket.id to "note.put", left.id to left.kind)
+                    outbox = LibraryOutbox(File(folder, phone.name), secrets)
+                    outbox.restore()
+                }
+                outbox.forgetLeftBehind(listOf(ticket.id))
+                assertEquals(OutboxStatus(), outbox.status.value)
                 // Once only: there is no damaged copy any more.
                 phone.flow.getFreshCopy()
                 assertEquals(1, phone.asides().size)
@@ -100,6 +121,52 @@ class DamagedCopyTest {
             test.pass(1000); assertTrue(other.session.syncNow()); assertTrue(maker.session.syncNow())
             assertEquals(3, admitted(other.session)); assertEquals(3, admitted(maker.session))
         } finally { test.close(); folder.deleteRecursively() }
+    }
+
+    /** What this phone knew of the library stays when its copy goes: a home that shows less of the history isn't believed. */
+    @Test(timeout = 240_000)
+    fun aHomeThatWentBackGivesNothingOlder() = runBlocking<Unit> {
+        val test = PhonesAtAHome("damaged-back")
+        try {
+            val maker = test.Phone("Phone")
+            val address = test.library(maker)
+            val other = test.Phone("Other phone")
+            other.flow.start(); other.flow.signInWithPasskey(address)
+            val lost = checkNotNull(other.session.memberId)
+            test.pass(1000); assertTrue(other.session.syncNow()); assertTrue(maker.session.syncNow())
+            maker.session.note("sent"); assertTrue(maker.session.syncNow())
+            // What the home answers now is what it answers again, once it went back.
+            val then = HashMap<String, com.luff.colophon.HttpAnswer>()
+            fun of(request: com.luff.colophon.HttpRequest) = request.url.removePrefix(test.base).takeIf { request.method == com.luff.colophon.HttpMethod.GET && (it == "/head" || it.startsWith("/authority")) }
+            maker.damage("{}"); maker.launch().start()
+            maker.answered = { request, answer -> of(request)?.let { then.putIfAbsent(it.substringBefore('?'), answer) }; answer }
+            maker.flow.getFreshCopy()
+            assertEquals(setOf("/head", "/authority"), then.keys, "${maker.flow.notice.value}")
+            maker.answered = { _, answer -> answer }
+            test.pass(1000); assertTrue(maker.session.syncNow())
+            fun ended() = maker.session.state.value.members.single { it.id == lost }.revokedAt != null
+            assertFalse(ended())
+            maker.session.revoke(lost)
+            test.pass(1000); assertTrue(maker.session.syncNow(), "${maker.session.lastError}")
+            assertTrue(ended())
+            maker.session.saveForNextOpen()
+
+            maker.damage("{}"); maker.launch().start()
+            maker.answered = { request, answer -> of(request)?.let { then[it.substringBefore('?')] } ?: answer }
+            maker.flow.getFreshCopy()
+            assertTrue(ended(), "the removed phone stays out")
+            assertFalse(maker.session.syncNow())
+            assertTrue(ended())
+            // The home has all of it again.
+            maker.answered = { _, answer -> answer }
+            test.pass(60_000)
+            assertTrue(maker.session.syncNow(), "${maker.session.lastError} ${maker.session.homeFaults}")
+            assertTrue(ended())
+            assertEquals(1, admitted(maker.session))
+            assertEquals(2, maker.asides().size)
+            // Nothing of what the engine had read is deleted either.
+            assertEquals(2, File(maker.dir, "session").listFiles()!!.count { it.name.startsWith("engine set aside ") })
+        } finally { test.close() }
     }
 
     @Test(timeout = 120_000)
@@ -127,6 +194,23 @@ class DamagedCopyTest {
             assertTrue(phone.session.hasUsableContent)
             assertEquals(had, phone.asides().single().all())
             assertFalse(DeviceAuthority.isDamaged(phone.app.medium, test.now.get()))
+        } finally { test.close() }
+    }
+
+    /** Records without a note, as files of an earlier installation are: leaving puts them aside. */
+    @Test(timeout = 120_000)
+    fun withoutANoteThePersonLeavesToo() = runBlocking<Unit> {
+        val test = PhonesAtAHome("damaged-unknown")
+        try {
+            val phone = test.Phone("Phone")
+            phone.flow.start(); phone.flow.startNewLibrary()
+            phone.app.notes.clear()
+            val had = phone.damage("{}")
+            phone.launch().start()
+            phone.saysItIsDamaged(listOf(LibraryFlowWords.WayOn.LEAVE, LibraryFlowWords.WayOn.TRY_AGAIN))
+            phone.flow.leave()
+            assertIs<LibraryFlowState.FirstOpen>(phone.flow.state.value, "${phone.flow.notice.value}")
+            assertEquals(had, phone.asides().single().all())
         } finally { test.close() }
     }
 

@@ -660,6 +660,8 @@ class DeviceLibraryFlow(
     suspend fun wake() = act { _wake.value = null; drive(DeviceMachine.Events.wake) }
 
     private suspend fun launch() {
+        // Before anything can say that what only the damaged copy had was sent.
+        onSetAside?.let { hears -> try { ColophonDevice.tellSetAside(app, hears) } catch (_: StorageException) {} catch (_: java.io.IOException) {} }
         driveLaunch()
         followJourney()
     }
@@ -1379,8 +1381,11 @@ class DeviceLibraryFlow(
     /** Hears which library this app left on this device ([Library] forgets what waits for it). */
     @Volatile internal var onLeft: suspend (String) -> Unit = {}
 
-    /** Hears that this app sets its damaged copy of a library aside ([Library] tells what became of changes only that had). */
-    @Volatile internal var onSetAside: suspend (String) -> Unit = {}
+    /**
+     * Hears which library's damaged copy this app set aside, and when, until it answers true ([Library] tells what became of
+     * changes only that had).
+     */
+    @Volatile internal var onSetAside: (suspend (String, Long) -> Boolean)? = null
 
     /**
      * From [LibraryFlowState.Unavailable] with the reason `copyDamaged`, where [LibraryFlowWords.cannotOpenWays] offers it:
@@ -1389,9 +1394,8 @@ class DeviceLibraryFlow(
      */
     suspend fun getFreshCopy() = act {
         if (state.value !is LibraryFlowState.Unavailable || _reason.value?.info?.wayOn != "getFreshCopy") throw SessionError.DestinationChanged()
-        val library = app.notes.read()?.takeIf { it.home != null }?.account ?: throw SessionError.DestinationChanged()
+        if (app.notes.read()?.home == null) throw SessionError.DestinationChanged()
         candidate?.shutdown(); candidate = null
-        onSetAside(library)
         ColophonDevice.setAsideDamaged(app)
         machine.reset()
         launch()

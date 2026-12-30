@@ -222,6 +222,8 @@ struct LibraryRecords: Sendable {
             }
             return SetAsideRecords(folder: destination.lastPathComponent, journal: nil)
         }
+        // Stopped after this, the next open reads every record of the copy that is still in place.
+        try CheckpointCache.setAside(privateContainer: privateContainer, label: suffix)
         let journalMovesWithRecords = journal.standardizedFileURL.path.hasPrefix(source.standardizedFileURL.path + "/")
         let moveJournal = !journalMovesWithRecords && files.fileExists(atPath: journal.path)
         if moveJournal { try files.moveItem(at: journal, to: savedJournal) }
