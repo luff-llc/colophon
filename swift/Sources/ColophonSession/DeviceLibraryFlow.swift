@@ -139,6 +139,7 @@ import os
     @ObservationIgnored var everydayUseWhyNot: String?
     public internal(set) var leavingBehind: LibraryLeavingBehind?
     public internal(set) var unsent: LibraryUnsent?
+    public internal(set) var unsentKeptOut = 0
     /// The last look at it failed, so the next change of any kind brings another.
     @ObservationIgnored var unsentUnread = false
     /// The last request `allow` saved.

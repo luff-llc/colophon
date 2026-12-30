@@ -3,7 +3,8 @@ import Foundation
 // What this device wrote with a key it no longer has, and that never reached the library.
 extension DeviceLibraryFlow {
     /// Looks again at what an earlier key of this device left unsent. It runs by itself when a library opens, when its
-    /// devices or keys change, and while something is left after each sync; call it after `ColophonSession.writeUnsent`.
+    /// devices or keys change, and while something is left after each sync; call it after
+    /// `ColophonSession.writeUnsent`, `keepOut`, `bringBack` and `stopTelling`.
     public func checkUnsent() async {
         guard let session else { return }
         await refreshUnsent(session, syncing: true)
@@ -33,5 +34,6 @@ extension DeviceLibraryFlow {
                                   lastSeen: rows[id]?.lastSeen, canRemoveHere: removes && rows[id] != nil)
         }
         if unsent != next { unsent = next }
+        if unsentKeptOut != found.keptOut.count { unsentKeptOut = found.keptOut.count }
     }
 }

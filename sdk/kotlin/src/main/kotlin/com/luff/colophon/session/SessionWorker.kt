@@ -721,8 +721,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         unlockIfPossible()
         val engine = engine?.takeIf { !locked } ?: throw SessionError.NotReady()
         val of = WrittenAgainFile(configuration.privateDirectory).unsent(earlierMembers())
-        if (of.earlier.isEmpty()) UnsentChanges() else UnsentChange.list(engine.run { it.unsentJson(of) })
+        if (of.earlier.isEmpty()) UnsentChanges()
+        else KeptOutFile(configuration.privateDirectory).sort(UnsentChange.list(engine.run { it.unsentJson(of) }))
     }
+
+    /** Notes what the person said of what they were shown. It stays on this device, and nothing is sent. */
+    suspend fun noteUnsent(note: (KeptOutFile) -> Unit) = gated { note(KeptOutFile(configuration.privateDirectory)) }
 
     private fun earlierMembers() = configuration.earlierMembers ?: throw SessionError.NotReady()
 

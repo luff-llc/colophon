@@ -220,6 +220,13 @@ class LibraryFlowWords(
         const val startOver = "Start Over"                     // stopAsking(), once it was declined
     }
 
+    /** Beside the list of [ColophonSession.unsentChanges]. */
+    object Unsent {
+        const val keepOut = "Keep Out"                         // after confirmKeepOut: ColophonSession.keepOut(changes)
+        const val show = "Show"                                // beside keptOut: lists UnsentChanges.keptOut
+        const val stopTelling = "Don’t Tell Me Again"          // ColophonSession.stopTelling(shown)
+    }
+
     /** From Another Device, by a short code. */
     object AnotherDevice {
         const val title = "From Another Device"                // askAnotherDevice()
@@ -782,6 +789,17 @@ class LibraryFlowWords(
         "$appName stops opening your library here. Your other devices and apps keep it.",
         "Leaving doesn’t end this app’s access: to do that, remove it on another of your devices.",
         unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. They stay on $thisDevice, but your other devices don’t get them." }))
+
+    /** Before [ColophonSession.keepOut]. The button is [Unsent.keepOut]. */
+    fun confirmKeepOut(changes: List<UnsentChange>): Screen {
+        val one = changes.size == 1
+        return Screen("Keep ${if (one) "1 change" else "${changes.size} changes"} out of your library?", listOfNotNull(
+            if (one) "It stays only on $thisDevice. You can add it later." else "They stay only on $thisDevice. You can add them later.",
+            if (changes.any { it.holdsBack }) "Something you wrote later doesn’t show on your other devices without ${if (one) "it" else "one of them"}." else null))
+    }
+
+    /** What is kept out, for the library's settings, with [Unsent.show]. Null when nothing is. */
+    fun keptOut(count: Int): String? = if (count > 0) "${if (count == 1) "1 change" else "$count changes"} kept out of your library" else null
 
     /**
      * Changes made here that did not happen (`notices.cameSecond`): which, who is in still, why, and what waits. [name]: what the

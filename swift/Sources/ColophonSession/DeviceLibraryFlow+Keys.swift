@@ -247,6 +247,7 @@ extension DeviceLibraryFlow {
         entryDates = [:]
         entryDatesHead = nil
         unsent = nil
+        unsentKeptOut = 0
         unsentUnread = false
         changesWait = false
         cutShort = nil

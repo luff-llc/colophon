@@ -895,10 +895,11 @@ public struct LibraryUnsent: Sendable, Equatable {
     public init(waiting: [Waiting] = [], count: Int = 0, hidden: Int = 0, unsettled: Int = 0) {
         self.waiting = waiting; self.count = count; self.hidden = hidden; self.unsettled = unsettled
     }
-    /// Nil when nothing is left.
+    /// Nil when nothing is left that the person hasn't kept out or said not to be told of.
     init?(_ changes: UnsentChanges, waiting row: (String, Int) -> Waiting) {
         self.init(waiting: changes.waiting.filter { $0.value > 0 }.sorted { $0.key < $1.key }.map { row($0.key, $0.value) },
-                  count: changes.changes.count, hidden: changes.unreadable.values.reduce(0, +), unsettled: changes.unsettled.values.reduce(0, +))
+                  count: changes.changes.count, hidden: changes.restIsKnown ? 0 : changes.unreadable.values.reduce(0, +),
+                  unsettled: changes.restIsKnown ? 0 : changes.unsettled.values.reduce(0, +))
         if waiting.isEmpty, count == 0, hidden == 0, unsettled == 0 { return nil }
     }
 }
@@ -940,6 +941,9 @@ public struct LibraryUnsent: Sendable, Equatable {
     /// What this device wrote with a key it no longer has, as after a restore from a backup, and that never reached the
     /// library. Show it (`LibraryFlowWords.unsent`) until it is nil: nothing else says it. Nil when there is nothing.
     var unsent: LibraryUnsent? { get }
+    /// How many changes the person keeps out of the library (`ColophonSession.keepOut`). Show it in the library's settings
+    /// (`LibraryFlowWords.keptOut`), with a way to the list.
+    var unsentKeptOut: Int { get }
 
     var keys: [LibraryKey] { get }
     var devices: [LibraryDevice] { get }
@@ -1222,6 +1226,7 @@ public extension LibraryFlow {
     func removeDevice(_ shown: LibraryDevice) async { await removeDevice(shown, alsoKey: false) }
 
     var testLibraryEnds: Date? { nil }
+    var unsentKeptOut: Int { 0 }
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
     var ownAccessEnded: LibraryOwnAccessEnded? { nil }
     func giveOwnAccessBack() async {}

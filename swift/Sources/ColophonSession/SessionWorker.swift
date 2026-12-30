@@ -1450,8 +1450,13 @@ actor SessionWorker {
             let earlier = try earlierMembers()
             guard !earlier.isEmpty else { return UnsentChanges() }
             let of = try apartRecords().unsent(earlier)
-            return try UnsentChanges(json: try await engine.run { try $0.unsentJson(of: of) })
+            return KeptOut(in: configuration.privateContainer).sort(try UnsentChanges(json: try await engine.run { try $0.unsentJson(of: of) }))
         }
+    }
+
+    /// Notes what the person said of what they were shown. It stays on this device, and nothing is sent.
+    func noteUnsent(_ note: @Sendable (KeptOut) throws -> Void) async throws {
+        try await gated { try note(KeptOut(in: configuration.privateContainer)) }
     }
 
     /// Writes the `picked` ones again, each as the person was shown it. Whether anything was, and why the rest was left,

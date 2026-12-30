@@ -786,10 +786,24 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 apply(wrote.snapshot)
                 if (wrote.made) requestSync()
                 val left = worker.unsentChanges()
-                left.copy(changes = left.changes.map { it.copy(refusal = it.refusal ?: wrote.refused[it.id]) })
+                fun List<UnsentChange>.refused() = map { it.copy(refusal = it.refusal ?: wrote.refused[it.id]) }
+                left.copy(changes = left.changes.refused(), keptOut = left.keptOut.refused())
             } catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
         }
     }
+    /**
+     * Keeps [changes] out of the library, as the person was shown them. Only when they ask. They stay on this device and
+     * [unsentChanges] lists them apart ([UnsentChanges.keptOut]), from where [writeUnsent] can still write them. Only this app
+     * knows of it. Returns what is left as of the last sync.
+     */
+    suspend fun keepOut(changes: List<UnsentChange>): UnsentChanges = facade { worker.noteUnsent { it.keepOut(changes) }; worker.unsentChanges() }
+    /** Lists [changes] that were kept out with the others again. */
+    suspend fun bringBack(changes: List<UnsentChange>): UnsentChanges = facade { worker.noteUnsent { it.bringBack(changes) }; worker.unsentChanges() }
+    /**
+     * The person was told of those they can't pick ([UnsentChanges.unreadable], [UnsentChanges.unsettled]), as in [shown], and
+     * doesn't want to be told again: [UnsentChanges.restIsKnown] says so until there are more.
+     */
+    suspend fun stopTelling(shown: UnsentChanges): UnsentChanges = facade { worker.noteUnsent { it.stopTelling(shown) }; worker.unsentChanges() }
     private suspend fun wholeSync() {
         if (!syncNow() || homeFaults.isNotEmpty() || homeIssues.isNotEmpty()) throw SessionError.NotReady()
     }

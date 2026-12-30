@@ -940,6 +940,78 @@ class ComeBackTest {
         assertEquals(UnsentChanges(), library.unsentChanges())
     }
 
+    /** The person says no to some: they stay here, apart from the others, until they are wanted after all. Nothing is sent. */
+    @Test(timeout = 300_000)
+    fun whatThePersonKeepsOutStaysHereAndCanBeAddedLater() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        for (id in listOf("one", "two", "three")) note(asker.open(), id)
+        assertFalse(asker.open().syncNow())
+        asker.flow.askToBeLetInAgain()
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        settled(asker.open())
+        val all = asker.open().unsentChanges()
+        assertEquals(3, all.changes.size, "$all")
+        fun there() = owner.medium.listing().map { it.path }.filter { it.startsWith("ops/") }
+        val before = there()
+        val mine = asker.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") }
+
+        val (one, two, three) = all.changes
+        val left = asker.open().keepOut(listOf(one, two))
+        assertEquals(listOf(three), left.changes)
+        assertEquals(listOf(one, two), left.keptOut)
+        settled(asker.open())
+        assertEquals(before, there(), "nothing is sent")
+        assertEquals(mine, asker.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") }, "nothing is deleted")
+        asker.restart()
+        settled(asker.open())
+        assertEquals(left, asker.open().unsentChanges(), "also after the app starts again")
+
+        assertEquals(listOf(two, three), asker.open().bringBack(listOf(two)).changes)
+        // One that is kept out can be added right from there.
+        val rest = asker.open().writeUnsent(listOf(one))
+        assertEquals(listOf(two, three) to listOf(), rest.changes to rest.keptOut)
+        settled(asker.open())
+        assertEquals(1, there().count { it.startsWith("ops/${asker.keys.id}/notes/") })
+
+        // A note that can't be read hides nothing, and the next no starts a new one.
+        asker.open().keepOut(listOf(two))
+        val note = File(asker.dir, "session/library-kept-out.json")
+        for (damaged in listOf("{", "[]", "{}", """{"changes": [1], "unreadable": {}, "unsettled": {}}""", """{"changes": ["${two.id}"]}""")) {
+            AtomicFile.write(note, damaged.toByteArray())
+            assertEquals(rest, asker.open().unsentChanges(), damaged)
+        }
+        assertEquals(listOf(two), asker.open().keepOut(listOf(two)).keptOut)
+    }
+
+    /** What the person can't pick is said until they don't want to hear it, and again when there is more of it. */
+    @Test fun whatCannotBePickedIsSaidUntilThePersonKnows() {
+        val dir = Files.createTempDirectory("colophon-kept-out-").toFile()
+        val note = KeptOutFile(dir)
+        fun found(unreadable: Int, unsettled: Int) = UnsentChanges(unreadable = mapOf("notes" to unreadable), unsettled = mapOf("notes" to unsettled))
+        assertFalse(note.sort(found(2, 1)).restIsKnown)
+        note.stopTelling(found(2, 1))
+        assertTrue(note.sort(found(2, 1)).restIsKnown && note.sort(found(1, 1)).restIsKnown)
+        assertFalse(note.sort(found(3, 1)).restIsKnown || note.sort(found(2, 2)).restIsKnown)
+        assertFalse(note.sort(UnsentChanges(unreadable = mapOf("other" to 1))).restIsKnown)
+        assertEquals(UnsentChanges(), note.sort(UnsentChanges()))
+        val change = UnsentChange("aa", "notes", "note.put", "{}", false, "2026-12-30T00:00:00Z", listOf(), null, null, holdsBack = true)
+        note.keepOut(listOf(change))
+        assertEquals(found(2, 1).copy(keptOut = listOf(change), restIsKnown = true), note.sort(found(2, 1).copy(changes = listOf(change))))
+        dir.deleteRecursively()
+
+        val words = LibraryFlowWords("Notes", "notes")
+        val ask = words.confirmKeepOut(listOf(change, change.copy(id = "bb", holdsBack = false)))
+        assertEquals("Keep 2 changes out of your library?", ask.title)
+        assertEquals(listOf("They stay only on this phone. You can add them later.",
+            "Something you wrote later doesn’t show on your other devices without one of them."), ask.lines)
+        assertEquals(listOf("It stays only on this phone. You can add it later."), words.confirmKeepOut(listOf(change.copy(holdsBack = false))).lines)
+        assertEquals(listOf(null, "1 change kept out of your library"), listOf(0, 1).map(words::keptOut))
+    }
+
     /** The app signs a change with a key of the library: what it never sent stays here all the same, for its person to pick. */
     @Test(timeout = 300_000)
     fun aChangeWithTheLibrarysKeySendsNothingThatWasNeverSent() = inWorld {

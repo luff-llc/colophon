@@ -46,6 +46,7 @@ import Observation
     public internal(set) var canSignInWithPasskey = true
     public internal(set) var unsentItemsIfLeft: Int?
     public var unsent: LibraryUnsent?
+    public var unsentKeptOut = 0
     public private(set) var keys: [LibraryKey]
     public private(set) var devices: [LibraryDevice]
     public private(set) var access: [LibraryAccess]
