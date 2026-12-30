@@ -152,6 +152,9 @@ class DamagedCopyTest {
             test.pass(1000); assertTrue(maker.session.syncNow(), "${maker.session.lastError}")
             assertTrue(ended())
             maker.session.saveForNextOpen()
+            // A save that fails, as on a full disk, is only noted: without it there is nothing to set aside below.
+            assertTrue(File(maker.dir, "session").listFiles()!!.any { File(it, "checkpoint").isFile && it.name.startsWith("saved-") },
+                "nothing was saved: ${maker.session.lastError} ${maker.session.phase}")
 
             maker.damage("{}"); maker.launch().start()
             maker.answered = { request, answer -> of(request)?.let { path ->
