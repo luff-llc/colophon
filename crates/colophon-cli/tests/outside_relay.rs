@@ -95,6 +95,11 @@ fn serve(app: &App, mut stream: TcpStream) {
         ("GET", "/v1/shelves/echo/notes") => say(&mut stream, 200, "", json!({"you sent": auth})),
         ("GET", "/v1/shelves/away/notes") => say(&mut stream, 302, "Location: https://elsewhere.example/\r\n", json!({})),
         ("GET", "/v1/shelves/tired/notes") => say(&mut stream, 429, "Retry-After: 4\r\n", json!({"message": "slow down"})),
+        ("GET", "/v1/shelves/last/notes") => say(&mut stream, 200, "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 99999999999\r\n", json!([])),
+        ("GET", "/v1/shelves/drowsy/notes") => {
+            std::thread::sleep(Duration::from_secs(12));
+            say(&mut stream, 200, "", json!([]));
+        }
         ("POST", "/v1/shelves/blue/notes") if body.contains("slowly") => {
             std::thread::sleep(Duration::from_secs(if body.contains("very") { 15 } else { 2 }));
             say(&mut stream, 201, "", json!({"id": 8}));
@@ -524,8 +529,26 @@ fn a_keeper_holds_out() {
     again(&was);
     h.until(&["show", "shelf", "notes.create"], |v| v["title"] == "Write a note");
 
+    // Reads that take long: an agent has only its share of the places, and can still ask for what waits for the person.
+    let first = std::thread::scope(|s| {
+        let read = || h.ask(&["run", "shelf", "notes.list", "--input", r#"{"shelf": "drowsy"}"#]);
+        let slow: Vec<_> = (0..4).map(|_| {
+            std::thread::sleep(Duration::from_millis(1_000));
+            s.spawn(read)
+        }).collect();
+        std::thread::sleep(Duration::from_millis(1_000));
+        let fifth = read();
+        assert!(fifth["reason"] == "busy" && fifth["retryAfter"].is_u64(), "{fifth}");
+        let first = ask("one of many");
+        assert!(slow.into_iter().all(|t| t.join().unwrap()["ok"] == true));
+        first
+    });
+    // The last one an app allows for now was still allowed, and says nothing of other requests.
+    for _ in 0..2 {
+        assert_eq!(h.ask(&["run", "shelf", "notes.list", "--input", r#"{"shelf": "last"}"#])["status"], 200);
+    }
+
     // Only so many wait for the person, and what waits already is still told.
-    let first = ask("one of many");
     let mut n = 1;
     let full = loop {
         let v = h.note(&format!("many {n}"), &[]);

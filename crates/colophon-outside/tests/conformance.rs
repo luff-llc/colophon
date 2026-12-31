@@ -103,7 +103,8 @@ fn recipes_keep_the_sign_in_at_the_app() {
 }
 
 /// The names, in each app's own description on 30 December 2026, of what is sent as GET and doesn't begin with a word
-/// for reading. Someone looked at each: `asks` holds those that change something, or that nobody can be sure of.
+/// for reading, or speaks of a token, a secret or the like (Gitea: its version 1.24.6). Someone looked at each: `asks`
+/// holds those that change something, that may hand out what lets others in, or that nobody can be sure of.
 #[test]
 fn a_get_that_changes_something_is_no_read() {
     let seen: Value = serde_json::from_str(include_str!("gets.json")).unwrap();
@@ -122,7 +123,9 @@ fn a_get_that_changes_something_is_no_read() {
             }
         }
     }
-    assert!(seen["slack"]["asks"].as_array().unwrap().contains(&json!("files.remote.share")));
+    for (app, name) in [("slack", "files.remote.share"), ("gitea", "repository.repo-get-runner-registration-token"), ("gitea", "user.get-runner-registration-token"), ("gitea", "repository.repo-list-hooks")] {
+        assert!(seen[app]["asks"].as_array().unwrap().contains(&json!(name)), "{name}");
+    }
 }
 
 /// Writes one record as `by`, whose device is an owner's where `owner` says so; `true` when the core takes it.

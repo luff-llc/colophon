@@ -126,13 +126,19 @@ pub(super) fn connect(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> C
     let goes = goes_to(&service.auth, &base);
     env.say(&format!("{}: {} actions{}. {}", service.title, service.actions.len(),
         if left > 0 { format!(" ({left} left out)") } else { String::new() }, goes.words()));
-    // Before anything secret is asked for. A recipe's addresses are Colophon's own word; these are someone else's.
-    if (o.get("--from").is_some() || o.get("--with").is_some()) && !goes.0.is_empty() {
-        crate::owner::ask(env, o.has("--yes"), "These addresses come from the description you named. Are they the app's own? [y/N] ",
-            "nothing was connected, and nothing was sent")?;
-    }
     if let Some(help) = &service.help {
         env.say(&format!("Where to get it: {help}"));
+    }
+    // Before anything secret is asked for. A recipe's addresses are Colophon's own word; these are someone else's.
+    if (o.get("--from").is_some() || o.get("--with").is_some()) && !goes.0.is_empty() {
+        let mut each: Vec<&str> = goes.0.iter().filter_map(|g| g["at"].as_str()).collect();
+        each.sort_unstable();
+        each.dedup();
+        if each.len() > 1 {
+            env.say(&format!("Look closely: these are {} different places: {}", each.len(), each.join("  ")));
+        }
+        crate::owner::ask(env, o.has("--yes"), "These addresses come from the description you named. Are they the app's own? [y/N] ",
+            "nothing was connected, and nothing was sent")?;
     }
     let sign_in = match &service.auth {
         Auth::None => SignIn::None,

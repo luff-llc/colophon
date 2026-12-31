@@ -7,6 +7,10 @@ use crate::service::{is_action_name, Does, Service, FORMAT};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+/// Words in a name of something that lets others in. An app may give one out, or even make it, with a GET, so looking at
+/// it is no mere reading. A webhook's settings can hold the key it sends along.
+const HANDS_OUT: &[&str] = &["token", "secret", "credential", "password", "registration", "hook", "oauth"];
+
 /// What was left out, and why.
 pub type LeftOut = Vec<(String, String)>;
 
@@ -22,7 +26,8 @@ const READS: &[&str] = &["get", "list", "search", "find", "query", "info", "hist
 /// fields of it that should be others, `only`, a list of the names to keep (`issues.*` for all that begin so), and
 /// `without`, values that no action should take, such as a `token` that the description has beside the sign-in, and
 /// `reads`, more actions sent as GET that only read (names, or beginnings with `*`). `reads` says nothing of another
-/// method, and it may name what the description no longer has.
+/// method, and it may name what the description no longer has. A beginning says nothing of an action whose name speaks
+/// of something that lets others in (`HANDS_OUT`): that one has to be named whole.
 pub fn import(description: &Value, service: &str, with: &Value) -> Result<(Value, LeftOut), String> {
     let mut left = Vec::new();
     let mut out = if description["discoveryVersion"].is_string() {
@@ -50,7 +55,7 @@ pub fn import(description: &Value, service: &str, with: &Value) -> Result<(Value
         }
         let reads: Vec<&str> = with.get("reads").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
         for (n, a) in out["actions"].as_object_mut().into_iter().flatten() {
-            if matches!(a["method"].as_str(), Some("GET" | "HEAD")) && reads.iter().any(|r| named(r, n)) {
+            if matches!(a["method"].as_str(), Some("GET" | "HEAD")) && reads.iter().any(|r| *r == n || !hands_out(n) && named(r, n)) {
                 a["does"] = json!("read");
             }
         }
@@ -89,6 +94,10 @@ pub fn import(description: &Value, service: &str, with: &Value) -> Result<(Value
     }
     Service::read(&out)?;
     Ok((out, left))
+}
+
+fn hands_out(name: &str) -> bool {
+    HANDS_OUT.iter().any(|w| name.contains(w) || name.replace('-', "").contains(w))
 }
 
 /// Whether `pattern`, a name or a beginning with `*`, names this action.
@@ -134,7 +143,7 @@ fn does(method: &str, name: &str) -> Does {
         "DELETE" => Does::Delete,
         // Only by its first word: `list-closed` and `download-archive` read, and `cancel-check` doesn't.
         "GET" | "HEAD" if TAKES_AWAY.contains(&first) => Does::Delete,
-        "GET" | "HEAD" if READS.contains(&first) => Does::Read,
+        "GET" | "HEAD" if READS.contains(&first) && !hands_out(name) => Does::Read,
         _ if has(TAKES_AWAY) => Does::Delete,
         _ => Does::Write,
     }

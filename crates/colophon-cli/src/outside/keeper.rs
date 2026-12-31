@@ -24,7 +24,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How old the keeper's copy of the library may be when it decides, and how old when the home can't be reached.
@@ -38,21 +38,30 @@ const SOON_MS: i64 = 15 * 60_000;
 const FILES_MS: i64 = 1_000;
 /// The most a request to the keeper may hold.
 const MAX_BODY: usize = 1 << 20;
-/// The most requests that wait for their answer at once, and the most of them that wait for an app.
+/// The most requests that wait for their answer at once, and the most of them that wait for an app: in all, for one agent,
+/// and for one agent in one connection.
 const MAX_OPEN: usize = 64;
-const MAX_ACTING: usize = 16;
+const MAX_ACTING: usize = 32;
+const MAX_OF_AGENT: usize = 8;
+const MAX_IN_ONE: usize = 4;
 /// How long a whole request may take to come in, and how many may be coming in at once. One more, and the oldest of
 /// them is let go: whoever sends at once is done long before, so connections that only stand there keep nobody out.
 const COMES_IN: Duration = Duration::from_secs(10);
 const MAX_COMING: usize = 32;
 /// What one agent may ask of the keeper in a minute, and have done or judged in one connection.
-const ASKS_A_MINUTE: usize = 240;
+const ASKS_A_MINUTE: usize = 120;
 const RUNS_A_MINUTE: usize = 60;
 /// What one agent's requests in one connection may add to the library in an hour, in bytes: it stays there for good.
 const WRITES_AN_HOUR: usize = 4 << 20;
 /// The most of its requests in one connection that wait for the person at once, and the most they hold together.
 const MAX_WAITING: usize = 20;
 const MAX_WAITING_BYTES: usize = 1 << 20;
+/// How long one refusal of an app may keep all agents from the same kind of action, and how long at most when it refuses
+/// again right after: twice as long each time.
+const REST_MS: i64 = 5 * 60_000;
+const LONGEST_REST_MS: i64 = HOUR_MS;
+/// How often the log says that an agent is at the same limit.
+const SAY_AGAIN_MS: i64 = 10 * 60_000;
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 3_600_000;
 /// The answers to recorded runs, kept here for the agent to come back for.
@@ -140,6 +149,67 @@ impl Used {
     }
 }
 
+/// The requests on their way to an app, by agent and connection.
+type Acting = Arc<Mutex<BTreeMap<String, usize>>>;
+
+/// One of the places for requests to apps, free again when this is gone, however the request ended.
+struct Place(Acting, String);
+
+impl Place {
+    fn new(acting: &Acting, of: String) -> Self {
+        *acting.lock().unwrap_or_else(PoisonError::into_inner).entry(of.clone()).or_insert(0) += 1;
+        Self(acting.clone(), of)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut acting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = acting.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                acting.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// Whether one more request of this agent would take more than its share, or there is no place at all.
+fn no_place(acting: &Acting, agent: &str, connection: &str) -> bool {
+    let acting = acting.lock().unwrap_or_else(PoisonError::into_inner);
+    let of = whose(agent, connection);
+    let own: usize = acting.iter().filter(|(k, _)| k.split(' ').next() == Some(agent)).map(|(_, n)| n).sum();
+    acting.values().sum::<usize>() >= MAX_ACTING || own >= MAX_OF_AGENT || acting.get(&of).is_some_and(|n| *n >= MAX_IN_ONE)
+}
+
+/// The kinds of actions that apps want left alone, by connection and the action's group: until when, and how long that was.
+/// Apps count their kinds of requests apart, so a search that was refused says nothing of the rest.
+#[derive(Default)]
+struct Resting(BTreeMap<String, (i64, i64)>);
+
+impl Resting {
+    fn name(connection: &str, action: &str) -> String {
+        format!("{connection} {}", action.rsplit_once('.').map_or(action, |(group, _)| group))
+    }
+
+    /// The app refused, and asked for `secs`.
+    fn refused(&mut self, name: String, secs: i64, now: i64) {
+        self.0.retain(|_, (until, _)| now - *until < REST_MS);
+        let most = match self.0.get(&name) {
+            // Sent before the first refusal came.
+            Some((until, _)) if *until > now => return,
+            Some((_, most)) => (most * 2).min(LONGEST_REST_MS),
+            None => REST_MS,
+        };
+        self.0.insert(name, (now + secs.saturating_mul(1_000).min(most), most));
+    }
+
+    /// For how many seconds still.
+    fn left(&self, name: &str, now: i64) -> Option<i64> {
+        self.0.get(name).filter(|(until, _)| *until > now).map(|(until, _)| (until - now + 999) / 1_000)
+    }
+}
+
 struct Keeper<'e> {
     env: &'e mut Env,
     s: Session,
@@ -147,7 +217,7 @@ struct Keeper<'e> {
     dir: Dir,
     all: bool,
     tell: Sender<Told>,
-    acting: Arc<AtomicUsize>,
+    acting: Acting,
     ready: BTreeMap<String, Ready>,
     /// When the library was last read, and when the files here were.
     synced: i64,
@@ -158,8 +228,9 @@ struct Keeper<'e> {
     /// The runs that wait.
     waiting: BTreeMap<String, Wait>,
     used: Used,
-    /// The connections whose apps asked to be left alone, and until when.
-    resting: BTreeMap<String, i64>,
+    resting: Resting,
+    /// When the log last said that an agent is at a limit.
+    limits: BTreeMap<String, i64>,
     /// Something was written and not sent yet.
     unsent: bool,
     /// What the person was told last on standard error, so as not to say it again.
@@ -191,7 +262,7 @@ pub(super) fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> Cli
     std::thread::spawn(move || listen(&listener, &door));
     let now = env.now();
     let mut k = Keeper { env, s, member, dir, all: o.get("--record").is_some(), tell, acting: Arc::default(), ready: BTreeMap::new(),
-        synced: now, tried: now, looked: 0, answers: 0, waiting: BTreeMap::new(), used: Used::default(), resting: BTreeMap::new(), unsent: false, said: String::new() };
+        synced: now, tried: now, looked: 0, answers: 0, waiting: BTreeMap::new(), used: Used::default(), resting: Resting::default(), limits: BTreeMap::new(), unsent: false, said: String::new() };
     k.begin()?;
     loop {
         match told.recv_timeout(Duration::from_millis(500)) {
@@ -349,10 +420,12 @@ impl Keeper<'_> {
         }
         // Once after each reading.
         self.answers = self.synced;
+        let mut first = Ok(());
         for id in self.waiting.keys().cloned().collect::<Vec<_>>() {
-            self.answered(&id)?;
+            // One that can't be written down holds up none of the others.
+            first = first.and(self.answered(&id));
         }
-        Ok(())
+        first
     }
 
     /// What the person said to a run that waits.
@@ -403,7 +476,7 @@ impl Keeper<'_> {
         }
         match service.request(site.as_deref(), action, &input) {
             Ok(req) if to(&req) == text("to") && action.does.word() == text("does") => {
-                if self.rests(&connection).is_some() {
+                if self.resting.left(&Resting::name(&connection, &action.name), self.env.now()).is_some() {
                     // The yes stands, and is looked at again.
                     return Ok(());
                 }
@@ -418,11 +491,29 @@ impl Keeper<'_> {
         }
     }
 
-    /// For how many seconds the app of a connection still wants to be left alone.
-    fn rests(&mut self, connection: &str) -> Option<i64> {
+    /// A no for now. The person can read in the log which agent is at which limit; not a line for each time.
+    fn full(&mut self, agent: &str, connection: &str, limit: &str, secs: i64, why: &str) -> Value {
         let now = self.env.now();
-        self.resting.retain(|_, until| *until > now);
-        self.resting.get(connection).map(|until| (until - now + 999) / 1_000)
+        self.limits.retain(|_, at| (0..SAY_AGAIN_MS).contains(&(now - *at)));
+        let name = format!("{agent} {connection} {limit}");
+        if !self.limits.contains_key(&name) {
+            self.limits.insert(name, now);
+            let mut line = json!({"agent": agent, "limit": limit});
+            if !connection.is_empty() {
+                line["connection"] = json!(connection);
+            }
+            self.log(line, "busy", None, 0);
+        }
+        busy(secs, why)
+    }
+
+    /// Why a request can't go to the app right now.
+    fn held(&mut self, agent: &str, connection: &str, action: &str) -> Option<Value> {
+        if let Some(secs) = self.resting.left(&Resting::name(connection, action), self.env.now()) {
+            return Some(self.full(agent, connection, "app", secs, "The app asked to be left alone for a while."));
+        }
+        no_place(&self.acting, agent, connection)
+            .then(|| self.full(agent, connection, "atOnce", 5, "Too many requests are on their way to apps already."))
     }
 
     fn app(&self, id: &str) -> Option<(Arc<Service>, Option<String>)> {
@@ -432,11 +523,11 @@ impl Keeper<'_> {
 
     /// Sends it, on a thread of its own.
     fn start(&mut self, job: Job, service: Arc<Service>, req: Request, changes: bool) {
-        let (tell, acting) = (self.tell.clone(), self.acting.clone());
+        let tell = self.tell.clone();
+        let place = Place::new(&self.acting, whose(job.line["agent"].as_str().unwrap_or_default(), &job.connection));
         let sign_in = self.ready.get(&job.connection).map(|r| r.sign_in.clone());
         let dir = folder(&self.member, false);
         let now = self.env.now();
-        acting.fetch_add(1, SeqCst);
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             let outcome = match (dir, sign_in) {
@@ -444,7 +535,7 @@ impl Keeper<'_> {
                 (Err(e), _) => Outcome::not("unavailable", e.detail().to_owned()),
                 (_, None) => Outcome::not("noReach", "the connection has ended".into()),
             };
-            acting.fetch_sub(1, SeqCst);
+            drop(place);
             let ms = i64::try_from(began.elapsed().as_millis()).unwrap_or(i64::MAX);
             let _ = tell.send(Told::Did { job: Box::new(job), outcome: Box::new(outcome), ms });
         });
@@ -457,7 +548,8 @@ impl Keeper<'_> {
             value["run"] = json!(id);
         }
         if let Some(secs) = outcome.rest {
-            self.resting.insert(job.connection.clone(), self.env.now() + secs * 1_000);
+            let name = Resting::name(&job.connection, job.line["action"].as_str().unwrap_or_default());
+            self.resting.refused(name, secs, self.env.now());
         }
         self.log(job.line, outcome.state, outcome.status, ms);
         // It is done, whatever comes of writing it down.
@@ -557,13 +649,14 @@ impl Keeper<'_> {
                 return Err(CliError::refused("malformed", "the call was signed for another request"));
             }
             // Before the list of calls already seen is written once more.
-            used.take(signer(c).1, 1, ASKS_A_MINUTE, MINUTE_MS, now).map_err(|secs| {
-                full = Some(secs);
+            let agent = signer(c).1;
+            used.take(agent.clone(), 1, ASKS_A_MINUTE, MINUTE_MS, now).map_err(|secs| {
+                full = Some((agent, secs));
                 CliError::refused("busy", "too many requests")
             })
         });
-        if let Some(secs) = full {
-            return Ok(Some(busy(secs, "You ask too often.")));
+        if let Some((agent, secs)) = full {
+            return Ok(Some(self.full(&agent, "", "asks", secs, "You ask too often.")));
         }
         let (_, agent) = signer(&accepted?);
         let ask: Value = crate::args::parse_json(ask).map_err(|e| usage(format!("the request is JSON: {e}")))?;
@@ -658,15 +751,12 @@ impl Keeper<'_> {
         let of = whose(agent, connection);
         let clock = self.env.now();
         if let Err(secs) = self.used.take(format!("{of} runs"), 1, RUNS_A_MINUTE, MINUTE_MS, clock) {
-            return Ok(Some(busy(secs, "You ask for too much in this app at once.")));
-        }
-        if self.acting.load(SeqCst) >= MAX_ACTING {
-            return Ok(Some(busy(2, "The keeper is busy.")));
+            return Ok(Some(self.full(agent, connection, "runs", secs, "You ask for too much in this app at once.")));
         }
         let changes = action.does != Does::Read;
         if !changes && !self.all && may == May::Yes {
-            if let Some(secs) = self.rests(connection) {
-                return Ok(Some(busy(secs, "The app asked to be left alone for a while.")));
+            if let Some(v) = self.held(agent, connection, &action.name) {
+                return Ok(Some(v));
             }
             self.start(Job { run: None, connection: connection.into(), line, reply: Some(reply.clone()) }, service.clone(), req, false);
             return Ok(None);
@@ -689,15 +779,17 @@ impl Keeper<'_> {
             return self.see(agent, &id).map(Some);
         }
         let waits = may == May::Ask;
-        if let Some(secs) = self.rests(connection).filter(|_| !waits) {
-            return Ok(Some(busy(secs, "The app asked to be left alone for a while.")));
+        if !waits {
+            if let Some(v) = self.held(agent, connection, &action.name) {
+                return Ok(Some(v));
+            }
         }
         let (many, held) = self.waiting.values().filter(|w| w.of == of).fold((0, 0), |(n, b), w| (n + 1, b + w.size));
         if waits && (many >= MAX_WAITING || many > 0 && held + size(&run) > MAX_WAITING_BYTES) {
-            return Ok(Some(busy(300, "Too many of your requests in this app wait for the person already: they have to be answered first.")));
+            return Ok(Some(self.full(agent, connection, "waiting", 300, "Too many of your requests in this app wait for the person already: they have to be answered first.")));
         }
         if let Err(secs) = self.used.take(format!("{of} writes"), size(&run), WRITES_AN_HOUR, HOUR_MS, clock) {
-            return Ok(Some(busy(secs, "You asked for too much in this app in the last hour.")));
+            return Ok(Some(self.full(agent, connection, "writes", secs, "You asked for too much in this app in the last hour.")));
         }
         run["state"] = json!(if waits { "waiting" } else { "running" });
         if waits {
@@ -902,7 +994,7 @@ fn listen(listener: &TcpListener, tell: &Sender<Told>) {
         };
         let Ok(same) = stream.try_clone() else { continue };
         {
-            let mut coming = coming.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut coming = coming.lock().unwrap_or_else(PoisonError::into_inner);
             while coming.len() >= MAX_COMING {
                 let Some((_, oldest)) = coming.pop_front() else { break };
                 let _ = oldest.shutdown(Shutdown::Both);
@@ -912,7 +1004,7 @@ fn listen(listener: &TcpListener, tell: &Sender<Told>) {
         let (open, tell, coming) = (open.clone(), tell.clone(), coming.clone());
         std::thread::spawn(move || {
             let asked = read(&stream);
-            coming.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(m, _)| *m != n);
+            coming.lock().unwrap_or_else(PoisonError::into_inner).retain(|(m, _)| *m != n);
             let waits = open.fetch_add(1, SeqCst);
             let (code, v) = match asked {
                 Err(refused) => refused,
@@ -1034,6 +1126,37 @@ fn read(stream: &TcpStream) -> Result<Came, Answer> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_agent_takes_its_share_of_the_places() {
+        let all = Acting::default();
+        let mut held: Vec<Place> = (0..MAX_IN_ONE).map(|_| Place::new(&all, whose("a", "1"))).collect();
+        assert!(no_place(&all, "a", "1") && !no_place(&all, "a", "2") && !no_place(&all, "b", "1"));
+        held.extend((MAX_IN_ONE..MAX_OF_AGENT).map(|_| Place::new(&all, whose("a", "2"))));
+        assert!(no_place(&all, "a", "3") && !no_place(&all, "b", "1"));
+        let more: Vec<Place> = (MAX_OF_AGENT..MAX_ACTING).map(|n| Place::new(&all, whose(&n.to_string(), "1"))).collect();
+        assert!(no_place(&all, "b", "1"));
+        drop((held, more));
+        assert!(!no_place(&all, "a", "1") && all.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_app_that_refuses_is_left_alone_longer_only_when_it_repeats_it() {
+        let mut r = Resting::default();
+        let (search, notes) = (Resting::name("c", "search.code"), Resting::name("c", "notes.list"));
+        r.refused(search.clone(), 3_600, 0);
+        assert_eq!((r.left(&search, 0), r.left(&notes, 0)), (Some(300), None));
+        // One that was on its way meanwhile.
+        r.refused(search.clone(), 3_600, 1_000);
+        assert_eq!((r.left(&search, 299_001), r.left(&search, 300_000)), (Some(1), None));
+        r.refused(search.clone(), 3_600, 301_000);
+        assert_eq!(r.left(&search, 301_000), Some(600));
+        r.refused(search.clone(), 9, 1_000_000);
+        assert_eq!((r.left(&search, 1_000_000), r.left(&search, 1_009_000)), (Some(9), None));
+        // Long after, it begins again.
+        r.refused(search.clone(), 3_600, 2_000_000);
+        assert_eq!(r.left(&search, 2_000_000), Some(300));
+    }
 
     #[test]
     fn an_allowance_ends_and_begins_again() {

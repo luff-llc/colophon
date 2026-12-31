@@ -199,6 +199,9 @@ pub(crate) fn signer(call: &Call) -> (&'static str, String) {
     }
 }
 
+/// The longest the list of calls already seen may be.
+const MOST_SEEN: u64 = 64 << 20;
+
 /// A call that this library lets do `purpose` at `audience`, by what `s` knows of it now. It is accepted once, and one
 /// that `also` refuses is not used up.
 pub(crate) fn accept(s: &Session, call: &str, audience: &str, purpose: &str, also: impl FnOnce(&Call) -> CliResult<()>) -> CliResult<Call> {
@@ -208,7 +211,7 @@ pub(crate) fn accept(s: &Session, call: &str, audience: &str, purpose: &str, als
     let now = s.engine.account().now_ms();
     let dir = s.dir.open(false)?;
     let damaged = || CliError::local("the list of calls already seen is damaged");
-    let mut seen: Vec<(ReplayKey, String, i64)> = match dir.read(SEEN_FILE, 64 << 20)? {
+    let mut seen: Vec<(ReplayKey, String, i64)> = match dir.read(SEEN_FILE, MOST_SEEN + 1)? {
         None => Vec::new(),
         Some(raw) => serde_json::from_slice::<Vec<[Value; 7]>>(&raw)
             .map_err(|_| damaged())?
@@ -243,6 +246,11 @@ pub(crate) fn accept(s: &Session, call: &str, audience: &str, purpose: &str, als
             json!([k.account, k.audience, k.acting_key, k.purpose, k.request_id, digest, at])
         })
         .collect();
-    dir.write_atomic(SEEN_FILE, &serde_json::to_vec(&rows).map_err(|e| CliError::local(e.to_string()))?)?;
+    let raw = serde_json::to_vec(&rows).map_err(|e| CliError::local(e.to_string()))?;
+    if raw.len() as u64 > MOST_SEEN {
+        // Refused before it is taken. The list gets shorter by itself, and it stays short enough to read.
+        return Err(CliError::transport("too many calls came in the last two hours to remember one more: try again in a few minutes"));
+    }
+    dir.write_atomic(SEEN_FILE, &raw)?;
     Ok(accepted.call)
 }

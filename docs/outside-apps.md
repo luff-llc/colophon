@@ -63,7 +63,8 @@ without a command line the same six things as MCP tools.
 
 `outside give` writes one record for one agent in one connection. Reading, changing and deleting are each
 `yes`, `ask` or `no`; at first they are yes, ask and no. An action counts as reading only when its method is GET and
-its name says that it reads; where an app's description leaves doubt, it counts as a change. `--only` names actions, `--where` the values an input
+its name says that it reads; where an app's description leaves doubt, it counts as a change. So does looking at what may
+let others in, such as tokens, secrets and webhooks. `--only` names actions, `--where` the values an input
 must have, `--until` when it ends, `--off` ends it now. An action that lacks an input named in `--where` is refused. Without a
 record an agent may do nothing, and isn't told what is connected.
 
@@ -78,9 +79,12 @@ yes that comes after you took the access away does nothing.
 started again. If a change was sent and no clear answer came back, the run ends as `unknown`. It isn't tried
 again, because the app may have done it.
 
-One agent can't fill a keeper. In one connection, 20 of its requests (1 MB) may wait for you at once, it may start 60
-in a minute, and what they add to the library ends at 4 MB in an hour. Past that, and while an app asks to be left alone
-(`Retry-After`), the answer is `busy` with `retryAfter` in seconds, and nothing was done.
+One agent can't fill a keeper. In one connection, 20 of its requests (1 MB) may wait for you at once, 4 may be on their way
+to the app (8 in all connections), it may start 60 in a minute, and what they add to the library ends at 4 MB in an hour.
+Past that the answer is `busy` with `retryAfter` in seconds, and nothing was done. The same goes for all agents and one
+kind of action, such as `search.*`, after the app refused and asked to be left alone: for 5 minutes at most, and longer
+only if it refuses again. The keeper's log has a line with `busy` and the limit when an agent reaches one, at most
+every 10 minutes; nothing is sent to you.
 
 ## Which apps
 
@@ -92,7 +96,8 @@ entries in `crates/colophon-outside/recipes.json`).
 The description is fetched from its provider when you connect. Colophon ships none of them. The app's address
 and where the sign-in goes come from the recipe, not from what was fetched. With `--from` they come from the description
 or from `--with`. `connect` names every address that gets something of the sign-in, and what it gets, before it asks for
-anything secret; after `--from` or `--with` it also waits for your yes (`--yes` in a script). Read them: they should all
+anything secret; after `--from` or `--with` it also waits for your yes. In a script `--yes` skips that question, so read `goesTo` in the
+answer. Read them: they should all
 be the app's own.
 
 A sign-in is a key, a name and password, or OAuth 2 with a client of your own (`--client-id`), which
@@ -128,12 +133,16 @@ that part: agents don't need it, and only what a member was given keeps it from 
 1. Run the keeper as another user or on another computer than every agent. Never copy its folder: two keepers from one
    folder would each do what you say yes to once. To move it, connect anew.
 2. Take a narrow sign-in first: a token for one test repository, or a test account with `--scopes`.
+   For an app that hosts code, one that can't administer the repository.
 3. Begin with `--read ask` and `--only` with the few actions that are needed, and widen it when you have seen the log.
 4. Check that no agent can read the part `outside` (`colophon members`).
 5. Before the keeper can be reached from other computers, put a proxy with TLS and its own limits on requests in front
    (nginx: `client_header_timeout`, `client_body_timeout`, `limit_conn`). The keeper takes a request only if it comes in
    within 10 seconds and lets the oldest go when too many are coming in, but it can't tell strangers apart; the proxy can.
    Publish only `/in/` if just webhooks come from outside.
+
+6. Agents that share a connection share the app's own allowance: one that asks a lot can make the app refuse the others.
+   Give an agent you don't know well a connection of its own, with its own sign-in.
 
 ## What it doesn't do
 
@@ -143,6 +152,8 @@ that part: agents don't need it, and only what a member was given keeps it from 
 
 - **It can't hide a sign-in from an agent that can read the keeper's files.** An agent that runs as the same user on
   the same computer can. Use another user or another computer.
+- The keeper takes the sign-in, and fields such as `client_secret` or `temp_clone_token`, out of what an app says. It can't
+  know every secret that an app may show to someone who only reads.
 - What comes back from an app was written by others. The tools say so, but an agent can still be misled by it. That is
   why changes ask first.
 - Uploading files isn't there yet; an import leaves out actions that need it.

@@ -421,7 +421,7 @@ fn log(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply>
     let mut s = acting(env, wanted)?;
     let labels = s.engine.account().key_labels();
     let mut runs = all_of(&mut s, "run")?;
-    runs.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+    runs.sort_by_key(|r| std::cmp::Reverse(r["at"].as_str().and_then(colophon_core::v05::encoding::parse_date)));
     runs.truncate(limit);
     let connections = all_of(&mut s, "connection")?;
     let text: Vec<String> = runs.iter().map(|r| {

@@ -433,8 +433,12 @@ fn read_auth(v: &Value) -> Result<(Auth, Option<String>), String> {
                 Some(s) => s.as_array().and_then(|a| a.iter().map(|s| s.as_str().map(str::to_owned)).collect())
                     .ok_or("\"scopes\" of \"auth\" is a list of names")?,
             };
+            let with = f.pairs("with")?;
+            if let Some((own, _)) = with.iter().find(|(k, _)| ["response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "scope"].contains(&k.to_ascii_lowercase().as_str())) {
+                return Err(format!("\"with\" of \"auth\" names {own}, which the one who signs in sets itself"));
+            }
             Auth::OAuth(OAuth { authorize: address("authorize")?, token: address("token")?, scopes,
-                between: f.maybe("between")?.unwrap_or(" ").to_owned(), with: f.pairs("with")? })
+                between: f.maybe("between")?.unwrap_or(" ").to_owned(), with })
         }
         _ => return Err("\"kind\" of \"auth\" is none, key, basic or oauth2".into()),
     };

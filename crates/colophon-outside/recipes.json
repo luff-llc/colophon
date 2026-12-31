@@ -185,7 +185,10 @@
           "https://www.googleapis.com/auth/drive"
         ],
         "help": "https://console.cloud.google.com/apis/credentials"
-      }
+      },
+      "reads": [
+        "changes.get-start-page-token"
+      ]
     }
   },
   "slack": {

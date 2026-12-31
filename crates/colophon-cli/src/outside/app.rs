@@ -205,7 +205,7 @@ pub(super) fn token(at: &OAuth, client: &str, client_secret: Option<&str>, refre
         // A server that is down says nothing about the sign-in.
         return Err(if answer.status >= 500 || answer.status == 429 { CliError::transport(why) } else { CliError::refused("signIn", &why) });
     };
-    let ends = v["expires_in"].as_i64().or_else(|| v["expires_in"].as_str()?.parse().ok()).map_or(0, |s| now + s.max(0) * 1_000);
+    let ends = v["expires_in"].as_i64().or_else(|| v["expires_in"].as_str()?.parse().ok()).map_or(0, |s| now.saturating_add(s.max(0).saturating_mul(1_000)));
     let granted = v["scope"].as_str().map(|s| s.chars().take(4_000).collect());
     // A refresh that brings no new one keeps the old.
     let refresh = v["refresh_token"].as_str().or(refresh).map(str::to_owned);
@@ -258,10 +258,13 @@ impl Outcome {
     }
 }
 
+/// The shortest sign-in that is taken: a shorter one would stand in many answers by chance.
+const SHORTEST: usize = 6;
+
 /// Takes every trace of the sign-in out of an answer: some apps say back what they were sent.
 fn without(secrets: &[String], body: Vec<u8>) -> Vec<u8> {
     let found = |b: &[u8], s: &str| b.windows(s.len()).any(|w| w == s.as_bytes());
-    let bad: Vec<&String> = secrets.iter().filter(|s| s.len() >= 6 && body.len() >= s.len() && found(&body, s)).collect();
+    let bad: Vec<&String> = secrets.iter().filter(|s| s.len() >= SHORTEST && body.len() >= s.len() && found(&body, s)).collect();
     if bad.is_empty() {
         return body;
     }
@@ -270,6 +273,25 @@ fn without(secrets: &[String], body: Vec<u8>) -> Vec<u8> {
         text = text.replace(s.as_str(), "[the sign-in]");
     }
     text.into_bytes()
+}
+
+/// Fields of an answer that let whoever reads them in somewhere. Apps put them among what is only to be read: a
+/// repository's own short-lived clone token, the key a webhook sends along.
+const HIDDEN: [&str; 7] = ["access_token", "authorization_header", "client_secret", "private_key", "refresh_token", "temp_clone_token", "temp_download_token"];
+
+/// An answer without the sign-in and without what `HIDDEN` names, read as JSON: however the app spells a letter, it is
+/// the same here.
+fn clean(v: Value, secrets: &[String]) -> Value {
+    let text = |s: &str| String::from_utf8_lossy(&without(secrets, s.as_bytes().to_vec())).into_owned();
+    match v {
+        Value::String(s) => json!(text(&s)),
+        Value::Array(l) => l.into_iter().map(|v| clean(v, secrets)).collect(),
+        Value::Object(m) => m.into_iter().map(|(k, v)| {
+            let hide = HIDDEN.contains(&k.as_str()) && v.as_str().is_some_and(|s| !s.is_empty());
+            (text(&k), if hide { json!("[hidden]") } else { clean(v, secrets) })
+        }).collect::<serde_json::Map<_, _>>().into(),
+        other => other,
+    }
 }
 
 /// Makes one request with the connection's sign-in, and says what came of it. `changes` is false for one that only reads.
@@ -306,7 +328,7 @@ pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req:
     let status = answer.status;
     let secrets = c.sign_in.secrets();
     let body = without(&secrets, answer.body);
-    let said: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let said: Value = clean(serde_json::from_slice(&body).unwrap_or(Value::Null), &secrets);
     let did = service.did(status, &said);
     let mut value = json!({"ok": did, "status": status});
     if !said.is_null() {
@@ -348,11 +370,15 @@ pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req:
 /// The longest an app is left alone because it asked for it, in seconds.
 const MOST_REST: i64 = 3_600;
 
-/// How long the app asks to be left alone: by `Retry-After` with a refusal, or because its allowance is used up.
+/// How long the app asks to be left alone when it refuses: by `Retry-After`, or because its allowance is used up. An
+/// answer that did what was asked says nothing of the next one: many apps count each kind of request apart.
 fn rest(status: u16, headers: &[(String, String)], now: i64) -> Option<i64> {
     let number = |k: &str| headers.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.trim().parse::<i64>().ok());
-    let asked = number("retry-after").filter(|_| matches!(status, 403 | 429 | 503));
-    let used = number("x-ratelimit-reset").filter(|_| number("x-ratelimit-remaining") == Some(0)).map(|at| at - now / 1_000);
+    if !matches!(status, 403 | 429 | 503) {
+        return None;
+    }
+    let asked = number("retry-after");
+    let used = number("x-ratelimit-reset").filter(|_| number("x-ratelimit-remaining") == Some(0)).map(|at| at.saturating_sub(now / 1_000));
     let some = (status == 429).then_some(30);
     asked.or(used.filter(|s| (1..=MOST_REST).contains(s))).or(some).map(|s| s.clamp(1, MOST_REST))
 }
@@ -377,6 +403,9 @@ pub(super) fn secret(env: &mut Env, from: Option<&str>, what: &str, flag: &str) 
     if text.is_empty() || text.chars().any(char::is_control) {
         return Err(crate::error::usage(format!("{what} is one line of text")));
     }
+    if text.len() < SHORTEST {
+        return Err(crate::error::usage(format!("{what} is shorter than {SHORTEST} characters: it couldn't be told from other text in what the app says, to keep it from agents")));
+    }
     Ok(text.to_owned())
 }
 
@@ -397,6 +426,13 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_is_found_however_json_spells_it() {
+        let key = SignIn::Key { key: "k/ey+1 &x=\u{e9}".into() };
+        let said: Value = serde_json::from_str(r#"{"you": ["sent \u006b/ey+1 \u0026x=\u00e9"], "temp_clone_token": "abc", "client_secret": "", "name": "garden"}"#).unwrap();
+        assert_eq!(clean(said, &key.secrets()), json!({"you": ["sent [the sign-in]"], "temp_clone_token": "[hidden]", "client_secret": "", "name": "garden"}));
+    }
+
+    #[test]
     fn an_app_is_left_alone_as_long_as_it_asks() {
         let of = |status, h: &[(&str, &str)]| rest(status, &h.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<Vec<_>>(), 1_000_000);
         assert_eq!(of(200, &[("retry-after", "9")]), None);
@@ -404,7 +440,8 @@ mod tests {
         assert_eq!(of(503, &[("retry-after", "99999999")]), Some(MOST_REST));
         assert_eq!(of(429, &[("retry-after", "soon")]), Some(30));
         assert_eq!(of(403, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1060")]), Some(60));
-        assert_eq!(of(200, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1060")]), Some(60));
+        assert_eq!(of(200, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1060")]), None);
+        assert_eq!(of(403, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "-9223372036854775808")]), None);
         assert_eq!(of(403, &[("x-ratelimit-remaining", "1"), ("x-ratelimit-reset", "1060")]), None);
     }
 }
