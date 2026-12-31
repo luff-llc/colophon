@@ -236,7 +236,7 @@ struct Keeper<'e> {
     limits: BTreeMap<String, i64>,
     /// Something was written and not sent yet.
     unsent: bool,
-    /// What the person was told last on standard error, so as not to say it again.
+    /// What the person was told on standard error and when, so as not to say it again soon.
     said: BTreeMap<String, i64>,
 }
 
@@ -492,7 +492,7 @@ impl Keeper<'_> {
         }
         match service.request(site.as_deref(), action, &input) {
             Ok(req) if to(&req) == text("to") && action.does.word() == text("does") => {
-                if self.resting.left(&Resting::name(&connection, &action.name), self.env.now()).is_some() {action.name), self.env.now()).is_some() || no_place(&self.acting, text("agent"), &connection) {
+                if self.resting.left(&Resting::name(&connection, &action.name), self.env.now()).is_some() || no_place(&self.acting, text("agent"), &connection) {
                     // The yes stands, and is looked at again.
                     return Ok(());
                 }
