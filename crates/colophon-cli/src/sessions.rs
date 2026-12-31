@@ -10,7 +10,7 @@ use crate::host::{fresh, identity_of, sign_steps, Env, Session};
 use crate::state::KeyFile;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use colophon_core::v05::calls::CallSigner;
+use colophon_core::v05::calls::{Call, CallSigner};
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::replay::{MemoryReplayStore, ReplayKey, ReplayStore, RETENTION_MS};
 use colophon_core::v05::vault::SoftwareIdentity;
@@ -162,13 +162,56 @@ pub fn sign(env: &Env, path: &str, audience: &str, purpose: &str, args: Value) -
 /// touched a key for, or, when keys are named there, one by any other key.
 pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose: &str, touched: Option<&[String]>) -> CliResult<Reply> {
     s.sync_required(env)?;
+    let accepted = accept(&s, call, audience, purpose, |call| {
+        if touched.is_some() && call.user_verified().is_none() {
+            return Err(CliError::refused(
+                "notTouched",
+                "nobody touched a key for that call: sign it with `colophon sign --touch`",
+            ));
+        }
+        let (_, id) = signer(call);
+        if touched.is_some_and(|keys| !keys.is_empty() && !keys.contains(&id)) {
+            return Err(CliError::refused("otherKey", &format!("the key that signed that call ({id}) is not one named with --key")));
+        }
+        Ok(())
+    })?;
+    let verified = accepted.user_verified();
+    let (kind, id) = signer(&accepted);
+    let label = s.engine.account().key_labels().get(&id).cloned().unwrap_or_default();
+    let session = accepted.has_links();
+    Ok(ok(
+        json!({"ok": true, "allowed": true, "by": kind, "id": id, "label": label, "session": session,
+               "audience": audience, "purpose": purpose, "args": accepted.args,
+               "touch": verified.is_some(), "verified": verified == Some(true)}),
+        format!(
+            "Allowed: \"{label}\"{} may {purpose} at {audience}.{}",
+            if session { ", in a session it started," } else { "" },
+            if verified.is_some() { " Someone touched the key for it." } else { "" }
+        ),
+    ))
+}
+
+/// Who signed a call: a `member` or a `key` of the library, and its ID.
+pub(crate) fn signer(call: &Call) -> (&'static str, String) {
+    match &call.signer {
+        CallSigner::Member(id) => ("member", id.clone()),
+        CallSigner::Controller(id) => ("key", id.clone()),
+    }
+}
+
+/// The longest the list of calls already seen may be.
+const MOST_SEEN: u64 = 64 << 20;
+
+/// A call that this library lets do `purpose` at `audience`, by what `s` knows of it now. It is accepted once, and one
+/// that `also` refuses is not used up.
+pub(crate) fn accept(s: &Session, call: &str, audience: &str, purpose: &str, also: impl FnOnce(&Call) -> CliResult<()>) -> CliResult<Call> {
     let envelope = URL_SAFE_NO_PAD
         .decode(call.trim().trim_end_matches('='))
         .map_err(|_| usage("check takes the line `colophon sign` printed"))?;
     let now = s.engine.account().now_ms();
     let dir = s.dir.open(false)?;
     let damaged = || CliError::local("the list of calls already seen is damaged");
-    let mut seen: Vec<(ReplayKey, String, i64)> = match dir.read(SEEN_FILE, 64 << 20)? {
+    let mut seen: Vec<(ReplayKey, String, i64)> = match dir.read(SEEN_FILE, MOST_SEEN + 1)? {
         None => Vec::new(),
         Some(raw) => serde_json::from_slice::<Vec<[Value; 7]>>(&raw)
             .map_err(|_| damaged())?
@@ -195,20 +238,7 @@ pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose:
         store.reserve(key, digest, *at);
     }
     let accepted = s.engine.account().check_call(&envelope, audience, purpose, &crate::touch::call_origins(), &mut store)?;
-    let verified = accepted.call.user_verified();
-    if touched.is_some() && verified.is_none() {
-        return Err(CliError::refused(
-            "notTouched",
-            "nobody touched a key for that call: sign it with `colophon sign --touch`",
-        ));
-    }
-    let (kind, id) = match &accepted.call.signer {
-        CallSigner::Member(id) => ("member", id.clone()),
-        CallSigner::Controller(id) => ("key", id.clone()),
-    };
-    if touched.is_some_and(|keys| !keys.is_empty() && !keys.contains(&id)) {
-        return Err(CliError::refused("otherKey", &format!("the key that signed that call ({id}) is not one named with --key")));
-    }
+    also(&accepted.call)?;
     seen.push((accepted.replay_key.clone(), accepted.call.digest.clone(), now));
     let rows: Vec<Value> = seen
         .iter()
@@ -216,17 +246,11 @@ pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose:
             json!([k.account, k.audience, k.acting_key, k.purpose, k.request_id, digest, at])
         })
         .collect();
-    dir.write_atomic(SEEN_FILE, &serde_json::to_vec(&rows).map_err(|e| CliError::local(e.to_string()))?)?;
-    let label = s.engine.account().key_labels().get(&id).cloned().unwrap_or_default();
-    let session = accepted.call.has_links();
-    Ok(ok(
-        json!({"ok": true, "allowed": true, "by": kind, "id": id, "label": label, "session": session,
-               "audience": audience, "purpose": purpose, "args": accepted.call.args,
-               "touch": verified.is_some(), "verified": verified == Some(true)}),
-        format!(
-            "Allowed: \"{label}\"{} may {purpose} at {audience}.{}",
-            if session { ", in a session it started," } else { "" },
-            if verified.is_some() { " Someone touched the key for it." } else { "" }
-        ),
-    ))
+    let raw = serde_json::to_vec(&rows).map_err(|e| CliError::local(e.to_string()))?;
+    if raw.len() as u64 > MOST_SEEN {
+        // Refused before it is taken. The list gets shorter by itself, and it stays short enough to read.
+        return Err(CliError::transport("too many calls came in the last two hours to remember one more: try again in a few minutes"));
+    }
+    dir.write_atomic(SEEN_FILE, &raw)?;
+    Ok(accepted.call)
 }

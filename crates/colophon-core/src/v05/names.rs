@@ -31,7 +31,8 @@ pub fn is_plain(value: &Value) -> bool {
     }
 }
 
-fn invisible(c: char) -> bool {
+/// Whether a character takes no room and shows nothing, so that two texts can read alike.
+pub fn invisible(c: char) -> bool {
     matches!(c,
         '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}'..='\u{1160}' |
         '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' |

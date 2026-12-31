@@ -151,7 +151,7 @@ const PRIVATE_FILE: u32 = 0o600;
 
 /// The descriptor's type, owner and mode bits, checked: a directory or a regular file as
 /// `dir` asks, owned by this user, and reachable by nobody else.
-fn check_private(fd: impl AsFd, dir: bool, what: &str) -> CliResult<u64> {
+pub(crate) fn check_private(fd: impl AsFd, dir: bool, what: &str) -> CliResult<u64> {
     let st = rustix::fs::fstat(fd).map_err(|e| os_error(what, e))?;
     let kind = FileType::from_raw_mode(st.st_mode as _);
     let want = if dir {

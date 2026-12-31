@@ -1240,6 +1240,11 @@ colophon --dir .owner agent replay <request id> --brief brief.json --area area.j
 `area`, `play` and `rule` need no library. `rule` asks one rule, for a program in a language without an SDK. `replay` tells what an agent did for a request and what became of it, as this computer has the
 library; it writes nothing.
 
+### Apps outside the library
+
+`colophon outside` lets an agent act in apps such as an issue tracker or a mailbox without ever holding the sign-in, and
+asks you before a change. [Outside apps](outside-apps.md) has the commands, step by step.
+
 ### Ligature relay
 
 Keep the read-only agent key running on an always-on computer. Relay mode opens one outbound

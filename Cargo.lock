@@ -436,6 +436,7 @@ dependencies = [
  "colophon-law",
  "colophon-listening",
  "colophon-notes",
+ "colophon-outside",
  "colophon-rules",
  "colophon-saved",
  "colophon-translate",
@@ -567,6 +568,17 @@ dependencies = [
  "colophon-core",
  "colophon-translate",
  "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "colophon-outside"
+version = "0.8.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "colophon-core",
+ "hmac",
  "serde_json",
  "sha2",
 ]

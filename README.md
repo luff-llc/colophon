@@ -94,6 +94,7 @@ covers the crates and dependency pins, and
 | `crates/colophon-law`, `crates/colophon-rules` | What a library's law allows, installable modules, and the rules a law may ask |
 | `crates/colophon-translate` | Reading and changing records of one kind as another's |
 | `crates/colophon-agent` | The rules of a standing agent, run by `colophon agent` |
+| `crates/colophon-outside` | What an agent may do in apps outside the library, run by `colophon outside` ([outside apps](docs/outside-apps.md)) |
 | `crates/colophon-cli`, `spec/colophon` | Command line, MCP server and executable interaction catalog |
 | `crates/colophon-{books,listening,notes,saved}` | Domain operations and folds |
 | `crates/colophon-ffi`, `crates/colophon-wasm` | UniFFI (Swift, Kotlin) and WASM exports of the core |

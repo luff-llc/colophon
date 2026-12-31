@@ -5,6 +5,7 @@ members = [
     "crates/colophon-books",
     "crates/colophon-listening",
     "crates/colophon-notes",
+    "crates/colophon-outside",
     "crates/colophon-saved",
     "crates/colophon-wasm",
     "crates/colophon-ffi",

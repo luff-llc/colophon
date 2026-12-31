@@ -68,6 +68,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "module" => crate::module::changes(rest),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
         "books" => first == Some("suggest") && !rest.iter().any(|a| a == "--dry-run"),
+        "outside" => first == Some("setup"),
         _ => false,
     }
 }
@@ -86,6 +87,7 @@ pub(crate) fn only_reads(name: &str, rest: &[String]) -> bool {
         "conflicts" => first != Some("keep"),
         "cosign" => rest.is_empty(),
         "agent" => matches!(first, Some("kinds" | "show")),
+        "outside" => matches!(first, Some("connections" | "waiting" | "log")),
         "module" => matches!(first, Some("read" | "list")),
         "tier" | "law" => !changes_library(name, rest),
         "lookup" => first != Some("covers") || rest.iter().any(|a| a == "--check"),
@@ -229,6 +231,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
         "mcp" => crate::relay::serve(env, wanted, rest, None),
         "agent" => crate::agent::cli(env, wanted, rest),
+        "outside" => crate::outside::cli(env, wanted, rest),
         "sync" => crate::watch::cli(env, wanted, rest),
         "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => {
             crate::relay::command(env, wanted, name, rest)
@@ -2661,6 +2664,11 @@ pub(crate) fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]
             Some(kinds)
         }
     };
+    add_part(env, wanted, name, kinds)
+}
+
+/// Adds a part with these kinds, or with its own where none are given, and lets this computer's device change it.
+pub(crate) fn add_part(env: &mut Env, wanted: Option<&str>, name: &String, kinds: Option<Vec<Value>>) -> CliResult<Reply> {
     let (owner_dir, device_dir) = dirs(env, wanted)?;
 
     // 1. Declare it, unless the library already does.
@@ -3659,7 +3667,7 @@ fn kinds_update(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
 /// `<member>` (a member key of the project library) is this person. `members link <member>
 /// --proof <proof>`: in the project library, check that proof against the person's history at
 /// their home and record it.
-fn member_link(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+pub(crate) fn member_link(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     const USE: &str = "members link <key> --project <library id> | --proof <proof>";
     let o = Opts::parse(rest, &["--project", "--proof"], &[])?;
     let [member] = o.positionals.as_slice() else {
