@@ -447,8 +447,8 @@ mod tests {
 
     #[test]
     fn a_secret_is_hidden_unless_the_person_asked_for_it() {
-        let key = SignIn::Key { key: "k/ey".into() };
-        let said = json!({"clientSecret": "a", "Access-Token": ["b"], "in": [{"PRIVATE_KEY": {"pem": "c"}, "refresh_token": 7}], "private_key": null, "client_secret": {}, "access_token": true, "you": "k/ey"});
+        let key = SignIn::Key { key: "k/ey+1 &x".into() };
+        let said = json!({"clientSecret": "a", "Access-Token": ["b"], "in": [{"PRIVATE_KEY": {"pem": "c"}, "refresh_token": 7}], "private_key": null, "client_secret": {}, "access_token": true, "you": "k/ey+1 &x"});
         assert_eq!(clean(said.clone(), &key.secrets(), false), json!({"clientSecret": "[hidden]", "Access-Token": "[hidden]",
             "in": [{"PRIVATE_KEY": "[hidden]", "refresh_token": "[hidden]"}], "private_key": null, "client_secret": {}, "access_token": true, "you": "[the sign-in]"}));
         let mut whole = said.clone();
