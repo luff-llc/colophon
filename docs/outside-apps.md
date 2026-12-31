@@ -80,8 +80,9 @@ started again. If a change was sent and no clear answer came back, the run ends 
 again, because the app may have done it.
 
 One agent can't fill a keeper. In one connection, 20 of its requests (1 MB) may wait for you at once, 4 may be on their way
-to the app (8 in all connections), it may start 60 in a minute, and what they add to the library ends at 4 MB in an hour.
-Past that the answer is `busy` with `retryAfter` in seconds, and nothing was done. The same goes for all agents and one
+to the app (8 in all connections; and 32 for all agents together, but an agent's first always goes), it may start 60 in a minute, and what they add to the library ends at 4 MB in an hour.
+A change you said yes to waits for a place as well. These limits are for each key you let in, so an agent with four keys has
+four shares. Past them the answer is `busy` with `retryAfter` in seconds, and nothing was done. The same goes for all agents and one
 kind of action, such as `search.*`, after the app refused and asked to be left alone: for 5 minutes at most, and longer
 only if it refuses again. The keeper's log has a line with `busy` and the limit when an agent reaches one, at most
 every 10 minutes; nothing is sent to you.
