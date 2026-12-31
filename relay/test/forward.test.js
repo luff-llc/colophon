@@ -202,6 +202,63 @@ describe('offering entries to a peer', () => {
     assert.deepEqual(requests, ['PUT']);
   });
 
+  test('a 422 delays only the same head, without marking it delivered', async () => {
+    const h = slot();
+    const call = h.wasm.call;
+    h.wasm.call = (req) => req.op === 'forward_entries' ? { entries: [] } : call(req);
+    let head = { seq: 5, time: 1 };
+    h.headIfFresh = async () => head;
+    const sent = [];
+    let status = 422;
+    globalThis.fetch = async (url, init) => {
+      assert.equal(init.method, 'PUT');
+      sent.push(JSON.parse(init.body).time);
+      return { status, text: async () => '' };
+    };
+    h.forward.peers[PEER] = { after: 0, retry: [], head: '' };
+    const pass = () => h.forwardTo('http://peer.test', h.forward.peers[PEER], PEER);
+    now = 10_000;
+    await pass();
+    h.forward = h.writes.at(-1).value;
+    assert.equal(h.forward.peers[PEER].head, '');
+    now += 1_999;
+    await pass();
+    assert.deepEqual(sent, [1], 'the saved row keeps the retry due, but not yet');
+    assert.equal(h.forward.peers[PEER].head, '');
+    now += 1;
+    await pass();
+    assert.deepEqual(sent, [1, 1], 'retry after two seconds');
+    head = { seq: 5, time: 2 };
+    await pass();
+    assert.deepEqual(sent, [1, 1, 2], 'a fresh head at the same sequence goes at once');
+    now -= 1;
+    status = 200;
+    await pass();
+    await pass();
+    assert.deepEqual(sent, [1, 1, 2, 2], 'a backward clock allows a retry, success ends it');
+    assert.equal(h.forwardIdle.has(PEER), true);
+  });
+
+  for (const status of [200, 204, 421]) {
+    test(`an entry upload returning ${status} allows a head just refused with 422`, async () => {
+      const h = slot();
+      const row = { after: 0, retry: [], head: '' };
+      now = 1_000;
+      h.headIfFresh = async () => ({ seq: 5 });
+      const call = h.wasm.call;
+      const requests = [];
+      h.wasm.call = (req) => req.op === 'forward_entries' && !requests.length ? { entries: [] } : call(req);
+      globalThis.fetch = async (url, init) => {
+        requests.push(init.method);
+        return { status: [422, status, 200, 200][requests.length - 1], text: async () => '' };
+      };
+      await h.forwardTo('http://peer.test', row, PEER);
+      await h.forwardTo('http://peer.test', row, PEER);
+      assert.deepEqual(requests, status === 421 ? ['PUT', 'POST', 'PUT', 'POST'] : ['PUT', 'POST', 'PUT']);
+      assert.ok(row.head);
+    });
+  }
+
   test('an exhausted pass never starts the entries snapshot lock', async () => {
     const h = slot();
     now = 1_000;
