@@ -1022,6 +1022,7 @@ import Testing
         #expect(!homes.isEmpty)
         try app.keychain.updateAccount(world.library) { $0.home = URL(string: "https://moved.test/v1/accounts/moved") }
         world.place.behind = "https://moved.test/"
+        world.place.behindOf = world.library
         try Data("{}".utf8).write(to: folder.appendingPathComponent("authority/00000001.json"))
         let next = world.fixture.flow(app, named: "Moved")
         await next.start()
@@ -1029,7 +1030,12 @@ import Testing
         world.place.behindEnds = try #require(try app.keychain.historyMark(of: world.library)).seq
         await next.getFreshCopy()
         #expect(next.session == nil && next.state != .cannotOpen(.homeShowsLess), "\(next.state)")
+        // Nor with a shorter head of another library that is at that address now.
         world.place.behindEnds = 1
+        world.place.behindOf = String(repeating: "0", count: 64)
+        await next.start()
+        #expect(next.session == nil && next.state != .cannotOpen(.homeShowsLess), "\(next.state)")
+        world.place.behindOf = world.library
         await next.start()
         #expect(next.session?.libraryID == world.library, "\(next.state)")
         await next.session?.lock()

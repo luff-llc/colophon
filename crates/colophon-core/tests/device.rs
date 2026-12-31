@@ -649,7 +649,47 @@ fn a_library_that_lacks_what_its_home_may_have_is_tried_again() {
     assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } }]);
     // The sync ended, whatever it brought: asking again brings nothing.
     for sync in [SyncResult { finished: true, ..Default::default() }, SyncResult { unauthorized: true, ..Default::default() }, SyncResult::default()] {
-        assert_eq!(step(sync).state, DeviceState::CannotOpen { reason: Reason::LibraryChanged });
+        let mut s = step(sync);
+        assert_eq!(s.state, DeviceState::CannotOpen { reason: Reason::LibraryChanged });
+        for event in [DeviceEvent::Foreground, DeviceEvent::Wake] {
+            assert_eq!(s.machine.step(event, NOW).effects, vec![]);
+        }
+    }
+}
+
+#[test]
+fn a_device_that_is_owed_the_librarys_keys_goes_on_asking() {
+    let step = |sync: SyncResult| {
+        let mut m = Device::default();
+        launch(&mut m, facts(Some("L"), Some(note("L", true))));
+        let opened = OpenedLibrary { usable: false, phase: OpenPhase::Other, sync, ..opened("L") };
+        m.step(DeviceEvent::Opened { opened }, NOW)
+    };
+    let owed = || SyncResult { keys_owed: true, ..Default::default() };
+    // The home wasn't reached: by itself.
+    let s = step(owed());
+    let DeviceState::CannotOpen { reason: Reason::Offline { retry_at_ms: Some(at) } } = s.state else {
+        panic!("{:?}", s.state)
+    };
+    assert_eq!(s.effects, vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: at } }]);
+    // It answered, and nobody handed them on yet: by itself too, less and less often, and at a return to the app.
+    for sync in [SyncResult { finished: true, ..owed() }, SyncResult { unauthorized: true, ..owed() }, SyncResult { refused: Some(HomeRefusal::Full), ..owed() }] {
+        for event in [DeviceEvent::Foreground, DeviceEvent::Wake] {
+            let mut s = step(sync);
+            let at = |s: u64| vec![Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms: NOW + s * 1_000 } }];
+            assert_eq!(s.state, DeviceState::CannotOpen { reason: Reason::LibraryChanged });
+            assert_eq!(s.effects, at(30));
+            assert_eq!(s.machine.step(event, NOW).effects, vec![Effect::GatherFacts]);
+            launch(&mut s.machine, facts(Some("L"), Some(note("L", true))));
+            let opened = OpenedLibrary { usable: false, phase: OpenPhase::Other, sync, ..opened("L") };
+            assert_eq!(s.machine.step(DeviceEvent::Opened { opened }, NOW).effects, at(60));
+        }
+        // Not once it rests for another cause.
+        let mut m = step(sync).machine;
+        launch(&mut m, facts(Some("L"), Some(note("L", true))));
+        let gone = OpenedLibrary { usable: false, phase: OpenPhase::Other, sync: SyncResult { finished: true, ..Default::default() }, ..opened("L") };
+        assert_eq!(m.step(DeviceEvent::Opened { opened: gone }, NOW).effects, vec![]);
+        assert_eq!(m.step(DeviceEvent::Foreground, NOW).effects, vec![]);
     }
 }
 

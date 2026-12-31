@@ -81,6 +81,8 @@ struct DeviceMachine: Sendable {
         var behind = false
         var refused: LibraryReason.HomeRefusal?
         var unauthorized = false
+        /// The pass ended, and the library let this device in but the device still lacks the library's keys.
+        var keysOwed = false
     }
 
     struct Opened: Codable, Sendable {

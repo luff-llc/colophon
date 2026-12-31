@@ -802,12 +802,13 @@ class DeviceLibraryFlow(
     private suspend fun openedFacts(session: ColophonSession, syncBrieflyMs: Long?, syncFirstMs: Long? = null): DeviceMachine.Opened {
         val sync = if (syncBrieflyMs == null) DeviceMachine.SyncResult(finished = true) else {
             // One that lacks its keys opens nothing before its home was heard; one that was removed knows that here.
-            val lacksKeys = !session.hasUsableContent && (session.phase == SessionPhase.WaitingForApproval ||
-                try { session.worker.isOwedKeys() } catch (e: CancellationException) { throw e } catch (_: Exception) { false })
+            suspend fun isOwedKeys() = !session.hasUsableContent &&
+                try { session.worker.isOwedKeys() } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            val lacksKeys = !session.hasUsableContent && session.phase == SessionPhase.WaitingForApproval || isOwedKeys()
             val synced = withTimeoutOrNull(if (lacksKeys) syncFirstMs ?: syncBrieflyMs else syncBrieflyMs) { session.syncNow() }
             val after = session.state.value
             DeviceMachine.SyncResult(finished = synced == true, behind = synced == null, refused = after.homeRefusalCode(),
-                unauthorized = after.syncState == HomeSyncState.Unauthorized)
+                unauthorized = after.syncState == HomeSyncState.Unauthorized, keysOwed = synced != null && isOwedKeys())
         }
         val library = session.libraryId ?: app.notes.read()?.account ?: ""
         val phase = when (session.phase) {
