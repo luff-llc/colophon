@@ -39,7 +39,8 @@ const FILES_MS: i64 = 1_000;
 /// The most a request to the keeper may hold.
 const MAX_BODY: usize = 1 << 20;
 /// The most requests that wait for their answer at once, and the most of them that wait for an app: in all, for one agent,
-/// and for one agent in one connection.
+/// and for one agent in one connection. An agent that has none on its way gets a place also when all are taken, so a few
+/// can't keep the others out.
 const MAX_OPEN: usize = 64;
 const MAX_ACTING: usize = 32;
 const MAX_OF_AGENT: usize = 8;
@@ -176,12 +177,12 @@ impl Drop for Place {
     }
 }
 
-/// Whether one more request of this agent would take more than its share, or there is no place at all.
+/// Whether one more request of this agent would take more than its share, or all places are taken and it has one.
 fn no_place(acting: &Acting, agent: &str, connection: &str) -> bool {
     let acting = acting.lock().unwrap_or_else(PoisonError::into_inner);
     let of = whose(agent, connection);
     let own: usize = acting.iter().filter(|(k, _)| k.split(' ').next() == Some(agent)).map(|(_, n)| n).sum();
-    acting.values().sum::<usize>() >= MAX_ACTING || own >= MAX_OF_AGENT || acting.get(&of).is_some_and(|n| *n >= MAX_IN_ONE)
+    (own > 0 && acting.values().sum::<usize>() >= MAX_ACTING) || own >= MAX_OF_AGENT || acting.get(&of).is_some_and(|n| *n >= MAX_IN_ONE)
 }
 
 /// The kinds of actions that apps want left alone, by connection and the action's group: until when, and how long that was.
@@ -235,8 +236,8 @@ struct Keeper<'e> {
     limits: BTreeMap<String, i64>,
     /// Something was written and not sent yet.
     unsent: bool,
-    /// What the person was told last on standard error, so as not to say it again.
-    said: String,
+    /// What the person was told on standard error and when, so as not to say it again soon.
+    said: BTreeMap<String, i64>,
 }
 
 pub(super) fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -264,7 +265,7 @@ pub(super) fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> Cli
     std::thread::spawn(move || listen(&listener, &door));
     let now = env.now();
     let mut k = Keeper { env, s, member, dir, all: o.get("--record").is_some(), tell, acting: Arc::default(), ready: BTreeMap::new(),
-        synced: now, tried: now, looked: 0, answers: 0, waiting: BTreeMap::new(), used: Used::default(), resting: Resting::default(), limits: BTreeMap::new(), unsent: false, said: String::new() };
+        synced: now, tried: now, looked: 0, answers: 0, waiting: BTreeMap::new(), used: Used::default(), resting: Resting::default(), limits: BTreeMap::new(), unsent: false, said: BTreeMap::new() };
     k.begin()?;
     loop {
         match told.recv_timeout(Duration::from_millis(500)) {
@@ -298,11 +299,14 @@ impl Keeper<'_> {
         format_date(self.env.now())
     }
 
+    /// The same words not more often than every `SAY_AGAIN_MS`.
     fn warn(&mut self, what: String) {
-        if !what.is_empty() && what != self.said {
+        let now = self.env.now();
+        self.said.retain(|_, at| (0..SAY_AGAIN_MS).contains(&(now - *at)));
+        if !self.said.contains_key(&what) {
             self.env.say(&format!("colophon outside: {what}"));
+            self.said.insert(what, now);
         }
-        self.said = what;
     }
 
     /// What the last keeper here left: a run on its way then may have been done, and nobody can tell any more.
@@ -381,7 +385,6 @@ impl Keeper<'_> {
                 Ok(synced) if synced.faults.is_empty() => {
                     self.synced = self.env.now();
                     self.unsent = false;
-                    self.warn(String::new());
                 }
                 Ok(synced) => {
                     self.tried = now + FRESH_MS;
@@ -489,7 +492,7 @@ impl Keeper<'_> {
         }
         match service.request(site.as_deref(), action, &input) {
             Ok(req) if to(&req) == text("to") && action.does.word() == text("does") => {
-                if self.resting.left(&Resting::name(&connection, &action.name), self.env.now()).is_some() {
+                if self.resting.left(&Resting::name(&connection, &action.name), self.env.now()).is_some() || no_place(&self.acting, text("agent"), &connection) {
                     // The yes stands, and is looked at again.
                     return Ok(());
                 }
@@ -659,6 +662,7 @@ impl Keeper<'_> {
         // Of the keeper alone: a call signed for another service, or for something else to ask, is refused.
         let digest = hex(&Sha256::digest(ask.as_bytes()));
         let mut again = false;
+        let mut who = String::new();
         let accepted = loop {
             let now = self.env.now();
             let used = &mut self.used;
@@ -668,12 +672,18 @@ impl Keeper<'_> {
                 }
                 // Before the list of calls already seen is written once more.
                 let agent = signer(c).1;
+                who.clone_from(&agent);
                 used.take(agent.clone(), 1, ASKS_A_MINUTE, MINUTE_MS, now).map_err(|secs| {
                     full = Some((agent, secs));
                     CliError::refused("busy", "too many requests")
                 })
             });
             match &accepted {
+                // The list of calls already seen is full.
+                Err(CliError::Transport { retry_after: Some(secs), .. }) => {
+                    let secs = i64::try_from(*secs).unwrap_or(60);
+                    return Ok(Some(self.full(&who, "", "calls", secs, "Too many calls came in the last two hours to remember one more.")));
+                }
                 // Signed by someone who has read more of the library than the keeper: an agent let in just now, say.
                 Err(e) if e.detail().contains("asOf is beyond the held history") => {
                     if again {
@@ -1165,8 +1175,10 @@ mod tests {
         held.extend((MAX_IN_ONE..MAX_OF_AGENT).map(|_| Place::new(&all, whose("a", "2"))));
         assert!(no_place(&all, "a", "3") && !no_place(&all, "b", "1"));
         let more: Vec<Place> = (MAX_OF_AGENT..MAX_ACTING).map(|n| Place::new(&all, whose(&n.to_string(), "1"))).collect();
-        assert!(no_place(&all, "b", "1"));
-        drop((held, more));
+        assert!(!no_place(&all, "b", "1"), "its first");
+        let first = Place::new(&all, whose("b", "1"));
+        assert!(no_place(&all, "b", "1") && no_place(&all, "b", "2") && !no_place(&all, "c", "1"));
+        drop((held, more, first));
         assert!(!no_place(&all, "a", "1") && all.lock().unwrap().is_empty());
     }
 

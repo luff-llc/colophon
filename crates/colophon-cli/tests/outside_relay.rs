@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,9 @@ const KEY: &str = "shelf-key-that-nobody-may-see";
 struct App {
     seen: Mutex<Vec<(String, String, String)>>,
     renewed: Mutex<u32>,
+    /// How many of the notes it takes long over are there now, and the most there were at once.
+    busy: AtomicUsize,
+    most: AtomicUsize,
 }
 
 /// An app with a key (`/v1`) and one with a sign-in in the browser (`/o`).
@@ -103,6 +106,12 @@ fn serve(app: &App, mut stream: TcpStream) {
         ("GET", "/v1/shelves/drowsy/notes") => {
             std::thread::sleep(Duration::from_secs(12));
             say(&mut stream, 200, "", json!([]));
+        }
+        ("POST", "/v1/shelves/blue/notes") if body.contains("at leisure") => {
+            app.most.fetch_max(app.busy.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(8));
+            app.busy.fetch_sub(1, Ordering::SeqCst);
+            say(&mut stream, 201, "", json!({"id": 9}));
         }
         ("POST", "/v1/shelves/blue/notes") if body.contains("slowly") => {
             std::thread::sleep(Duration::from_secs(if body.contains("very") { 15 } else { 2 }));
@@ -443,6 +452,17 @@ fn sign_ins_are_renewed_webhooks_are_checked_and_the_door_is_shut() {
     h.until(&["list"], |v| v["connections"].as_array().unwrap().len() == 2);
     let me = |h: &Home| h.ask(&["run", "me", "me.get"]);
     assert_eq!(me(&h)["result"], json!({"name": "Mira"}));
+
+    // The list of calls already seen is full: a no for now that says when to come back, and the list stays as it is.
+    let list = find(&h.keeper, "calls.json").unwrap();
+    let was = std::fs::read(&list).unwrap();
+    let full = json!([["a", "b", "c", "d", "e", "f".repeat((64 << 20) - 100), now()]]).to_string();
+    std::fs::write(&list, &full).unwrap();
+    let v = me(&h);
+    assert_eq!((&v["reason"], &v["retryAfter"]), (&json!("busy"), &json!(60)), "{v}");
+    assert_eq!(std::fs::metadata(&list).unwrap().len(), full.len() as u64);
+    std::fs::write(&list, was).unwrap();
+    assert_eq!(me(&h)["ok"], true);
     // The app takes the token back before its end: one new one, and the same request again.
     *h.app.renewed.lock().unwrap() = 2;
     assert_eq!(me(&h)["reason"], "signIn", "refresh-1 is used up");
@@ -567,6 +587,11 @@ fn a_keeper_holds_out() {
         assert!(slow.into_iter().all(|t| t.join().unwrap()["ok"] == true));
         first
     });
+    // Changes the person said yes to all at once take no more than the agent's share either, and are all done.
+    let many: Vec<String> = (0..5).map(|n| ask(&format!("at leisure {n}"))).collect();
+    many.iter().for_each(|id| allow(id));
+    assert!(many.iter().all(|id| ran(id)["ok"] == true));
+    assert_eq!((h.sent("at leisure"), h.app.most.load(Ordering::SeqCst)), (5, 4));
     // The last one an app allows for now was still allowed, and says nothing of other requests.
     for _ in 0..2 {
         assert_eq!(h.ask(&["run", "shelf", "notes.list", "--input", r#"{"shelf": "last"}"#])["status"], 200);
@@ -639,6 +664,13 @@ fn a_keeper_holds_out() {
     assert!(holds(&h.keeper, b"in confidence") && holds(&h.keeper, b"\"status\":201"));
     h.run(&h.keeper, &["outside", "disconnect", "shelf"]);
     assert!(!holds(&h.keeper, b"in confidence") && !holds(&h.keeper, b"\"status\":201") && !holds(&h.keeper, KEY.as_bytes()));
+}
+
+fn find(at: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(at).unwrap().find_map(|e| {
+        let p = e.unwrap().path();
+        if p.is_dir() { find(&p, name) } else { p.ends_with(name).then_some(p) }
+    })
 }
 
 fn holds(at: &Path, what: &[u8]) -> bool {

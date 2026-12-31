@@ -203,7 +203,7 @@ pub(crate) fn signer(call: &Call) -> (&'static str, String) {
 const MOST_SEEN: u64 = 64 << 20;
 
 /// A call that this library lets do `purpose` at `audience`, by what `s` knows of it now. It is accepted once, and one
-/// that `also` refuses is not used up.
+/// that `also` refuses is not used up. An error with a time to wait means that the list of calls already seen is full.
 pub(crate) fn accept(s: &Session, call: &str, audience: &str, purpose: &str, also: impl FnOnce(&Call) -> CliResult<()>) -> CliResult<Call> {
     let envelope = URL_SAFE_NO_PAD
         .decode(call.trim().trim_end_matches('='))
@@ -249,7 +249,7 @@ pub(crate) fn accept(s: &Session, call: &str, audience: &str, purpose: &str, als
     let raw = serde_json::to_vec(&rows).map_err(|e| CliError::local(e.to_string()))?;
     if raw.len() as u64 > MOST_SEEN {
         // Refused before it is taken. The list gets shorter by itself, and it stays short enough to read.
-        return Err(CliError::transport("too many calls came in the last two hours to remember one more: try again in a few minutes"));
+        return Err(CliError::wait("Too many calls came in the last two hours to remember one more.", now, 60));
     }
     dir.write_atomic(SEEN_FILE, &raw)?;
     Ok(accepted.call)
