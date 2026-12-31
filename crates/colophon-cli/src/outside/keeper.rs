@@ -496,7 +496,8 @@ impl Keeper<'_> {
         let now = self.env.now();
         self.limits.retain(|_, at| (0..SAY_AGAIN_MS).contains(&(now - *at)));
         let name = format!("{agent} {connection} {limit}");
-        if !self.limits.contains_key(&name) {
+        let said = self.limits.contains_key(&name);
+        if !said {
             self.limits.insert(name, now);
             let mut line = json!({"agent": agent, "limit": limit});
             if !connection.is_empty() {
