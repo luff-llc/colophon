@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -95,7 +96,10 @@ fn serve(app: &App, mut stream: TcpStream) {
         ("GET", "/v1/shelves/echo/notes") => say(&mut stream, 200, "", json!({"you sent": auth})),
         ("GET", "/v1/shelves/away/notes") => say(&mut stream, 302, "Location: https://elsewhere.example/\r\n", json!({})),
         ("GET", "/v1/shelves/tired/notes") => say(&mut stream, 429, "Retry-After: 4\r\n", json!({"message": "slow down"})),
-        ("GET", "/v1/shelves/last/notes") => say(&mut stream, 200, "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 99999999999\r\n", json!([])),
+        ("GET", "/v1/shelves/last/notes") => {
+            let soon = now() / 1_000 + 600;
+            say(&mut stream, 200, &format!("X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {soon}\r\n"), json!([]));
+        }
         ("GET", "/v1/shelves/drowsy/notes") => {
             std::thread::sleep(Duration::from_secs(12));
             say(&mut stream, 200, "", json!([]));
@@ -132,6 +136,12 @@ struct Home {
     tmp: PathBuf,
     url: String,
     app: Arc<App>,
+    /// Where the keeper's clock stands still; 0 when it goes.
+    stands: Arc<AtomicI64>,
+}
+
+fn now() -> i64 {
+    i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap()
 }
 
 impl Home {
@@ -199,7 +209,7 @@ fn home() -> Home {
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
     let tmp = std::env::temp_dir().join(format!("colophon-outside-{tag}"));
     let (app, port) = app();
-    let mut h = Home { relay: start(&tmp.join("relay")), owner: tmp.join("owner"), keeper: tmp.join("keeper"), agent: tmp.join("agent"), tmp, url: String::new(), app };
+    let mut h = Home { relay: start(&tmp.join("relay")), owner: tmp.join("owner"), keeper: tmp.join("keeper"), agent: tmp.join("agent"), tmp, url: String::new(), app, stands: Arc::default() };
     let made = h.run(&h.owner, &["create", "--home", ORIGIN, "--namespaces", "notes"]);
     let account = made["account"].as_str().unwrap();
     h.person(&["setup"]);
@@ -216,7 +226,7 @@ fn home() -> Home {
     sign_in_browser(&h, &oauth);
     let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let (root, relay) = (h.keeper.clone(), h.relay.port);
-    keep(root, relay, free);
+    keep(root, relay, free, h.stands.clone());
     h.url = format!("http://127.0.0.1:{free}");
     let address = h.address(&keeper);
     h.let_in(&h.agent, account, &["--label", "Helper", "--service", &format!("urn:colophon:outside:{keeper}"), "--purposes", "use"]);
@@ -228,14 +238,28 @@ fn home() -> Home {
     }
     assert_eq!(c["webhook"]["path"], format!("/in/{}", c["connection"].as_str().unwrap()));
     h.file("hook", &c["webhook"].to_string());
+    // One let in right after the keeper read the library knows more of it than the keeper, and is heard all the same. The
+    // keeper's clock stands still meanwhile, so to the keeper its copy stays new however slow this computer is.
+    h.ask(&["list"]);
+    h.stands.store(now(), Ordering::SeqCst);
+    let newcomer = h.tmp.join("newcomer");
+    h.let_in(&newcomer, account, &["--label", "Newcomer", "--service", &format!("urn:colophon:outside:{keeper}"), "--purposes", "use"]);
+    h.run(&newcomer, &["outside", "use", &address]);
+    assert_eq!(h.run(&newcomer, &["outside", "list"])["connections"], json!([]));
+    h.stands.store(0, Ordering::SeqCst);
     h
 }
 
 /// Runs a keeper.
-fn keep(root: PathBuf, relay: u16, port: u16) {
+fn keep(root: PathBuf, relay: u16, port: u16, stands: Arc<AtomicI64>) {
     std::thread::spawn(move || {
         let args = colophon_cli::args::parse(&strs(&["outside", "serve", "--port", &port.to_string()])).unwrap();
-        let ended = run(&mut env(&root, relay), &args);
+        let mut e = env(&root, relay);
+        e.clock = Box::new(move || match stands.load(Ordering::SeqCst) {
+            0 => now(),
+            at => at,
+        });
+        let ended = run(&mut e, &args);
         eprintln!("the keeper ended: {ended:?}");
     });
 }
@@ -593,7 +617,7 @@ fn a_keeper_holds_out() {
         }
         let after = h.tmp.join("keeper-again");
         copy(&h.keeper, &after);
-        keep(after, h.relay.port, next);
+        keep(after, h.relay.port, next, Arc::default());
         let end = Instant::now() + Duration::from_secs(10);
         while !h.person(&["log"])["runs"].as_array().unwrap().iter().any(|r| r["state"] == "unknown") {
             assert!(Instant::now() < end);

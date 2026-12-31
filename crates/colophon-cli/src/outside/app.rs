@@ -276,26 +276,39 @@ fn without(secrets: &[String], body: Vec<u8>) -> Vec<u8> {
 }
 
 /// Fields of an answer that let whoever reads them in somewhere. Apps put them among what is only to be read: a
-/// repository's own short-lived clone token, the key a webhook sends along.
-const HIDDEN: [&str; 7] = ["access_token", "authorization_header", "client_secret", "private_key", "refresh_token", "temp_clone_token", "temp_download_token"];
+/// repository's own short-lived clone token, the key a webhook sends along. In small letters, without `_` and `-`. A second
+/// net and no promise: what keeps secrets from an agent is that the actions that hand them out wait for the person.
+const HIDDEN: [&str; 7] = ["accesstoken", "authorizationheader", "clientsecret", "privatekey", "refreshtoken", "tempclonetoken", "tempdownloadtoken"];
 
-/// An answer without the sign-in and without what `HIDDEN` names, read as JSON: however the app spells a letter, it is
-/// the same here.
-fn clean(v: Value, secrets: &[String]) -> Value {
+fn hidden(name: &str, value: &Value) -> bool {
+    let holds = match value {
+        Value::Null | Value::Bool(_) => false,
+        Value::Number(_) => true,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(l) => !l.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+    };
+    holds && HIDDEN.contains(&name.replace(['_', '-'], "").to_ascii_lowercase().as_str())
+}
+
+/// An answer without the sign-in, read as JSON: however the app spells a letter, it is the same here. Without what
+/// `HIDDEN` names too, unless the person `allowed` this very request: an app may show a new secret only this once.
+fn clean(v: Value, secrets: &[String], allowed: bool) -> Value {
     let text = |s: &str| String::from_utf8_lossy(&without(secrets, s.as_bytes().to_vec())).into_owned();
     match v {
         Value::String(s) => json!(text(&s)),
-        Value::Array(l) => l.into_iter().map(|v| clean(v, secrets)).collect(),
+        Value::Array(l) => l.into_iter().map(|v| clean(v, secrets, allowed)).collect(),
         Value::Object(m) => m.into_iter().map(|(k, v)| {
-            let hide = HIDDEN.contains(&k.as_str()) && v.as_str().is_some_and(|s| !s.is_empty());
-            (text(&k), if hide { json!("[hidden]") } else { clean(v, secrets) })
+            let hide = !allowed && hidden(&k, &v);
+            (text(&k), if hide { json!("[hidden]") } else { clean(v, secrets, allowed) })
         }).collect::<serde_json::Map<_, _>>().into(),
         other => other,
     }
 }
 
-/// Makes one request with the connection's sign-in, and says what came of it. `changes` is false for one that only reads.
-pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req: &Request, changes: bool, now: i64) -> Outcome {
+/// Makes one request with the connection's sign-in, and says what came of it. `changes` is false for one that only reads,
+/// `allowed` true for one the person was asked about and said yes to.
+pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req: &Request, changes: bool, allowed: bool, now: i64) -> Outcome {
     let sign_in = |e: CliError| {
         let broken = e.reason() == "signIn";
         let mut o = Outcome::not(if broken { "signIn" } else { "unavailable" }, e.detail().to_owned());
@@ -328,7 +341,7 @@ pub(super) fn act(dir: &Dir, shared: &Mutex<Connection>, service: &Service, req:
     let status = answer.status;
     let secrets = c.sign_in.secrets();
     let body = without(&secrets, answer.body);
-    let said: Value = clean(serde_json::from_slice(&body).unwrap_or(Value::Null), &secrets);
+    let said: Value = clean(serde_json::from_slice(&body).unwrap_or(Value::Null), &secrets, allowed);
     let did = service.did(status, &said);
     let mut value = json!({"ok": did, "status": status});
     if !said.is_null() {
@@ -429,7 +442,18 @@ mod tests {
     fn a_sign_in_is_found_however_json_spells_it() {
         let key = SignIn::Key { key: "k/ey+1 &x=\u{e9}".into() };
         let said: Value = serde_json::from_str(r#"{"you": ["sent \u006b/ey+1 \u0026x=\u00e9"], "temp_clone_token": "abc", "client_secret": "", "name": "garden"}"#).unwrap();
-        assert_eq!(clean(said, &key.secrets()), json!({"you": ["sent [the sign-in]"], "temp_clone_token": "[hidden]", "client_secret": "", "name": "garden"}));
+        assert_eq!(clean(said, &key.secrets(), false), json!({"you": ["sent [the sign-in]"], "temp_clone_token": "[hidden]", "client_secret": "", "name": "garden"}));
+    }
+
+    #[test]
+    fn a_secret_is_hidden_unless_the_person_asked_for_it() {
+        let key = SignIn::Key { key: "k/ey".into() };
+        let said = json!({"clientSecret": "a", "Access-Token": ["b"], "in": [{"PRIVATE_KEY": {"pem": "c"}, "refresh_token": 7}], "private_key": null, "client_secret": {}, "access_token": true, "you": "k/ey"});
+        assert_eq!(clean(said.clone(), &key.secrets(), false), json!({"clientSecret": "[hidden]", "Access-Token": "[hidden]",
+            "in": [{"PRIVATE_KEY": "[hidden]", "refresh_token": "[hidden]"}], "private_key": null, "client_secret": {}, "access_token": true, "you": "[the sign-in]"}));
+        let mut whole = said.clone();
+        whole["you"] = json!("[the sign-in]");
+        assert_eq!(clean(said, &key.secrets(), true), whole);
     }
 
     #[test]

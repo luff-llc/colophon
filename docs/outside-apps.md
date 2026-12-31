@@ -64,8 +64,8 @@ without a command line the same six things as MCP tools.
 `outside give` writes one record for one agent in one connection. Reading, changing and deleting are each
 `yes`, `ask` or `no`; at first they are yes, ask and no. An action counts as reading only when its method is GET and
 its name says that it reads; where an app's description leaves doubt, it counts as a change. So does looking at what may
-let others in, such as tokens, secrets and webhooks. `--only` names actions, `--where` the values an input
-must have, `--until` when it ends, `--off` ends it now. An action that lacks an input named in `--where` is refused. Without a
+let others in, such as tokens, secrets and webhooks, and at the variables of build jobs. `--only` names actions,
+`--where` the values an input must have, `--until` when it ends, `--off` ends it now. An action that lacks an input named in `--where` is refused. Without a
 record an agent may do nothing, and isn't told what is connected.
 
 Only an owner's device can write that record or an answer, and the library holds everyone to it. The
@@ -140,9 +140,11 @@ that part: agents don't need it, and only what a member was given keeps it from 
    (nginx: `client_header_timeout`, `client_body_timeout`, `limit_conn`). The keeper takes a request only if it comes in
    within 10 seconds and lets the oldest go when too many are coming in, but it can't tell strangers apart; the proxy can.
    Publish only `/in/` if just webhooks come from outside.
-
 6. Agents that share a connection share the app's own allowance: one that asks a lot can make the app refuse the others.
    Give an agent you don't know well a connection of its own, with its own sign-in.
+7. Know what reading means there. Whoever reads a mailbox reads the sign-in codes and the links for a new password that
+   arrive in it, and can get into every account that writes to it: give a mailbox with `--read ask`. The events of a
+   calendar hold the codes of the meetings.
 
 ## What it doesn't do
 
@@ -152,8 +154,11 @@ that part: agents don't need it, and only what a member was given keeps it from 
 
 - **It can't hide a sign-in from an agent that can read the keeper's files.** An agent that runs as the same user on
   the same computer can. Use another user or another computer.
-- The keeper takes the sign-in, and fields such as `client_secret` or `temp_clone_token`, out of what an app says. It can't
-  know every secret that an app may show to someone who only reads.
+- **Hiding is a second net, not a guarantee.** The keeper takes its sign-in out of whatever an app says. It also hides the
+  fields it knows to hold a secret, such as `client_secret` or `temp_clone_token`, but it can't know every one that an app
+  may show, nor find one inside a text. What keeps secrets from an agent is that you are asked first. What comes of a
+  request you were asked about and said yes to is shown whole, but for the sign-in: an app often shows a new secret only
+  that once. With `--write yes` nobody asks you, so there such a field is hidden and may be lost.
 - What comes back from an app was written by others. The tools say so, but an agent can still be misled by it. That is
   why changes ask first.
 - Uploading files isn't there yet; an import leaves out actions that need it.

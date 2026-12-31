@@ -123,7 +123,8 @@ fn a_get_that_changes_something_is_no_read() {
             }
         }
     }
-    for (app, name) in [("slack", "files.remote.share"), ("gitea", "repository.repo-get-runner-registration-token"), ("gitea", "user.get-runner-registration-token"), ("gitea", "repository.repo-list-hooks")] {
+    for (app, name) in [("slack", "files.remote.share"), ("gitea", "repository.repo-get-runner-registration-token"), ("gitea", "user.get-runner-registration-token"), ("gitea", "repository.repo-list-hooks"),
+        ("gitea", "repository.get-repo-variables-list"), ("github", "actions.get-repo-variable"), ("github", "agents.list-org-variables")] {
         assert!(seen[app]["asks"].as_array().unwrap().contains(&json!(name)), "{name}");
     }
 }

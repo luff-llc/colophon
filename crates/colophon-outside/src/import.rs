@@ -8,8 +8,9 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 /// Words in a name of something that lets others in. An app may give one out, or even make it, with a GET, so looking at
-/// it is no mere reading. A webhook's settings can hold the key it sends along.
-const HANDS_OUT: &[&str] = &["token", "secret", "credential", "password", "registration", "hook", "oauth"];
+/// it is no mere reading. A webhook's settings can hold the key it sends along,
+/// and people put addresses with a password in the variables of their build jobs.
+const HANDS_OUT: &[&str] = &["token", "secret", "credential", "password", "registration", "hook", "oauth", "variable"];
 
 /// What was left out, and why.
 pub type LeftOut = Vec<(String, String)>;

@@ -48,6 +48,8 @@ const MAX_IN_ONE: usize = 4;
 /// them is let go: whoever sends at once is done long before, so connections that only stand there keep nobody out.
 const COMES_IN: Duration = Duration::from_secs(10);
 const MAX_COMING: usize = 32;
+/// How often in a minute a call that names more of the library than the keeper has makes it read the library at once.
+const NEWER_A_MINUTE: usize = 20;
 /// What one agent may ask of the keeper in a minute, and have done or judged in one connection.
 const ASKS_A_MINUTE: usize = 120;
 const RUNS_A_MINUTE: usize = 60;
@@ -402,6 +404,17 @@ impl Keeper<'_> {
         Ok(())
     }
 
+    /// Reads the library now, however new its copy is, unless the home asked to wait. Whoever makes it do so isn't known
+    /// yet, so not more often than `NEWER_A_MINUTE`.
+    fn read_newer(&mut self) -> CliResult<()> {
+        let now = self.env.now();
+        if now < self.tried || self.used.take("newer".into(), 1, NEWER_A_MINUTE, MINUTE_MS, now).is_err() {
+            return Ok(());
+        }
+        self.tried = now - 500;
+        self.read_again(i64::MIN)
+    }
+
     /// An access that ended elsewhere ends here with the next reading, so with no news for a minute nothing is done.
     fn stale(&self) -> bool {
         self.env.now() - self.synced > OLDEST_MS
@@ -529,10 +542,12 @@ impl Keeper<'_> {
         let sign_in = self.ready.get(&job.connection).map(|r| r.sign_in.clone());
         let dir = folder(&self.member, false);
         let now = self.env.now();
+        // Only a run that waited for the person's yes has nobody here waiting for the answer.
+        let allowed = job.reply.is_none();
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
             let outcome = match (dir, sign_in) {
-                (Ok(dir), Some(shared)) => act(&dir, &shared, &service, &req, changes, now),
+                (Ok(dir), Some(shared)) => act(&dir, &shared, &service, &req, changes, allowed, now),
                 (Err(e), _) => Outcome::not("unavailable", e.detail().to_owned()),
                 (_, None) => Outcome::not("noReach", "the connection has ended".into()),
             };
@@ -640,22 +655,36 @@ impl Keeper<'_> {
         if self.stale() {
             return Err(CliError::transport("the keeper can't reach the library's home, so it can't know what you may do now. Try again later"));
         }
-        let now = self.env.now();
         let mut full = None;
-        let used = &mut self.used;
         // Of the keeper alone: a call signed for another service, or for something else to ask, is refused.
         let digest = hex(&Sha256::digest(ask.as_bytes()));
-        let accepted = accept(&self.s, call, &audience(self.s.id()), PURPOSE, |c| {
-            if c.args != json!({"sha256": digest}) {
-                return Err(CliError::refused("malformed", "the call was signed for another request"));
+        let mut again = false;
+        let accepted = loop {
+            let now = self.env.now();
+            let used = &mut self.used;
+            let accepted = accept(&self.s, call, &audience(self.s.id()), PURPOSE, |c| {
+                if c.args != json!({"sha256": digest}) {
+                    return Err(CliError::refused("malformed", "the call was signed for another request"));
+                }
+                // Before the list of calls already seen is written once more.
+                let agent = signer(c).1;
+                used.take(agent.clone(), 1, ASKS_A_MINUTE, MINUTE_MS, now).map_err(|secs| {
+                    full = Some((agent, secs));
+                    CliError::refused("busy", "too many requests")
+                })
+            });
+            match &accepted {
+                // Signed by someone who has read more of the library than the keeper: an agent let in just now, say.
+                Err(e) if e.detail().contains("asOf is beyond the held history") => {
+                    if again {
+                        return Ok(Some(busy(3, "The keeper hasn't read the newest of the library yet.")));
+                    }
+                    again = true;
+                    self.read_newer()?;
+                }
+                _ => break accepted,
             }
-            // Before the list of calls already seen is written once more.
-            let agent = signer(c).1;
-            used.take(agent.clone(), 1, ASKS_A_MINUTE, MINUTE_MS, now).map_err(|secs| {
-                full = Some((agent, secs));
-                CliError::refused("busy", "too many requests")
-            })
-        });
+        };
         if let Some((agent, secs)) = full {
             return Ok(Some(self.full(&agent, "", "asks", secs, "You ask too often.")));
         }
